@@ -193,7 +193,9 @@ size, the FNV-1a hash of its bytes and its first 16. From Recharged 1.1.7
 (version 2) it also has the game as the side's rollback played it and the
 inputs of the 32 steps through the desync's, once all had arrived: those
 should be the same on both sides, and where they differ the network or the
-rollback lost one before the checksums showed it.
+rollback lost one before the checksums showed it. From version 3 it also says
+what the side's rollback could no longer correct in the game, each with its
+step and why (release builds play without the rollback's log).
 
 Each machine finds the desync at a step whose checksum the other sent (every
 other step, its last step confirmed), so the two sides found it at different
@@ -208,12 +210,12 @@ deletes it once the server answered. One not delivered waits for the next
 series of its profile, in this run or a later one.
 
 The body is binary, little-endian (`Content-Type: application/octet-stream`),
-258 104 bytes at most (28 856 for version 1):
+258 208 bytes at most (28 856 for version 1, 258 104 for version 2):
 
 | Offset | Size | |
 |---|---|---|
 | 0 | 4 | `RCDS` |
-| 4 | 4 | version, 1 (Recharged 1.1.6) or 2 |
+| 4 | 4 | version, 1 (Recharged 1.1.6), 2 (1.1.7) or 3 |
 | 8 | 8 | `series`, as in its reports |
 | 16 | 8 | when the game wrote it, Unix seconds |
 | 24 | 4 | `profile_id` |
@@ -229,7 +231,7 @@ The body is binary, little-endian (`Content-Type: application/octet-stream`),
 | 72 | 4 | the release, `R4QE`... |
 | 76 | 64 | the build, NUL-padded |
 | 140 | 16 | the platform: the system and CPU the game module was built for, lowercase, NUL-padded (`linux x86_64`, `windows x86_64` also under Wine, `macos arm64`...); empty when the game did not know it |
-| 156 | 4 | the steps: 2 in version 1, 2 to 16 in version 2 |
+| 156 | 4 | the steps: 2 in version 1, 2 to 16 from version 2 |
 | 160 | | each step: its frame, its field count (512 at most) and whether it took more fields than it lists (1, else 0), as three words; then its fields, 28 bytes each: the caller, the size and the hash as three words, then the first 16 bytes, zero-padded |
 
 The steps go in order of frame and list the desync's frame less one and the
@@ -273,6 +275,27 @@ machine's inputs are 216 bytes: its player count, its event count (4 at
 most each), its remap angle (two bytes), each player's connection state (four
 bytes), each player's `PackedDetInput` (four of 16 bytes) and its events (four
 `DetermDataEvent`s of 36 bytes).
+
+Version 3 goes on after the input steps with the losses in the game, through
+the desync's finding: their count and the losses listed (the first ones, 8 at
+most), two words, then each listed, three words: its step (the one a rollback
+went back to, the one kept, or the first still predicted), the last step that
+had run, and its kind:
+
+| Kind | |
+|---|---|
+| 1 | a rollback could not go back: its save was gone |
+| 2 | a rollback could not go back: a disc read in flight |
+| 3 | a rollback could not go back past a disc read that started |
+| 4 | a rollback could not go back: more events than a step keeps |
+| 5 | a predicted step kept: a disc read in flight |
+| 6 | a predicted step kept: a disc read started |
+| 7 | a predicted step not undone: the save before it was gone |
+| 8 | tracking stopped with inputs still predicted |
+| 9 | a disc read started in a step that ran on predicted inputs |
+
+Kinds 1 to 8 are mispredictions it could no longer correct; after a 9 no
+rollback goes back past that step, so a misprediction in it or before it desyncs.
 
 The server reads a dossier's body only from an address some profile is
 logged in from (its GPCM connection's or its NAS login's): from any other it

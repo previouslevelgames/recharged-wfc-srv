@@ -944,7 +944,7 @@ mod tests {
         accounts,
         replays::Games,
         reports::{
-            dossiers::tests::{dossier, machine_input, step},
+            dossiers::tests::{dossier, losses, machine_input, step},
             report::{Side, tests::start},
         },
     };
@@ -1646,11 +1646,13 @@ mod tests {
         for (d, last) in [(&mut home, &values), (&mut away, &nine)] {
             d.steps = (4797..4812).map(|frame| step(frame, &values)).collect();
             d.steps.push(step(4812, last));
+            d.version = 3;
             let netplay = d.netplay.as_mut().unwrap();
             netplay.machines = 4;
             for step in &mut netplay.inputs {
                 step.machines.resize(4, machine_input(0));
             }
+            netplay.losses = Some(losses(8));
         }
         assert_eq!(away.encode().len(), dossiers::MAX_BYTES);
 

@@ -18,6 +18,8 @@
 //! the 32 steps through the desync's, once all had arrived. The two sides'
 //! inputs should be the same: where they differ ([`diverge_inputs`]) the
 //! network or the rollback lost one, and the checksums only showed it later.
+//! Version 3 adds what the side's rollback could no longer correct in the
+//! game ([`Losses`]): each with its step and why.
 //!
 //! A caller is an offset in a game module: the same code has the same
 //! callers only in the same binary (release, build and platform, the game
@@ -33,7 +35,9 @@ use sqlx::{PgConnection, PgPool};
 pub const MAX_BYTES: usize = HEADER
     + MAX_STEPS * (STEP + MAX_FIELDS * FIELD)
     + MATCH
-    + INPUT_STEPS * (INPUT_STEP + MACHINES * MACHINE_INPUT);
+    + INPUT_STEPS * (INPUT_STEP + MACHINES * MACHINE_INPUT)
+    + LOSSES
+    + MAX_LOSSES * LOSS;
 /// The bytes of a field kept as they are.
 pub const FIELD_BYTES: usize = 16;
 /// The steps whose inputs a version 2 dossier lists, the desync's the last.
@@ -45,8 +49,13 @@ pub const MACHINES: usize = 4;
 pub const MAX_STEPS: usize = 16;
 
 const MAGIC: &[u8; 4] = b"RCDS";
-/// Version 1 (1.1.6): the header and the fields; version 2 adds [`Netplay`].
-const VERSIONS: std::ops::RangeInclusive<u32> = 1..=2;
+/// Version 1 (1.1.6): the header and the fields; version 2 adds [`Netplay`],
+/// version 3 its [`Losses`].
+const VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
+const LOSSES: usize = 8;
+const LOSS: usize = 12;
+/// The losses a version 3 dossier lists at most: the game's first.
+pub const MAX_LOSSES: usize = 8;
 const MATCH: usize = 88;
 const INPUT_STEP: usize = 20;
 const MACHINE_INPUT: usize = 216;
@@ -166,6 +175,48 @@ pub struct Netplay {
     pub window_waits: u32,
     /// [`INPUT_STEPS`] steps, the oldest first, the desync's the last.
     pub inputs: Vec<InputStep>,
+    /// From version 3.
+    pub losses: Option<Losses>,
+}
+
+/// Version 3: the mispredictions the side's rollback could no longer correct
+/// in the game, through the desync's finding, and the disc reads that started
+/// on predicted inputs (which made the next ones so).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Losses {
+    /// In the game.
+    pub count: u32,
+    /// The first, at most [`MAX_LOSSES`].
+    pub listed: Vec<Loss>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    /// The step a rollback went back to, the one kept, or the first still
+    /// predicted.
+    pub frame: u32,
+    /// The last step that had run.
+    pub latest: u32,
+    /// The game's `DesyncDossierLossKind`, 1 to 9 ([`Loss::meaning`]).
+    pub kind: u32,
+}
+
+impl Loss {
+    const MEANINGS: [&'static str; 9] = [
+        "a rollback could not go back: its save was gone",
+        "a rollback could not go back: a disc read in flight",
+        "a rollback could not go back past a disc read that started",
+        "a rollback could not go back: more events than a step keeps",
+        "a predicted step kept: a disc read in flight",
+        "a predicted step kept: a disc read started",
+        "a predicted step not undone: the save before it was gone",
+        "tracking stopped with inputs still predicted",
+        "a disc read started in a step that ran on predicted inputs",
+    ];
+
+    pub fn meaning(&self) -> &'static str {
+        Self::MEANINGS[self.kind as usize - 1]
+    }
 }
 
 /// A step's inputs once all had arrived.
@@ -319,8 +370,9 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes(self.array()?))
     }
 
-    /// Version 2's game and inputs, of the steps through `frame`.
-    fn netplay(&mut self, frame: u32) -> Result<Netplay, String> {
+    /// Version 2's game and inputs, of the steps through `frame`, and from
+    /// version 3 its losses.
+    fn netplay(&mut self, frame: u32, version: u32) -> Result<Netplay, String> {
         let local_machine = self.i32()?;
         let machines = self.u32()?;
         if machines == 0 || machines as usize > MACHINES {
@@ -366,6 +418,11 @@ impl<'a> Reader<'a> {
         let inputs = (0..INPUT_STEPS as u32)
             .map(|i| self.input_step(first.wrapping_add(i), machines))
             .collect::<Result<_, String>>()?;
+        let losses = if version >= 3 {
+            Some(self.losses()?)
+        } else {
+            None
+        };
         Ok(Netplay {
             local_machine,
             machines,
@@ -386,7 +443,30 @@ impl<'a> Reader<'a> {
             lockstep_waits,
             window_waits,
             inputs,
+            losses,
         })
+    }
+
+    fn losses(&mut self) -> Result<Losses, String> {
+        let count = self.u32()?;
+        let listed = self.u32()?;
+        if listed as usize != (count as usize).min(MAX_LOSSES) {
+            return Err(format!("{listed} losses listed of {count}"));
+        }
+        let listed = (0..listed)
+            .map(|_| {
+                let loss = Loss {
+                    frame: self.u32()?,
+                    latest: self.u32()?,
+                    kind: self.u32()?,
+                };
+                if !(1..=Loss::MEANINGS.len() as u32).contains(&loss.kind) {
+                    return Err(format!("loss kind {}", loss.kind));
+                }
+                Ok(loss)
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Losses { count, listed })
     }
 
     fn step(&mut self) -> Result<Step, String> {
@@ -581,7 +661,7 @@ impl Dossier {
             }
         }
         let netplay = if version >= 2 {
-            Some(r.netplay(frame)?)
+            Some(r.netplay(frame, version)?)
         } else {
             None
         };
@@ -700,6 +780,16 @@ impl Dossier {
                     out.extend_from_slice(&input.states);
                     out.extend(input.records.iter().flatten());
                     out.extend(input.events.iter().flatten());
+                }
+            }
+            if let Some(losses) = &n.losses {
+                for word in [losses.count, losses.listed.len() as u32] {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+                for loss in &losses.listed {
+                    for word in [loss.frame, loss.latest, loss.kind] {
+                        out.extend_from_slice(&word.to_le_bytes());
+                    }
                 }
             }
         }
@@ -1202,6 +1292,27 @@ fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
          rollbacks impossible {}, tracking stopped with inputs predicted {}",
         n.kept_predicted, n.impossible, n.stopped_predicted,
     );
+    if let Some(losses) = &n.losses {
+        if losses.count == 0 {
+            let _ = writeln!(out, "what it could no longer correct: nothing");
+        } else {
+            let _ = writeln!(
+                out,
+                "what it could no longer correct, {} in the game (the first {}):",
+                losses.count,
+                losses.listed.len()
+            );
+            for loss in &losses.listed {
+                let _ = writeln!(
+                    out,
+                    "  frame {} (the last run {}): {}",
+                    loss.frame,
+                    loss.latest,
+                    loss.meaning()
+                );
+            }
+        }
+    }
     let _ = writeln!(
         out,
         "\ninputs of the steps through the desync's, once all had arrived (P: predicted when the \
@@ -1680,6 +1791,7 @@ pub(crate) mod tests {
             stopped_predicted: 0,
             lockstep_waits: 25,
             window_waits: 0,
+            losses: None,
             inputs: (first..=frame)
                 .map(|frame| InputStep {
                     frame,
@@ -1824,7 +1936,79 @@ pub(crate) mod tests {
         let last = first + 31 * (INPUT_STEP + 2 * MACHINE_INPUT);
         assert_eq!(bytes[last..last + 4], 4812u32.to_le_bytes());
         assert_eq!(bytes[last + INPUT_STEP + 8 + 12], 40); // machine 0's stick
-        assert_eq!(MAX_BYTES, 258_104);
+        assert_eq!(MAX_BYTES, 258_208);
+    }
+
+    /// `count` losses in the game, the first listed: rollbacks that could not
+    /// go back past a disc read that started.
+    pub fn losses(count: u32) -> Losses {
+        Losses {
+            count,
+            listed: (0..count.min(MAX_LOSSES as u32))
+                .map(|i| Loss {
+                    frame: 4790 + i,
+                    latest: 4793 + i,
+                    kind: 3,
+                })
+                .collect(),
+        }
+    }
+
+    /// Version 3 adds the losses after the inputs.
+    #[test]
+    fn the_losses_read_back() {
+        let mut original = dossier(Side::Away);
+        original.version = 3;
+        original.netplay.as_mut().unwrap().losses = Some(losses(2));
+        let bytes = original.encode();
+        let v2 = dossier(Side::Away).encode().len();
+        assert_eq!(bytes.len(), v2 + LOSSES + 2 * LOSS);
+        assert_eq!(bytes[v2..v2 + 8], [2, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(
+            bytes[v2 + 8..v2 + 20],
+            [0xB6, 0x12, 0, 0, 0xB9, 0x12, 0, 0, 3, 0, 0, 0]
+        );
+        assert_eq!(Dossier::parse(&bytes), Ok(original.clone()));
+        // None in the game.
+        original.netplay.as_mut().unwrap().losses = Some(losses(0));
+        assert_eq!(Dossier::parse(&original.encode()), Ok(original.clone()));
+        // More than are listed.
+        original.netplay.as_mut().unwrap().losses = Some(losses(11));
+        assert_eq!(Dossier::parse(&original.encode()), Ok(original));
+    }
+
+    #[test]
+    fn bad_losses_are_refused() {
+        let mut original = dossier(Side::Away);
+        original.version = 3;
+        let mut bad = losses(2);
+        bad.listed[1].kind = 10;
+        original.netplay.as_mut().unwrap().losses = Some(bad);
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("loss kind 10")
+        );
+        let mut short = losses(3);
+        short.listed.pop();
+        original.netplay.as_mut().unwrap().losses = Some(short);
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("2 losses listed of 3")
+        );
+        // A version 2 dossier with losses after its inputs.
+        original.version = 2;
+        original.netplay.as_mut().unwrap().losses = Some(losses(1));
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("bytes after")
+        );
+        // A version 3 one without.
+        original.version = 3;
+        original.netplay.as_mut().unwrap().losses = None;
+        assert!(Dossier::parse(&original.encode()).is_err());
     }
 
     #[test]
@@ -1832,11 +2016,13 @@ pub(crate) mod tests {
         let mut big = dossier(Side::Home);
         let values: Vec<u32> = (0..MAX_FIELDS as u32).collect();
         big.steps = (4797..=4812).map(|frame| step(frame, &values)).collect();
+        big.version = 3;
         let netplay = big.netplay.as_mut().unwrap();
         netplay.machines = 4;
         for step in &mut netplay.inputs {
             step.machines.resize(4, machine_input(0));
         }
+        netplay.losses = Some(losses(30));
         let bytes = big.encode();
         assert_eq!(bytes.len(), MAX_BYTES);
         assert!(Dossier::parse(&bytes).is_ok());
@@ -1860,7 +2046,7 @@ pub(crate) mod tests {
         assert!(refused(|b| b.push(0)).contains("bytes after"));
         assert!(refused(|b| b.resize(MAX_BYTES + 1, 0)).contains("over"));
         assert!(refused(|b| b[0] = b'X').contains("not a dossier"));
-        assert!(refused(|b| word(b, 4, 3)).contains("version 3"));
+        assert!(refused(|b| word(b, 4, 4)).contains("version 4"));
         assert!(refused(|b| b[15] = 0x80).contains("series"));
         assert!(refused(|b| word(b, 24, 0)).contains("profile_id"));
         assert!(refused(|b| word(b, 24, 0x8000_0000)).contains("profile_id"));
@@ -2161,6 +2347,8 @@ pub(crate) mod tests {
     fn the_text_has_both_sides_and_where_they_diverge() {
         let mut p = pair();
         p.away.steps[1] = step(4812, &[1, 9, 3]);
+        p.away.version = 3;
+        p.away.netplay.as_mut().unwrap().losses = Some(losses(1));
         let sides = Teams {
             home: Some(Sided {
                 dossier: p.home,
@@ -2196,6 +2384,8 @@ pub(crate) mod tests {
             "    machine 0    remap 0000; player 0 state 1: buttons 0000 triggers 00 accel 0 0 0 \
              nunchuk 0 0 0 pointer 00 0000 stick 40 0 c-stick 0 0",
             "    machine 1 P  remap 0000",
+            "what it could no longer correct, 1 in the game (the first 1):",
+            "  frame 4790 (the last run 4793): a rollback could not go back past a disc read that started",
         ] {
             assert!(text.contains(line), "{line:?} in:\n{text}");
         }
