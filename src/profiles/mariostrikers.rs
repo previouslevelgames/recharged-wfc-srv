@@ -1,0 +1,452 @@
+//! mariostrikers.gg, the community's site, which keeps MSC's rated play: a
+//! player's rank, ELO and title there, shown beside their name
+//! (docs/profiles.md, "mariostrikers.gg"). The site knows players by their
+//! Discord account, so only Discord players have one.
+//!
+//! Its Recharged API (`/api/recharged/v1`, behind `MARIOSTRIKERS_API_KEY`)
+//! gives the rating and the rank ladder; the title comes from the site's
+//! public profile. Nothing waits for the site: [`standing`] answers from
+//! what is kept and asks the site again in the background when that is
+//! missing or old, within a budget of asks a minute, so a player's rank shows
+//! from the next time the launcher asks.
+
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use reqwest::{StatusCode, Url, header::RETRY_AFTER};
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+/// The site, unless `MARIOSTRIKERS_URL` names another (a test server's).
+pub const DEFAULT_URL: &str = "https://mariostrikers.gg";
+/// A standing is asked again after this.
+const FRESH: Duration = Duration::from_secs(5 * 60);
+/// A Discord account without a profile there is asked again after this.
+const MISSING_FRESH: Duration = Duration::from_secs(15 * 60);
+/// An ask that failed is tried again after this.
+const RETRY: Duration = Duration::from_secs(60);
+/// The rank ladder is asked again after this.
+const RANKS_FRESH: Duration = Duration::from_secs(60 * 60);
+/// Players asked at most a minute. Each costs two of the site's asks: the
+/// rating (600 a minute for the key) and the public profile, for the title
+/// (120 a minute for an address).
+const BUDGET: u32 = 50;
+/// Players kept at most; beyond, those not asked for lately go.
+const MAX_KEPT: usize = 20_000;
+
+/// `MARIOSTRIKERS_API_KEY` and `MARIOSTRIKERS_URL`.
+#[derive(Clone)]
+pub struct Settings {
+    pub url: Url,
+    pub key: String,
+}
+
+impl std::fmt::Debug for Settings {
+    /// The key stays out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("url", &self.url.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A player's standing on mariostrikers.gg, as the launcher and the game show
+/// it. A player who hides their statistics there has a title only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Standing {
+    /// Their MSC 1v1 rank this season, e.g. `Silver II` (`Unranked` until
+    /// their placement matches are played).
+    pub rank: Option<String>,
+    /// The rank's tier, e.g. `Silver`, for its colour.
+    pub tier: Option<String>,
+    pub elo: Option<i64>,
+    /// The title they chose, in capitals, e.g. `TOURNAMENT WINNER`.
+    pub title: Option<String>,
+    /// Its look on the site (`free`, `season`, `special`, ...).
+    pub title_style: Option<String>,
+    /// Its game (`MSC`, `SMS`, `MSBL`), when it belongs to one.
+    pub title_game: Option<String>,
+}
+
+impl Standing {
+    fn is_empty(&self) -> bool {
+        self.rank.is_none() && self.title.is_none()
+    }
+}
+
+/// The site's answers, as far as they are read.
+#[derive(Deserialize)]
+struct PlayerAnswer {
+    player: RatedPlayer,
+}
+
+#[derive(Deserialize)]
+struct RatedPlayer {
+    player_id: i64,
+    msc_1v1: Option<Rating>,
+}
+
+#[derive(Deserialize)]
+struct Rating {
+    elo: f64,
+    rank: Rank,
+}
+
+#[derive(Deserialize)]
+struct Rank {
+    number: i64,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RanksAnswer {
+    ranks: Vec<LadderRank>,
+}
+
+#[derive(Deserialize)]
+struct LadderRank {
+    number: i64,
+    tier: String,
+}
+
+#[derive(Deserialize)]
+struct ProfileAnswer {
+    player: TitledPlayer,
+}
+
+#[derive(Deserialize)]
+struct TitledPlayer {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    title_style: String,
+    #[serde(default)]
+    title_game_code: String,
+}
+
+/// A player's standing as asked.
+struct Kept {
+    /// None: no profile there.
+    standing: Option<Standing>,
+    /// When it is asked again.
+    until: Instant,
+    /// An ask is on its way.
+    asking: bool,
+}
+
+#[derive(Default)]
+struct Cache {
+    players: HashMap<String, Kept>,
+    /// Tiers by rank number, and when they are asked again.
+    tiers: Option<(HashMap<i64, String>, Instant)>,
+    /// The minute's asks so far, and when the minute began.
+    asked: u32,
+    minute: Option<Instant>,
+    /// The site said to wait (429) until then.
+    paused_until: Option<Instant>,
+}
+
+impl Cache {
+    /// Whether one more player may be asked now (and counts it).
+    fn take_budget(&mut self, now: Instant) -> bool {
+        if self.paused_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        if self
+            .minute
+            .is_none_or(|began| now.duration_since(began) >= Duration::from_secs(60))
+        {
+            self.minute = Some(now);
+            self.asked = 0;
+        }
+        if self.asked >= BUDGET {
+            return false;
+        }
+        self.asked += 1;
+        true
+    }
+
+    /// Room for one more player: those whose time has long passed go first.
+    fn make_room(&mut self, now: Instant) {
+        if self.players.len() < MAX_KEPT {
+            return;
+        }
+        self.players
+            .retain(|_, kept| kept.asking || kept.until + FRESH > now);
+        if self.players.len() >= MAX_KEPT {
+            self.players.clear();
+        }
+    }
+}
+
+pub struct MarioStrikers {
+    settings: Settings,
+    http: reqwest::Client,
+    cache: Mutex<Cache>,
+}
+
+/// The site for the process, once the profile service starts with a key.
+static SITE: OnceLock<MarioStrikers> = OnceLock::new();
+
+/// Uses `settings` from now on (the first call only).
+pub fn start(settings: Settings, http: reqwest::Client) {
+    info!("mariostrikers.gg standings from {}", settings.url);
+    let _ = SITE.set(MarioStrikers::new(settings, http));
+}
+
+/// The standing of the Discord account `discord_id` as kept, none without a
+/// key, before the first answer, or without a profile there.
+pub fn standing(discord_id: &str) -> Option<Standing> {
+    // A Discord account id is digits, which go into the site's paths.
+    if discord_id.is_empty() || !discord_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    SITE.get()?.standing(discord_id)
+}
+
+impl MarioStrikers {
+    fn new(settings: Settings, http: reqwest::Client) -> Self {
+        Self {
+            settings,
+            http,
+            cache: Mutex::default(),
+        }
+    }
+
+    fn standing(&'static self, discord_id: &str) -> Option<Standing> {
+        let now = Instant::now();
+        let mut cache = self.cache.lock().unwrap();
+        let (kept, ask) = match cache.players.get(discord_id) {
+            Some(kept) => (kept.standing.clone(), !kept.asking && now >= kept.until),
+            None => (None, true),
+        };
+        if ask && cache.take_budget(now) {
+            cache.make_room(now);
+            let entry = cache.players.entry(discord_id.to_owned()).or_insert(Kept {
+                standing: None,
+                until: now,
+                asking: false,
+            });
+            entry.asking = true;
+            let discord_id = discord_id.to_owned();
+            tokio::spawn(async move { self.refresh(discord_id).await });
+        }
+        kept
+    }
+
+    /// Asks the site for `discord_id`'s standing and keeps the answer.
+    async fn refresh(&self, discord_id: String) {
+        let answer = self.ask_standing(&discord_id).await;
+        let now = Instant::now();
+        let mut cache = self.cache.lock().unwrap();
+        // On a failure, the standing kept until now stays.
+        let kept = cache
+            .players
+            .get(&discord_id)
+            .and_then(|kept| kept.standing.clone());
+        let (standing, until) = match answer {
+            Ok(Some(standing)) => (Some(standing), now + FRESH),
+            Ok(None) => (None, now + MISSING_FRESH),
+            Err(Failure::Wait(wait)) => {
+                cache.paused_until = Some(now + wait);
+                (kept, now + wait)
+            }
+            Err(Failure::Other(error)) => {
+                warn!("mariostrikers.gg: no standing for a player: {error}");
+                (kept, now + RETRY)
+            }
+        };
+        cache.players.insert(
+            discord_id,
+            Kept {
+                standing,
+                until,
+                asking: false,
+            },
+        );
+    }
+
+    /// The standing, none without a profile.
+    async fn ask_standing(&self, discord_id: &str) -> Result<Option<Standing>, Failure> {
+        let path = format!("api/recharged/v1/players/{discord_id}");
+        let Some(PlayerAnswer { player }) = self.get(&path, true).await? else {
+            return Ok(None);
+        };
+        let mut standing = Standing::default();
+        if let Some(rating) = player.msc_1v1 {
+            standing.tier = self.tier(rating.rank.number).await;
+            standing.rank = Some(rating.rank.name);
+            standing.elo = Some(rating.elo.round() as i64);
+        }
+        let path = format!("api/players/{}/profile", player.player_id);
+        if let Some(ProfileAnswer { player }) = self.get::<ProfileAnswer>(&path, false).await? {
+            let given = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+            standing.title = given(player.title);
+            if standing.title.is_some() {
+                standing.title_style = given(player.title_style);
+                standing.title_game = given(player.title_game_code);
+            }
+        }
+        Ok((!standing.is_empty()).then_some(standing))
+    }
+
+    /// The tier of rank `number`, from the ladder (asked once an hour).
+    async fn tier(&self, number: i64) -> Option<String> {
+        let now = Instant::now();
+        {
+            let cache = self.cache.lock().unwrap();
+            if let Some((tiers, until)) = &cache.tiers
+                && now < *until
+            {
+                return tiers.get(&number).cloned();
+            }
+        }
+        let tiers = match self
+            .get::<RanksAnswer>("api/recharged/v1/ranks", true)
+            .await
+        {
+            Ok(Some(answer)) => answer
+                .ranks
+                .into_iter()
+                .map(|rank| (rank.number, rank.tier))
+                .collect(),
+            Ok(None) | Err(_) => HashMap::new(),
+        };
+        let tier = tiers.get(&number).cloned();
+        let until = now + if tiers.is_empty() { RETRY } else { RANKS_FRESH };
+        self.cache.lock().unwrap().tiers = Some((tiers, until));
+        tier
+    }
+
+    /// The site's answer at `path`, with the key when `keyed`; none for 404.
+    async fn get<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        keyed: bool,
+    ) -> Result<Option<T>, Failure> {
+        let url = self
+            .settings
+            .url
+            .join(path)
+            .map_err(|error| Failure::Other(error.to_string()))?;
+        let mut request = self.http.get(url);
+        if keyed {
+            request = request.bearer_auth(&self.settings.key);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Failure::Other(error.without_url().to_string()))?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::TOO_MANY_REQUESTS => {
+                let wait = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+                    .map_or(RETRY, Duration::from_secs);
+                Err(Failure::Wait(
+                    wait.clamp(Duration::from_secs(1), RETRY * 10),
+                ))
+            }
+            status if status.is_success() => response
+                .json()
+                .await
+                .map(Some)
+                .map_err(|error| Failure::Other(error.without_url().to_string())),
+            status => Err(Failure::Other(format!("{path}: {status}"))),
+        }
+    }
+}
+
+enum Failure {
+    /// The site asks to wait this long (429).
+    Wait(Duration),
+    Other(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_is_a_minute_s() {
+        let mut cache = Cache::default();
+        let now = Instant::now();
+        for _ in 0..BUDGET {
+            assert!(cache.take_budget(now));
+        }
+        assert!(!cache.take_budget(now + Duration::from_secs(59)));
+        assert!(cache.take_budget(now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_pause_holds_every_ask() {
+        let mut cache = Cache::default();
+        let now = Instant::now();
+        cache.paused_until = Some(now + Duration::from_secs(30));
+        assert!(!cache.take_budget(now));
+        assert!(cache.take_budget(now + Duration::from_secs(30)));
+    }
+
+    /// Against the site itself, with `MARIOSTRIKERS_API_KEY` (and
+    /// `MARIOSTRIKERS_DISCORD_ID`, a Discord account with a profile there):
+    /// `cargo test mariostrikers -- --ignored`.
+    #[tokio::test]
+    #[ignore = "asks mariostrikers.gg"]
+    async fn the_site_answers() {
+        let key = std::env::var("MARIOSTRIKERS_API_KEY").expect("MARIOSTRIKERS_API_KEY");
+        let discord_id =
+            std::env::var("MARIOSTRIKERS_DISCORD_ID").expect("MARIOSTRIKERS_DISCORD_ID");
+        let site = MarioStrikers::new(
+            Settings {
+                url: Url::parse(DEFAULT_URL).unwrap(),
+                key,
+            },
+            reqwest::Client::new(),
+        );
+        let standing = site
+            .ask_standing(&discord_id)
+            .await
+            .ok()
+            .flatten()
+            .expect("a standing");
+        println!("{standing:?}");
+        assert!(standing.rank.is_some() || standing.title.is_some());
+        assert!(matches!(
+            site.ask_standing("100000000000000001").await,
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn the_site_s_answers_are_read() {
+        let answer: PlayerAnswer = serde_json::from_str(
+            r#"{"player": {"discord_id": "195905866527014912", "player_id": 223, "name": "GoldCobra",
+                "stats_hidden": false, "msc_1v1": {"season": {"id": 3}, "elo": 811.6,
+                "rank": {"number": 5, "name": "Silver II"}, "placement": {"played": 5}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(answer.player.player_id, 223);
+        let rating = answer.player.msc_1v1.unwrap();
+        assert_eq!((rating.elo.round() as i64, rating.rank.number), (812, 5));
+        assert_eq!(rating.rank.name, "Silver II");
+
+        let hidden: PlayerAnswer = serde_json::from_str(
+            r#"{"player": {"player_id": 7, "stats_hidden": true, "msc_1v1": null}}"#,
+        )
+        .unwrap();
+        assert!(hidden.player.msc_1v1.is_none());
+
+        let profile: ProfileAnswer = serde_json::from_str(
+            r#"{"player": {"id": 223, "title": "WFC 200-0 SEASON WORLD RECORD",
+                "title_style": "special", "title_game_code": ""}, "ratings": {}}"#,
+        )
+        .unwrap();
+        assert_eq!(profile.player.title, "WFC 200-0 SEASON WORLD RECORD");
+        assert_eq!(profile.player.title_game_code, "");
+    }
+}

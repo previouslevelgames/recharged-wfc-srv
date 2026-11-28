@@ -332,7 +332,9 @@ or `mii` (neither, see "Playing without Discord"). `friend_code` is the
 friend code of the WFC profile that identifies the player and that it played
 with last (see "Playing without Discord"), `null` without one. Both from 1.2.3. `country` is the flag beside the name (see
 "Countries"), `null` for none; from 1.2.11. `mii_data` is the player's Mii
-(see "Miis"), `null` for none; from 1.2.22.
+(see "Miis"), `null` for none; from 1.2.22. `mariostrikers` is the player's rank
+and title on mariostrikers.gg (see "mariostrikers.gg"), `null` for none;
+from 1.3.8.
 `player_sessions` holds the sessions, `player_wfc_profiles` the friend codes
 proven theirs, `rule_sets` the rules, `matches` and `match_reports` the
 matches and what each game reported. The series every Recharged build reports
@@ -520,6 +522,37 @@ was asked about.
 |---|---|
 | `POST /api/v1/discord/token` | `{"code", "code_verifier", "redirect_uri"}` from the SDK's authorization, or `{"refresh_token"}` from an earlier answer: `{"access_token", "refresh_token", "expires_in", "scope"}` from Discord. The redirect must be the SDK's local web server, `http://127.0.0.1[:port]/callback` (add `http://127.0.0.1/callback` to the Discord app's redirects). 400 when Discord refuses (a used code, a link the user ended: connect again), 403 for another Discord account than the player signed in with, 404 without Discord sign-in, 502 when Discord can't be reached. |
 | `POST /api/v1/players/discord` | `{"ids": ["<Discord account id>", ...]}`, at most 200: `{"players": [...]}`, those of them who have signed in to Recharged (not the player), by name, as in `GET /api/v1/players`, each with its `discord_id`. |
+
+## mariostrikers.gg
+
+mariostrikers.gg, the community's site, keeps MSC's rated play: each player's
+ELO and rank of the season, and a title they choose. It knows players by their
+Discord account, so a Discord player who has a profile there (made by signing
+in to the site) shows their rank and title in Recharged. With
+`MARIOSTRIKERS_API_KEY`, the key of the site's Recharged API, every player
+the launcher and the game get has
+
+```json
+"mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812,
+                  "title": "TOURNAMENT WINNER", "title_style": "tournament",
+                  "title_game": "MSC"}
+```
+
+`rank` is the MSC 1v1 rank of the season (`Unranked` until the placement
+matches are played) and `tier` its tier, from the site's rank ladder; both
+and `elo` are `null` for a player who hides their statistics there, and
+between two seasons. `title` is the title they chose, in capitals, with its
+look on the site (`title_style`) and its game (`title_game`, `MSC`, `SMS` or
+`MSBL`), `null` without one. `mariostrikers` is `null` without the key, for
+players without Discord or a profile there, and until the site answered.
+
+Nothing waits for the site: the server answers with what it keeps and asks
+the site again in the background for a player whose standing is missing or
+older than 5 minutes (15 for an account without a profile there, 1 after a
+failure), at most 50 players a minute (each is the rating, from the API, and
+the title, from the site's public profile), and not while the site says to
+wait (429). The standings live in memory: a restart asks again.
+`MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 
 ## Friend codes
 

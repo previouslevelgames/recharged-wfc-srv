@@ -27,6 +27,7 @@ mod discord;
 mod flow_tests;
 mod friends;
 mod leaderboard;
+mod mariostrikers;
 mod matches;
 mod mii_data;
 mod mii_sign_in;
@@ -125,6 +126,9 @@ pub(crate) fn router(
         .build()
         .expect("the TLS backend initializes");
     let discord = config.discord.is_some();
+    if let Some(settings) = config.mariostrikers.clone() {
+        mariostrikers::start(settings, http.clone());
+    }
     let page = label_page(PAGE, config.label.as_deref());
     let countries = config
         .countries
