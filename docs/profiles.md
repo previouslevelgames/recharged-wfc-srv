@@ -781,7 +781,9 @@ A match as the player sees it:
 {"id": 12, "state": "accepted", "side": "challenger",
  "opponent": {"id": 8, "name": "Sam", "avatar_url": "…", "mii_data": null,
               "discord": "sam", "account": "discord", "friend_code": null,
-              "wfc": [{"profile_id": 1000000001, "game": "R4QE", "friend_code": "…", "mii": "Sam"}]},
+              "wfc": [{"profile_id": 1000000001, "game": "R4QE", "friend_code": "…", "mii": "Sam"}],
+              "mariostrikers": null},
+ "you_mariostrikers": {"rank": "Gold I", …},
  "rule_set": "Competitive", "rules": {…}, "rules_hash": "…",
  "paired": false, "reported": false, "winner": null, "games": [], "created_at": 1792771200,
  "stage": "open", "reason": null, "you_ready": true, "opponent_ready": false,
@@ -789,6 +791,10 @@ A match as the player sees it:
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
  "tournament": null}
 ```
+
+`opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
+and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the
+game shows them on the set's RANKED screens.
 
 `first_pick` is the set's turn (see "Turns"), `you` or `opponent`; `null` for
 a tournament's set and for sets from servers before 1.3.3.
