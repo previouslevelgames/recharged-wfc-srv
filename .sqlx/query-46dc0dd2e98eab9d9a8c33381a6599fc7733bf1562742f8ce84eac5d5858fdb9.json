@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_matches SET state = 'in_progress' WHERE match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "46dc0dd2e98eab9d9a8c33381a6599fc7733bf1562742f8ce84eac5d5858fdb9"
+}

@@ -26,7 +26,7 @@
 //! aside.
 
 use super::report::{RELEASES, Side, Teams};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// A dossier's size at most: [`MAX_STEPS`] steps of [`MAX_FIELDS`] fields,
 /// then the game and its inputs, every machine's.
@@ -1545,37 +1545,75 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
                     away: dossier.clone(),
                 },
             };
-            let divergence = diverge(&dossiers);
-            let fields = divergence.fields;
-            sqlx::query!(
-                "INSERT INTO desync_divergences
-                     (match_id, game, kind, frame, field_index, home_caller, away_caller,
-                      home_size, away_size, home_hash, away_hash, home_bytes, away_bytes)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-                 ON CONFLICT DO NOTHING",
-                match_id,
-                dossier.game,
-                divergence.kind.as_str(),
-                divergence.frame.map(|frame| frame as i32),
-                divergence.field_index.map(|index| index as i32),
-                fields.home.map(|field| i64::from(field.caller)),
-                fields.away.map(|field| i64::from(field.caller)),
-                fields.home.map(|field| i64::from(field.size)),
-                fields.away.map(|field| i64::from(field.size)),
-                fields.home.map(|field| i64::from(field.hash)),
-                fields.away.map(|field| i64::from(field.hash)),
-                fields.home.map(|field| field.bytes.to_vec()),
-                fields.away.map(|field| field.bytes.to_vec()),
-            )
-            .execute(&mut *tx)
-            .await?;
-            Some(divergence.kind)
+            Some(keep_divergence(&mut tx, match_id, dossier.game, &dossiers).await?)
         }
         None => None,
     };
 
     tx.commit().await?;
     Ok(Stored::Kept { match_id, diverged })
+}
+
+/// Keeps where game `game`'s two dossiers diverge; what it found.
+async fn keep_divergence(
+    conn: &mut PgConnection,
+    match_id: i64,
+    game: i32,
+    dossiers: &Teams<Dossier>,
+) -> Result<Kind, sqlx::Error> {
+    let divergence = diverge(dossiers);
+    let fields = divergence.fields;
+    sqlx::query!(
+        "INSERT INTO desync_divergences
+             (match_id, game, kind, frame, field_index, home_caller, away_caller,
+              home_size, away_size, home_hash, away_hash, home_bytes, away_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT DO NOTHING",
+        match_id,
+        game,
+        divergence.kind.as_str(),
+        divergence.frame.map(|frame| frame as i32),
+        divergence.field_index.map(|index| index as i32),
+        fields.home.map(|field| i64::from(field.caller)),
+        fields.away.map(|field| i64::from(field.caller)),
+        fields.home.map(|field| i64::from(field.size)),
+        fields.away.map(|field| i64::from(field.size)),
+        fields.home.map(|field| i64::from(field.hash)),
+        fields.away.map(|field| i64::from(field.hash)),
+        fields.home.map(|field| field.bytes.to_vec()),
+        fields.away.map(|field| field.bytes.to_vec()),
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(divergence.kind)
+}
+
+/// Compares the dossiers of match `match_id`'s games that have both sides'
+/// and no comparison yet: a side joined from a match of its own
+/// ([`crate::reports::store::join_split`]) brought its dossiers along.
+pub async fn compare_waiting(conn: &mut PgConnection, match_id: i64) -> Result<usize, sqlx::Error> {
+    let rows = sqlx::query!(
+        "SELECT home.game, home.body AS home, away.body AS away
+         FROM desync_dossiers home
+         JOIN desync_dossiers away
+           ON away.match_id = home.match_id AND away.game = home.game AND away.side = 'away'
+         WHERE home.match_id = $1 AND home.side = 'home'
+           AND NOT EXISTS (SELECT 1 FROM desync_divergences d
+                           WHERE d.match_id = home.match_id AND d.game = home.game)",
+        match_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut compared = 0;
+    for row in rows {
+        // Read when they came in; only a later version of the format could fail.
+        let (Ok(home), Ok(away)) = (Dossier::parse(&row.home), Dossier::parse(&row.away)) else {
+            continue;
+        };
+        keep_divergence(conn, match_id, row.game, &Teams { home, away }).await?;
+        compared += 1;
+    }
+    Ok(compared)
 }
 
 #[cfg(test)]

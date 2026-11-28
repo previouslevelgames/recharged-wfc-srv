@@ -159,6 +159,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let app = App::new(pool).with_replays(replays);
+    match app.join_split_matches().await {
+        Ok(0) => {}
+        Ok(joined) => info!("Matches of two releases joined: {joined} (each side had opened one)"),
+        Err(error) => warn!("Matches of two releases not joined: {error}"),
+    }
     let router = app.router(admin, profiles);
     // HTTP stops gracefully on a signal; the others stop with it.
     tokio::select! {

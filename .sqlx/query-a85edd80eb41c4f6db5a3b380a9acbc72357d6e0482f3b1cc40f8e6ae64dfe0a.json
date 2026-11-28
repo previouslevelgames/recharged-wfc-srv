@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.match_id, m.mode, m.release, m.best_of, m.state, m.winner, m.home_mii,\n                  m.away_mii, m.home_captain, m.away_captain, m.home_wins, m.away_wins,\n                  m.started_at, m.last_report_at, m.ended_at, m.forfeited_at,\n                  CASE m.forfeited_by WHEN home.profile_id THEN 'home'\n                                      WHEN away.profile_id THEN 'away' END AS forfeited_by,\n                  home.profile_id AS \"home_profile?\", away.profile_id AS \"away_profile?\",\n                  EXISTS (SELECT 1 FROM relay_sessions r\n                          WHERE (r.first_profile IN (home.profile_id, away.profile_id)\n                                 OR r.second_profile IN (home.profile_id, away.profile_id))\n                            AND r.started_at <= m.last_report_at\n                            AND (r.ended_at IS NULL OR r.ended_at >= m.started_at)) AS \"relayed!\",\n                  (SELECT min(kept.game) FROM replays kept\n                   WHERE kept.match_id = m.match_id AND kept.file IS NOT NULL) AS replay_game\n           FROM online_matches m\n           LEFT JOIN online_match_sides home ON home.match_id = m.match_id AND home.side = 'home'\n           LEFT JOIN online_match_sides away ON away.match_id = m.match_id AND away.side = 'away'\n           WHERE $1::bigint IS NULL OR m.match_id = $1\n           ORDER BY (m.state <> 'in_progress'), m.started_at DESC\n           LIMIT $2",
+  "query": "SELECT m.match_id, m.mode, m.release, m.best_of, m.state, m.winner, m.home_mii,\n                  m.away_mii, m.home_captain, m.away_captain, m.home_wins, m.away_wins,\n                  m.started_at, m.last_report_at, m.ended_at, m.forfeited_at,\n                  CASE m.forfeited_by WHEN home.profile_id THEN 'home'\n                                      WHEN away.profile_id THEN 'away' END AS forfeited_by,\n                  home.profile_id AS \"home_profile?\", away.profile_id AS \"away_profile?\",\n                  home.release AS \"home_release?\", away.release AS \"away_release?\",\n                  home.live_game AS home_live_game, home.live_home AS home_live_home,\n                  home.live_away AS home_live_away, home.live_at AS home_live_at,\n                  away.live_game AS away_live_game, away.live_home AS away_live_home,\n                  away.live_away AS away_live_away, away.live_at AS away_live_at,\n                  EXISTS (SELECT 1 FROM relay_sessions r\n                          WHERE (r.first_profile IN (home.profile_id, away.profile_id)\n                                 OR r.second_profile IN (home.profile_id, away.profile_id))\n                            AND r.started_at <= m.last_report_at\n                            AND (r.ended_at IS NULL OR r.ended_at >= m.started_at)) AS \"relayed!\",\n                  (SELECT min(kept.game) FROM replays kept\n                   WHERE kept.match_id = m.match_id AND kept.file IS NOT NULL) AS replay_game\n           FROM online_matches m\n           LEFT JOIN online_match_sides home ON home.match_id = m.match_id AND home.side = 'home'\n           LEFT JOIN online_match_sides away ON away.match_id = m.match_id AND away.side = 'away'\n           WHERE $1::bigint IS NULL OR m.match_id = $1\n           ORDER BY (m.state <> 'in_progress'), m.started_at DESC\n           LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -209,12 +209,122 @@
       },
       {
         "ordinal": 19,
+        "name": "home_release?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "release"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "away_release?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "release"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "home_live_game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_game"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "home_live_home",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_home"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "home_live_away",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_away"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "home_live_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "away_live_game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_game"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "away_live_home",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_home"
+          }
+        }
+      },
+      {
+        "ordinal": 27,
+        "name": "away_live_away",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_away"
+          }
+        }
+      },
+      {
+        "ordinal": 28,
+        "name": "away_live_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "live_at"
+          }
+        }
+      },
+      {
+        "ordinal": 29,
         "name": "relayed!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 30,
         "name": "replay_game",
         "type_info": "Int4",
         "origin": "Expression"
@@ -246,9 +356,19 @@
       null,
       false,
       false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       null,
       null
     ]
   },
-  "hash": "8452f29d48a0d570121cddf169fd42967f47d3c2f88eb6bd6adf017f6ab438dd"
+  "hash": "a85edd80eb41c4f6db5a3b380a9acbc72357d6e0482f3b1cc40f8e6ae64dfe0a"
 }

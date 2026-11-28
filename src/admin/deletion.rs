@@ -348,8 +348,9 @@ mod tests {
         let side = |side: &str, profile: i32| {
             format!(
                 "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii,
-                                                 opponent_mii, home_captain, away_captain)
-                 SELECT max(match_id), '{side}', {profile}, max(match_id), 'A', 'B', 'mario', 'wario'
+                                                 opponent_mii, home_captain, away_captain, release)
+                 SELECT max(match_id), '{side}', {profile}, max(match_id), 'A', 'B', 'mario', 'wario',
+                        'R4QE'
                  FROM online_matches;"
             )
         };

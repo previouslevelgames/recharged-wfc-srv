@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE replays kept SET both_sides = true FROM replays copy\n             WHERE kept.match_id = $1 AND copy.match_id = $2 AND copy.game = kept.game\n               AND kept.file IS NOT NULL AND copy.file IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c2fc7f25363c33e0055f8bad87e8b8fbc5160a42ebdbe800aa7d3628f247d351"
+}

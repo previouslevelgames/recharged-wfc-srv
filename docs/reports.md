@@ -39,7 +39,7 @@ the public address of its login ([Trust](#trust)).
 |---|---|
 | `profile_id` | the reporter's WFC profile (its Mii's profile, DWC's `gs_profile_id`) |
 | `release` | the game code: `R4QE`, `R4QP`, `R4QJ` or `R4QK` |
-| `event` | `start` (the series' first kickoff), `game` (a game ended) or `end` (the series is over) |
+| `event` | `start` (the series' first kickoff), `game` (a game ended), `score` (a goal in the game being played, see [Live score](#live-score)) or `end` (the series is over) |
 | `series` | the series' start time in Unix seconds, by the game's clock: every report of a series carries it, a later series has a larger one |
 | `mode` | `ranked` or `friends` |
 | `best_of` | games in the series: 1, 3, 5, 7 or 9 |
@@ -47,7 +47,7 @@ the public address of its login ([Trust](#trust)).
 | `mii`, `opponent_mii` | the Mii names as the reporter's game shows them: 1 to 10 characters (not bytes), no control characters |
 | `captains` | per team, a captain in the game's order (`eTeamID`): `mario`, `bowser`, `daisy`, `donkey_kong`, `luigi`, `peach`, `waluigi`, `wario`, `yoshi`, `bowser_jr`, `diddy_kong`, `petey`; or `unknown` when the game had none drafted for that team |
 | `sidekicks` | per team, up to three sidekicks in the game's order (`eSidekickID`): `toad`, `koopa`, `hammer_bro`, `birdo`, `boo`, `dry_bones`, `monty_mole`, `shy_guy`; fewer or none when the game does not know them. May be left out |
-| `game` | for `event: "game"` only, below; `null` or left out otherwise |
+| `game` | for `event: "game"` and `"score"` only, below; `null` or left out otherwise |
 | `reason` | for `event: "end"` only: `decided` (a side won the series) or `abandoned` (it stopped before: a disconnect, or a return to the menus); `null` or left out otherwise |
 | `build`, `os`, `cause` | optional, see [Diagnostics](#diagnostics) |
 | `replays` | optional: `true` when the game sends a game's replay when asked (Recharged 1.2), see [Replays](#replays). Left out or anything else: it sends none, and is never asked |
@@ -79,6 +79,20 @@ The answers:
 | 500 | `{"error": "the server's database failed"}` | |
 
 Fields the server does not know are ignored, so later builds can send more.
+
+## Live score
+
+From server 1.3.6, a Recharged 1.2 game tells the goals of the game being
+played as they change: `"event": "score"` with `"game": {"number": 2,
+"score": {"home": 1, "away": 0}}` (the game's number and its goals so far;
+other game fields may be there and are ignored). The side keeps the last one
+(`online_match_sides.live_*`) until the game's own `game` report comes; a
+score of a game already reported is ignored. It is no result: the games and
+the state come from the `game` reports only, and the match's timeline leaves
+the scores out. The Matches page shows, under a match's games won, each
+game's goals and, while it is in progress, the game being played with the
+goals a side's game told last. An older server refuses the event (400): a
+game sends it only to a server of 1.3.6 or later.
 
 ## Diagnostics
 
@@ -478,14 +492,25 @@ A reporter's series is its side of a match, found by `profile_id` and
 - It joins an open match whose first side named this report's Mii as its
   opponent and is named by this report's `opponent_mii`, with the same
   captains (an `unknown` one agrees with any). The match has to be in
-  progress, started within 3 minutes, of the same release, mode and
-  `best_of`, its first side on the other team, without an end yet, and the
-  other team's side still free.
+  progress, started within 3 minutes, of the same mode and `best_of`, its
+  first side on the other team, without an end yet, and the other team's
+  side still free. The release may differ: Recharged 1.2 plays across
+  releases. Each side keeps its game's release; the match's `release` is the
+  first side's.
 - Otherwise it opens a new match. Its other side is known by the Mii name
   only until the other game joins; against a retail game it stays so.
 - Both games send their start at the first kickoff, within seconds of each
   other. A series the server does not know yet (its start was lost) is opened
   by its first game or end just the same.
+
+Servers before 1.3.6 paired a side only with one of the same release, so
+each side of a match across two releases opened a match of its own. The
+server joins those once when it starts: two matches of one side each, of
+different releases, the same mode and `best_of`, on opposite teams, each
+naming the other's Mii, with the same captains and started within 3 minutes
+of each other. The later one's side, games, reports, dossiers and replays
+go to the earlier (a game whose replay both kept keeps the earlier's copy),
+which is worked out again.
 
 A report that came before, the same profile, series and event (for a game,
 the same number), changes nothing: the first one stays, and the answer has
@@ -525,7 +550,7 @@ does not count. Endings and lengths are each side's own.
 | Table | |
 |---|---|
 | `online_matches` | one row per match: release, mode, `best_of`, state, each team's Mii and captain, games won, winner, times, the forfeit that decided it |
-| `online_match_sides` | each side a game reported: profile, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit |
+| `online_match_sides` | each side a game reported: profile, its game's release, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit, the [live score](#live-score) |
 | `online_match_games` | each side's view of each game |
 | `online_match_events` | each report as it came, for the match's timeline |
 | `report_refusals` | the refused reports of each known profile: how many, the last problem and address |

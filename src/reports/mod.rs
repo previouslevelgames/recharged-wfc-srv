@@ -42,7 +42,7 @@ use crate::{
     streams::{self, Refused, Streams},
 };
 use report::{Event, Report};
-pub(crate) use store::{left, settle_idle, sides};
+pub(crate) use store::{join_split, left, settle_idle, sides};
 
 /// A report is a few hundred bytes.
 const MAX_BODY: usize = 16 * 1024;

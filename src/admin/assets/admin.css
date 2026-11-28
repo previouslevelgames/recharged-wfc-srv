@@ -1467,6 +1467,19 @@ td .sub {
   font-size: 12px;
 }
 
+/* A match's goals per game in the list; the game being played, live. */
+td .goals .live {
+  gap: 4px;
+  font-size: inherit;
+  color: var(--good);
+  font-weight: 600;
+}
+
+td .goals .live-dot {
+  width: 6px;
+  height: 6px;
+}
+
 /* The games of an activity event, side by side with an arrow between. */
 td .pair {
   display: flex;

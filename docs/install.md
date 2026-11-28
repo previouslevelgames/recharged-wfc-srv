@@ -210,7 +210,9 @@ then **Players**, **Matchmaking**, **Matches**, **Leaderboards** and
 **Competitive** under Game, and **Monitoring**, **Database** and **Logs** under
 System, each at its own address (e.g.
 `/admin/database`), refreshed every 5 seconds. **Matches** lists the series
-Recharged builds report ([reports.md](reports.md)), in progress first; a match
+Recharged builds report ([reports.md](reports.md)), in progress first, with
+the games won and under them each game's goals, and the goals of the game
+being played ([live score](reports.md#live-score)); a match
 opens its own page (e.g. `/admin/matches/12`) with both players, whether the
 [NAT relay](#nat-relay) carried their games, each game as both sides saw it,
 and the reports as they came. **Players** lists the profiles online first:

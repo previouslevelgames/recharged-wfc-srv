@@ -1376,6 +1376,33 @@ function matchPath(match) {
   return `/admin/matches/${match.id}`;
 }
 
+/** The releases a match is played with: its sides' games', one each when
+ * they differ (Recharged 1.2 plays across releases). */
+function matchReleases(match) {
+  const releases = [match.home.release, match.away.release].filter(Boolean);
+  return releases.length ? [...new Set(releases)].join(' + ') : match.release;
+}
+
+/** The list's score: the games won, linked to the match; under it each
+ * game's goals and, while a game is played, its goals so far as a player's
+ * game last told them (Recharged 1.2). */
+function matchScore(match) {
+  const goals = (game) => `${game.score.home}:${game.score.away}`;
+  const parts = match.games.map((game) => h('span', { title: `Game ${game.number}` }, goals(game)));
+  if (match.playing) {
+    parts.push(
+      h(
+        'span',
+        { class: 'live', 'data-state': 'live', title: `Game ${match.playing.number}, being played: its goals so far` },
+        h('span', { class: 'live-dot' }),
+        goals(match.playing),
+      ),
+    );
+  }
+  const games = parts.length && h('span', { class: 'sub goals' }, parts.flatMap((part, i) => (i ? [' · ', part] : [part])));
+  return [h('a', { href: matchPath(match) }, `${match.score.home} – ${match.score.away}`), games];
+}
+
 /** A note at the bottom of the window, for what a button did: outside the
  * page body, which every poll redraws. One at a time; it closes by itself. */
 const toast = {
@@ -1573,9 +1600,9 @@ function renderMatches(data, now) {
       table(
         [
           { label: 'Started', cell: (m) => [ago(m.started_at, now), h('span', { class: 'sub' }, dateTime.format(new Date(m.started_at)))] },
-          { label: 'Mode', cell: (m) => [MODES[m.mode] || m.mode, h('span', { class: 'sub' }, `${m.release} · best of ${m.best_of}`)] },
+          { label: 'Mode', cell: (m) => [MODES[m.mode] || m.mode, h('span', { class: 'sub' }, `${matchReleases(m)} · best of ${m.best_of}`)] },
           { label: 'Home', cell: (m) => matchTeam(m.home, m.winner === 'home') },
-          { label: 'Score', num: true, cell: (m) => h('a', { href: matchPath(m) }, `${m.score.home} – ${m.score.away}`) },
+          { label: 'Score', num: true, cell: matchScore },
           { label: 'Away', cell: (m) => matchTeam(m.away, m.winner === 'away') },
           { label: 'State', cell: (m) => onlineState(m, now) },
           { label: 'Connection', cell: connection },
@@ -1608,7 +1635,8 @@ function matchBanner(match, now, why) {
   if (match.state === 'abandoned') {
     return banner({ level: 'serious', title: 'Abandoned', detail: `${why || 'The series stopped before a side won it'} · ${times}` });
   }
-  return banner({ level: 'pending', title: `In progress, ${match.score.home} – ${match.score.away}`, detail: times });
+  const playing = match.playing && `Game ${match.playing.number} being played, ${match.playing.score.home}:${match.playing.score.away} · `;
+  return banner({ level: 'pending', title: `In progress, ${match.score.home} – ${match.score.away}`, detail: `${playing || ''}${times}` });
 }
 
 /** Why a series stopped, from what its games told and GPCM saw: the first
@@ -1702,7 +1730,7 @@ function renderMatch(data, now) {
   const { match, sides, games, events, relayed, relay_kept_days: keptDays, desyncs, dossiers_kept_days: dossierDays, replays } = detail;
   const outOfSync = games.some((game) => ['home', 'away'].some((side) => game[side]?.ending === 'desync'));
   setHead(`${teamName(match.home)} vs ${teamName(match.away)}`, [
-    `${MODES[match.mode] || match.mode} · ${match.release} · best of ${match.best_of} · started `,
+    `${MODES[match.mode] || match.mode} · ${matchReleases(match)} · best of ${match.best_of} · started `,
     ago(match.started_at, now),
   ]);
   const bySide = { home: sides[0], away: sides[1] };

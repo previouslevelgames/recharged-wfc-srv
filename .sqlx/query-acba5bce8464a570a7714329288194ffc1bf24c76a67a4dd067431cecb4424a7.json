@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides\n                 SET live_game = NULL, live_home = NULL, live_away = NULL, live_at = NULL\n                 WHERE match_id = $1 AND side = $2 AND live_game <= $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "acba5bce8464a570a7714329288194ffc1bf24c76a67a4dd067431cecb4424a7"
+}

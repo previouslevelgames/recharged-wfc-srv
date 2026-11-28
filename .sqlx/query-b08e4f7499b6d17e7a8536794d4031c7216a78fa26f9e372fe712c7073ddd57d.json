@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM replays empty USING replays copy\n             WHERE empty.match_id = $1 AND copy.match_id = $2 AND copy.game = empty.game",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b08e4f7499b6d17e7a8536794d4031c7216a78fa26f9e372fe712c7073ddd57d"
+}

@@ -337,6 +337,14 @@ impl Replays {
         Ok(Some(KeptFile { bytes, next }))
     }
 
+    /// Deletes kept files the server no longer lists (`file` as the
+    /// `replays` table names them).
+    pub async fn forget(&self, files: Vec<String>) {
+        for file in files {
+            remove_quietly(self.config.dir.join(file)).await;
+        }
+    }
+
     /// Keeps `body`, the replay of `game` of `profile_id`'s `series`, if the
     /// server asked for it and no copy came before. The file is written whole
     /// under a hidden name first; the first side to claim the row renames it

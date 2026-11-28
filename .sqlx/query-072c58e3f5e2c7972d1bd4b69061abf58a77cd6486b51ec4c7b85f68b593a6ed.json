@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE desync_dossiers SET match_id = $1 WHERE match_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "072c58e3f5e2c7972d1bd4b69061abf58a77cd6486b51ec4c7b85f68b593a6ed"
+}
