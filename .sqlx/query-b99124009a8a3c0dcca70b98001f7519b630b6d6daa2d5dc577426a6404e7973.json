@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides\n             SET live_game = $3, live_home = $4, live_away = $5, live_at = now(),\n                 last_report_at = now()\n             WHERE match_id = $1 AND side = $2\n               AND NOT EXISTS (SELECT 1 FROM online_match_games played\n                               WHERE played.match_id = $1 AND played.side = $2\n                                 AND played.number >= $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b99124009a8a3c0dcca70b98001f7519b630b6d6daa2d5dc577426a6404e7973"
+}

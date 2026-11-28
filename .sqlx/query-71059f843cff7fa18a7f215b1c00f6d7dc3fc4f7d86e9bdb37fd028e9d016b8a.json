@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT bound.profile_id,\n                CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL\n                     ELSE players.country_choice END AS country\n         FROM player_wfc_profiles bound JOIN players USING (player_id)\n         WHERE bound.profile_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "player_wfc_profiles",
+            "name": "profile_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "country",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "71059f843cff7fa18a7f215b1c00f6d7dc3fc4f7d86e9bdb37fd028e9d016b8a"
+}

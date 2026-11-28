@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM replays copy USING replays kept\n                   WHERE copy.match_id = $2 AND kept.match_id = $1 AND kept.game = copy.game\n                     AND (kept.file IS NOT NULL OR copy.file IS NULL)\n                   RETURNING copy.file",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1c621d1d9b14c3f455c125a406ead192b444334081ad3892bd4705f7c0a4e882"
+}

@@ -78,6 +78,18 @@ pub struct Listed {
     /// The first game whose replay the server keeps: the list's Replay button
     /// plays the match from it. None before a game's file came.
     replay_game: Option<i32>,
+    /// The games that count, with their goals, the first first.
+    games: Vec<Goals>,
+    /// While the match is played: the game under way and its goals so far,
+    /// as a side's game last told them (Recharged 1.2's `score` reports).
+    playing: Option<Goals>,
+}
+
+/// A game's number and its goals.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+struct Goals {
+    number: i32,
+    score: Teams<i32>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +100,9 @@ struct Team {
     captain: String,
     /// The profile whose game reported this side; none when no game did.
     profile_id: Option<i32>,
+    /// The release of the game that reported this side: a match may be
+    /// played across two (Recharged 1.2).
+    release: Option<String>,
 }
 
 /// A match with all the server knows of it.
@@ -200,6 +215,63 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Matches, 
     Ok(matches)
 }
 
+/// What a spectator's Recharged shows over a match it watches
+/// (docs/reports.md, "Watching"): the players by name and flag, how many
+/// games the match has and the goals of those played.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Spectated {
+    #[serde(rename = "match")]
+    id: i64,
+    mode: String,
+    best_of: i32,
+    state: String,
+    home: SpectatedSide,
+    away: SpectatedSide,
+    /// The games that count, with their goals, the first first.
+    games: Vec<Goals>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct SpectatedSide {
+    /// The Recharged player the side's profile is bound to, else its Mii.
+    name: String,
+    mii: String,
+    /// The player's flag (two capital letters, as the menus show it); none
+    /// for a profile bound to no player, or one who shows no flag.
+    country: Option<String>,
+}
+
+/// The match `match_id` as a spectator sees it, if there is one.
+pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>, sqlx::Error> {
+    let mut tx = snapshot(pool).await?;
+    let Some(summary) = listed(&mut tx, Some(match_id), 1).await?.pop() else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let profiles: Vec<i32> = [summary.home.profile_id, summary.away.profile_id]
+        .into_iter()
+        .flatten()
+        .collect();
+    let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    tx.commit().await?;
+    let side = |team: Team| SpectatedSide {
+        name: team.player.unwrap_or_else(|| team.mii.clone()),
+        country: team
+            .profile_id
+            .and_then(|profile| countries.get(&profile).cloned()),
+        mii: team.mii,
+    };
+    Ok(Some(Spectated {
+        id: summary.id,
+        mode: summary.mode,
+        best_of: summary.best_of,
+        state: summary.state,
+        home: side(summary.home),
+        away: side(summary.away),
+        games: summary.games,
+    }))
+}
+
 pub async fn totals(conn: &mut PgConnection) -> Result<Totals, sqlx::Error> {
     sqlx::query_as!(
         Totals,
@@ -232,6 +304,11 @@ async fn listed(
                   CASE m.forfeited_by WHEN home.profile_id THEN 'home'
                                       WHEN away.profile_id THEN 'away' END AS forfeited_by,
                   home.profile_id AS "home_profile?", away.profile_id AS "away_profile?",
+                  home.release AS "home_release?", away.release AS "away_release?",
+                  home.live_game AS home_live_game, home.live_home AS home_live_home,
+                  home.live_away AS home_live_away, home.live_at AS home_live_at,
+                  away.live_game AS away_live_game, away.live_home AS away_live_home,
+                  away.live_away AS away_live_away, away.live_at AS away_live_at,
                   EXISTS (SELECT 1 FROM relay_sessions r
                           WHERE (r.first_profile IN (home.profile_id, away.profile_id)
                                  OR r.second_profile IN (home.profile_id, away.profile_id))
@@ -255,41 +332,100 @@ async fn listed(
         .flat_map(|row| [row.home_profile, row.away_profile])
         .flatten()
         .collect();
-    let players = crate::profiles::players::names_of_profiles(conn, &profiles).await?;
+    let players = crate::profiles::players::names_of_profiles(&mut *conn, &profiles).await?;
     let player = |profile: Option<i32>| profile.and_then(|profile| players.get(&profile).cloned());
+    let ids: Vec<i64> = rows.iter().map(|row| row.match_id).collect();
+    let reporters = reports::sides(conn, &ids).await?;
     Ok(rows
         .into_iter()
-        .map(|row| Listed {
-            id: row.match_id,
-            mode: row.mode,
-            release: row.release,
-            best_of: row.best_of,
-            state: row.state,
-            winner: row.winner,
-            forfeited_by: row.forfeited_by,
-            forfeited_at: row.forfeited_at,
-            home: Team {
-                mii: row.home_mii,
-                player: player(row.home_profile),
-                captain: row.home_captain,
-                profile_id: row.home_profile,
-            },
-            away: Team {
-                mii: row.away_mii,
-                player: player(row.away_profile),
-                captain: row.away_captain,
-                profile_id: row.away_profile,
-            },
-            score: Teams {
-                home: row.home_wins,
-                away: row.away_wins,
-            },
-            started_at: row.started_at,
-            last_report_at: row.last_report_at,
-            ended_at: row.ended_at,
-            relayed: row.relayed,
-            live: false,
-            replay_game: row.replay_game,
+        .map(|row| {
+            let empty = Default::default();
+            let views = |side: Side| {
+                reporters
+                    .get(&row.match_id)
+                    .and_then(|sides| sides.get(side).as_ref())
+                    .map_or(&empty, |reporter| &reporter.games)
+            };
+            let compared = outcome::compare(views(Side::Home), views(Side::Away));
+            let games: Vec<Goals> = compared
+                .iter()
+                .filter_map(|game| {
+                    let view = game.counted()?;
+                    Some(Goals {
+                        number: game.number,
+                        score: view.score,
+                    })
+                })
+                .collect();
+            // The game a side's game told last, while no side reported its
+            // end yet.
+            let reported = compared.iter().map(|game| game.number).max().unwrap_or(0);
+            let told = |game: Option<i32>, home: Option<i32>, away: Option<i32>, at| {
+                let goals = Goals {
+                    number: game?,
+                    score: Teams {
+                        home: home?,
+                        away: away?,
+                    },
+                };
+                Some((at?, goals))
+            };
+            let playing = [
+                told(
+                    row.home_live_game,
+                    row.home_live_home,
+                    row.home_live_away,
+                    row.home_live_at,
+                ),
+                told(
+                    row.away_live_game,
+                    row.away_live_home,
+                    row.away_live_away,
+                    row.away_live_at,
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|(_, goals)| goals.number > reported)
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, goals)| goals)
+            .filter(|_| row.state == "in_progress");
+            Listed {
+                id: row.match_id,
+                mode: row.mode,
+                release: row.release,
+                best_of: row.best_of,
+                state: row.state,
+                winner: row.winner,
+                forfeited_by: row.forfeited_by,
+                forfeited_at: row.forfeited_at,
+                home: Team {
+                    mii: row.home_mii,
+                    player: player(row.home_profile),
+                    captain: row.home_captain,
+                    profile_id: row.home_profile,
+                    release: row.home_release,
+                },
+                away: Team {
+                    mii: row.away_mii,
+                    player: player(row.away_profile),
+                    captain: row.away_captain,
+                    profile_id: row.away_profile,
+                    release: row.away_release,
+                },
+                score: Teams {
+                    home: row.home_wins,
+                    away: row.away_wins,
+                },
+                started_at: row.started_at,
+                last_report_at: row.last_report_at,
+                ended_at: row.ended_at,
+                relayed: row.relayed,
+                live: false,
+                replay_game: row.replay_game,
+                games,
+                playing,
+            }
         })
         .collect())
 }
@@ -365,7 +501,10 @@ pub async fn detail(
                 sidekicks: sidekicks(&reporters, side),
                 reporter: reporters.get(side).as_ref().map(|reporter| ReporterView {
                     profile_id: reporter.profile_id,
-                    friend_code: accounts::friend_code(reporter.profile_id, &summary.release),
+                    friend_code: accounts::friend_code(
+                        reporter.profile_id,
+                        team.release.as_deref().unwrap_or(&summary.release),
+                    ),
                     series: reporter.series,
                     reason: reporter.reason.clone(),
                     cause: reporter.cause.clone(),
@@ -548,6 +687,78 @@ pub(crate) mod tests {
             (2, 1, 1)
         );
         assert_eq!((page.totals.ranked, page.totals.one_sided), (2, 1));
+    }
+
+    #[sqlx::test]
+    async fn the_list_shows_each_games_goals_and_the_one_being_played(pool: PgPool) {
+        let games = Games::new(pool).await;
+        let home = games.report(games.anosch, 100, "home", "start");
+        // Sam plays the European game.
+        let mut away = games.report(games.sam, 200, "away", "start");
+        away["release"] = json!("R4QP");
+        let match_id = games.send(&home).await;
+        assert_eq!(games.send(&away).await, match_id);
+        games.send(&Games::game(home.clone(), 1, 3, 1)).await;
+        games.send(&Games::game(away.clone(), 1, 3, 1)).await;
+        let score = |mut report: Value, number: i32, home: i32, away: i32| {
+            report["event"] = json!("score");
+            report["game"] = json!({"number": number, "score": {"home": home, "away": away}});
+            report
+        };
+        games.send(&score(home.clone(), 2, 0, 1)).await;
+        games.send(&score(away.clone(), 2, 1, 1)).await;
+
+        let listed = |page: &Matches| {
+            let listed = &page.matches[0];
+            (
+                listed.games.clone(),
+                listed.playing,
+                listed.home.release.clone(),
+                listed.away.release.clone(),
+            )
+        };
+        let goals = |number, home, away| Goals {
+            number,
+            score: Teams { home, away },
+        };
+        let page = read(&games.pool, |_| false).await.unwrap();
+        assert_eq!(
+            listed(&page),
+            (
+                vec![goals(1, 3, 1)],
+                // The last a game told.
+                Some(goals(2, 1, 1)),
+                Some("R4QE".into()),
+                Some("R4QP".into())
+            )
+        );
+        // Once a side reported the game's end, its goals are a game's.
+        games.send(&Games::game(home.clone(), 2, 1, 2)).await;
+        let page = read(&games.pool, |_| false).await.unwrap();
+        assert_eq!(listed(&page).0, [goals(1, 3, 1), goals(2, 1, 2)]);
+        assert_eq!(listed(&page).1, None);
+        // The next game's first goal.
+        games.send(&score(away.clone(), 3, 0, 1)).await;
+        let page = read(&games.pool, |_| false).await.unwrap();
+        assert_eq!(listed(&page).1, Some(goals(3, 0, 1)));
+
+        // Each side's friend code is of its own release.
+        let detail = detail(&games.pool, match_id, |_| false)
+            .await
+            .unwrap()
+            .unwrap();
+        let codes: Vec<_> = detail
+            .sides
+            .iter()
+            .map(|side| side.reporter.as_ref().unwrap().friend_code.clone())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                accounts::friend_code(games.anosch, "R4QE"),
+                accounts::friend_code(games.sam, "R4QP")
+            ]
+        );
     }
 
     #[sqlx::test]

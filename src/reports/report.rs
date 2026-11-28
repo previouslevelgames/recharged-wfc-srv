@@ -166,6 +166,9 @@ pub enum Event {
     Start,
     /// A game ended.
     Game(Game),
+    /// The goals of the game being played, as they changed (from Recharged
+    /// 1.2 and server 1.3.6): kept for the Matches page, not a game's result.
+    Score(Live),
     /// The series is over: `decided` (a side won it) or `abandoned` (it
     /// stopped before).
     End(&'static str),
@@ -176,6 +179,7 @@ impl Event {
         match self {
             Self::Start => "start",
             Self::Game(_) => "game",
+            Self::Score(_) => "score",
             Self::End(_) => "end",
         }
     }
@@ -184,6 +188,7 @@ impl Event {
     pub fn game(&self) -> Option<i32> {
         match self {
             Self::Game(game) => Some(game.number),
+            Self::Score(live) => Some(live.number),
             _ => None,
         }
     }
@@ -205,6 +210,14 @@ pub struct Game {
     pub seconds: i32,
     /// For a `desync`, what the game knew of it, when it says.
     pub sync: Option<SyncError>,
+}
+
+/// The game being played and its goals so far.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Live {
+    /// From 1.
+    pub number: i32,
+    pub score: Teams<i32>,
 }
 
 /// The first of the game's checks that failed in a game that went out of
@@ -263,14 +276,19 @@ struct RawSidekicks {
     away: Option<Vec<String>>,
 }
 
+/// A game; a `score` report's has its number and score only.
 #[derive(Deserialize)]
 struct RawGame {
     number: i64,
     score: Teams<i64>,
-    captains: Teams<String>,
-    stadium: String,
-    ending: String,
-    seconds: i64,
+    #[serde(default)]
+    captains: Option<Teams<String>>,
+    #[serde(default)]
+    stadium: Option<String>,
+    #[serde(default)]
+    ending: Option<String>,
+    #[serde(default)]
+    seconds: Option<i64>,
     #[serde(default)]
     sync: Option<Value>,
 }
@@ -309,15 +327,22 @@ impl RawReport {
                     .ok_or("game: a game event needs its game")?;
                 Event::Game(game.check(best_of)?)
             }
+            "score" => {
+                let game = self
+                    .game
+                    .as_ref()
+                    .ok_or("game: a score event needs its game's number and score")?;
+                Event::Score(game.live(best_of)?)
+            }
             "end" => match self.reason.as_deref() {
                 Some("decided") => Event::End("decided"),
                 Some("abandoned") => Event::End("abandoned"),
                 _ => return Err("reason: decided or abandoned".into()),
             },
-            _ => return Err("event: start, game or end".into()),
+            _ => return Err("event: start, game, score or end".into()),
         };
-        if !matches!(event, Event::Game(_)) && self.game.is_some() {
-            return Err("game: only for a game event".into());
+        if !matches!(event, Event::Game(_) | Event::Score(_)) && self.game.is_some() {
+            return Err("game: only for a game or score event".into());
         }
         if !matches!(event, Event::End(_)) && self.reason.is_some() {
             return Err("reason: only for an end event".into());
@@ -349,7 +374,8 @@ impl RawReport {
 }
 
 impl RawGame {
-    fn check(&self, best_of: i32) -> Result<Game, String> {
+    /// The game's number and score: all a `score` report tells.
+    fn live(&self, best_of: i32) -> Result<Live, String> {
         let number = i32::try_from(self.number)
             .ok()
             .filter(|number| (1..=best_of).contains(number))
@@ -360,27 +386,41 @@ impl RawGame {
                 .then_some(goals as i32)
                 .ok_or_else(|| format!("game.score: 0 to {MAX_SCORE} goals"))
         };
-        let score = Teams {
-            home: score(self.score.home)?,
-            away: score(self.score.away)?,
-        };
-        let captains = captains("game.captains", &self.captains)?;
-        let stadium = if self.stadium == UNKNOWN {
+        Ok(Live {
+            number,
+            score: Teams {
+                home: score(self.score.home)?,
+                away: score(self.score.away)?,
+            },
+        })
+    }
+
+    fn check(&self, best_of: i32) -> Result<Game, String> {
+        let Live { number, score } = self.live(best_of)?;
+        let captains = captains(
+            "game.captains",
+            self.captains
+                .as_ref()
+                .ok_or("game.captains: the captains")?,
+        )?;
+        let stadium = self.stadium.as_deref().ok_or("game.stadium: the stadium")?;
+        let stadium = if stadium == UNKNOWN {
             UNKNOWN
         } else {
             STADIUMS
                 .into_iter()
-                .find(|stadium| *stadium == self.stadium)
+                .find(|known| *known == stadium)
                 .ok_or_else(|| format!("game.stadium: unknown or one of {}", STADIUMS.join(", ")))?
         };
         let ending = one_of(
             "game.ending",
-            &self.ending,
+            self.ending.as_deref().unwrap_or_default(),
             &["normal", "disconnect", "desync"],
         )?;
-        let seconds = (0..=MAX_SECONDS)
-            .contains(&self.seconds)
-            .then_some(self.seconds as i32)
+        let seconds = self
+            .seconds
+            .filter(|seconds| (0..=MAX_SECONDS).contains(seconds))
+            .map(|seconds| seconds as i32)
             .ok_or_else(|| format!("game.seconds: 0 to {MAX_SECONDS}"))?;
         let sync = (ending == "desync")
             .then(|| self.sync.as_ref().and_then(sync_error))
@@ -520,6 +560,27 @@ pub(crate) mod tests {
                 "stadium": "the_palace", "ending": "normal", "seconds": 180,
             });
         })
+    }
+
+    fn score_event() -> Value {
+        with(start(), |body| {
+            body["event"] = json!("score");
+            body["game"] = json!({"number": 2, "score": {"home": 0, "away": 1}});
+        })
+    }
+
+    #[test]
+    fn a_score_report_tells_the_game_and_its_goals() {
+        let report = parse(&score_event()).unwrap();
+        let score = Teams { home: 0, away: 1 };
+        assert_eq!(report.event, Event::Score(Live { number: 2, score }));
+        assert_eq!(
+            (report.event.name(), report.event.game()),
+            ("score", Some(2))
+        );
+        // A whole game is fine too: only its number and score count.
+        let whole = with(game_event(), |body| body["event"] = json!("score"));
+        assert!(matches!(parse(&whole).unwrap().event, Event::Score(_)));
     }
 
     #[test]
@@ -703,7 +764,7 @@ pub(crate) mod tests {
     #[test]
     fn invalid_reports_say_what_is_wrong() {
         type Change = fn(&mut Value);
-        let cases: [(&str, Value, Change); 25] = [
+        let cases: [(&str, Value, Change); 30] = [
             ("profile_id", start(), |body| body["profile_id"] = json!(0)),
             ("profile_id", start(), |body| {
                 body["profile_id"] = json!(1_i64 << 31)
@@ -760,6 +821,17 @@ pub(crate) mod tests {
             ("game.seconds", game_event(), |body| {
                 body["game"]["seconds"] = json!(3601)
             }),
+            ("game.stadium", game_event(), |body| {
+                body["game"].as_object_mut().unwrap().remove("stadium");
+            }),
+            ("game", start(), |body| body["event"] = json!("score")),
+            ("game.number", score_event(), |body| {
+                body["game"]["number"] = json!(4)
+            }),
+            ("game.score", score_event(), |body| {
+                body["game"]["score"]["home"] = json!(-1)
+            }),
+            ("event", start(), |body| body["event"] = json!("goal")),
         ];
         for (field, body, change) in cases {
             let body = with(body, change);

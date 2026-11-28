@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT home.game, home.body AS home, away.body AS away\n         FROM desync_dossiers home\n         JOIN desync_dossiers away\n           ON away.match_id = home.match_id AND away.game = home.game AND away.side = 'away'\n         WHERE home.match_id = $1 AND home.side = 'home'\n           AND NOT EXISTS (SELECT 1 FROM desync_divergences d\n                           WHERE d.match_id = home.match_id AND d.game = home.game)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "desync_dossiers",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "home",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "desync_dossiers",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "away",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "desync_dossiers",
+            "name": "body"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ddb170b16874be7f9a0e2a5bfbefa79a9b4164f1ba23ad144120503098691861"
+}

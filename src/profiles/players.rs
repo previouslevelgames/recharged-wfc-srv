@@ -538,6 +538,28 @@ pub async fn names_of_profiles(
     .collect())
 }
 
+/// The flag of the player each of `profile_ids` is bound to (their
+/// address's country, or the one they chose), for those whose player shows
+/// one, in one ask: a spectator sees it beside the name.
+pub async fn countries_of_profiles(
+    executor: impl sqlx::PgExecutor<'_>,
+    profile_ids: &[i32],
+) -> Result<HashMap<i32, String>, sqlx::Error> {
+    Ok(sqlx::query!(
+        "SELECT bound.profile_id,
+                CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL
+                     ELSE players.country_choice END AS country
+         FROM player_wfc_profiles bound JOIN players USING (player_id)
+         WHERE bound.profile_id = ANY($1)",
+        profile_ids,
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .filter_map(|row| Some((row.profile_id, row.country?)))
+    .collect())
+}
+
 /// [`player`] for each of `player_ids` there is, in one ask.
 pub async fn players(
     pool: &PgPool,

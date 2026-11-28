@@ -42,7 +42,7 @@ use crate::{
     streams::{self, Refused, Streams},
 };
 use report::{Event, Report};
-pub(crate) use store::{left, settle_idle, sides};
+pub(crate) use store::{join_split, left, settle_idle, sides};
 
 /// A report is a few hundred bytes.
 const MAX_BODY: usize = 16 * 1024;
@@ -110,6 +110,7 @@ pub fn router(
                     .route_layer(middleware::from_fn_with_state(state.clone(), from_a_login)),
             )
             .route("/api/v1/wfc/streams/{match_id}", get(watch_stream))
+            .route("/api/v1/wfc/streams/{match_id}/info", get(watch_info))
             .route("/api/v1/wfc/replays/{match_id}/{game}", get(kept_replay));
     }
     router.with_state(state)
@@ -583,6 +584,37 @@ async fn watch_stream(
         .into_response()
 }
 
+/// What a spectator shows over a match it watches (docs/reports.md,
+/// "Watching"): its players by name and flag, how many games it has and the
+/// goals of those played. With a ticket of the match, as its stream.
+async fn watch_info(
+    State(state): State<ReportsState>,
+    Path(match_id): Path<i64>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(streams) = &state.streams else {
+        return json_error(StatusCode::NOT_FOUND, "no streams here");
+    };
+    if let Some(refused) = refuse_ticket(streams, &headers, match_id) {
+        return refused;
+    }
+    match crate::admin::spectated(&state.pool, match_id).await {
+        Ok(Some(spectated)) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(spectated),
+        )
+            .into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such match"),
+        Err(error) => {
+            warn!(target: "streams", %error, match_id, "database error");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the server's database failed",
+            )
+        }
+    }
+}
+
 /// The answer that refuses a request without a watch ticket of `match_id`
 /// from the Matches page of `/admin` (`Authorization: Bearer`, out of the
 /// request logs); none for one with it.
@@ -1002,6 +1034,30 @@ mod tests {
                 .unwrap();
             let response = app.oneshot(request).await.unwrap();
             (response.status(), response.into_body())
+        }
+
+        /// What a spectator of `match_id` with `ticket` shows over it.
+        async fn watch_info(&self, match_id: i64, ticket: Option<&str>) -> (StatusCode, Value) {
+            let app = router(
+                self.pool.clone(),
+                self.gpcm.clone(),
+                self.replays.clone(),
+                self.streams.clone(),
+            )
+            .layer(MockConnectInfo(SocketAddr::from(([192, 0, 2, 1], 51000))));
+            let mut request = Request::get(format!("/api/v1/wfc/streams/{match_id}/info"));
+            if let Some(ticket) = ticket {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {ticket}"));
+            }
+            let response = app
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
         }
 
         /// The latest forfeit against `profile_id`, as its game asks.
@@ -2073,6 +2129,88 @@ mod tests {
         .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    async fn a_spectator_sees_the_players_and_the_games_played(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        // Anosch plays as the Recharged player Birnen, from Switzerland; Sam
+        // is a WFC profile of no player.
+        sqlx::query!(
+            "WITH named AS (INSERT INTO players (display_name, country) VALUES ('Birnen', 'CH')
+                            RETURNING player_id)
+             INSERT INTO player_wfc_profiles (profile_id, player_id) SELECT $1, player_id FROM named",
+            anosch,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        let match_id = server.report(ANOSCH_HOME, &home).await.1["match_id"]
+            .as_i64()
+            .unwrap();
+        let away = as_sam(sam);
+        assert_eq!(server.report(SAM_HOME, &away).await.0, StatusCode::OK);
+
+        // Before a game ended: the players and the match's length.
+        let streams = server.streams.clone().unwrap();
+        let ticket = streams.ticket(match_id, streams::now());
+        let (status, info) = server.watch_info(match_id, Some(&ticket)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            info,
+            json!({
+                "match": match_id, "mode": "ranked", "best_of": 3, "state": "in_progress",
+                "home": {"name": "Birnen", "mii": "Anosch", "country": "CH"},
+                "away": {"name": "Sam", "mii": "Sam", "country": null},
+                "games": [],
+            })
+        );
+
+        // Game 1 as both saw it; the flag as the player chose it.
+        assert_eq!(
+            server.report(ANOSCH_HOME, &game(home, 1, 2, 1)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            server.report(SAM_HOME, &game(away, 1, 2, 1)).await.0,
+            StatusCode::OK
+        );
+        sqlx::query!("UPDATE players SET country_choice = 'AT'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let info = server.watch_info(match_id, Some(&ticket)).await.1;
+        assert_eq!(
+            info["games"],
+            json!([{"number": 1, "score": {"home": 2, "away": 1}}])
+        );
+        assert_eq!(info["home"]["country"], json!("AT"));
+        sqlx::query!("UPDATE players SET country_choice = 'none'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let info = server.watch_info(match_id, Some(&ticket)).await.1;
+        assert_eq!(info["home"]["country"], json!(null));
+
+        // Only with the match's ticket; none for a match there is not.
+        assert_eq!(
+            server.watch_info(match_id, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let other = streams.ticket(match_id + 1, streams::now());
+        assert_eq!(
+            server.watch_info(match_id, Some(&other)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            server.watch_info(match_id + 1, Some(&other)).await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[sqlx::test]

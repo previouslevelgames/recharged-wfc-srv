@@ -42,6 +42,35 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
         Some(found) => found,
         None => open_side(&mut tx, report).await?,
     };
+    if let Event::Score(live) = &report.event {
+        // The goals so far of the game being played; a game whose own report
+        // came is over, its score no news. Not in the timeline: a game tells
+        // every goal.
+        sqlx::query!(
+            "UPDATE online_match_sides
+             SET live_game = $3, live_home = $4, live_away = $5, live_at = now(),
+                 last_report_at = now()
+             WHERE match_id = $1 AND side = $2
+               AND NOT EXISTS (SELECT 1 FROM online_match_games played
+                               WHERE played.match_id = $1 AND played.side = $2
+                                 AND played.number >= $3)",
+            match_id,
+            side.as_str(),
+            live.number,
+            live.score.home,
+            live.score.away,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let state = settle(&mut tx, match_id, false).await?;
+        tx.commit().await?;
+        return Ok(Recorded {
+            match_id,
+            side,
+            repeated: false,
+            state: state.into(),
+        });
+    }
     let event_id = sqlx::query_scalar!(
         "INSERT INTO online_match_events (match_id, side, event, game, body)
          VALUES ($1, $2, $3, $4, $5)
@@ -72,8 +101,19 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
     }
 
     match &report.event {
-        Event::Start => {}
+        Event::Start | Event::Score(_) => {}
         Event::Game(game) => {
+            // Its goals as they came end with its result.
+            sqlx::query!(
+                "UPDATE online_match_sides
+                 SET live_game = NULL, live_home = NULL, live_away = NULL, live_at = NULL
+                 WHERE match_id = $1 AND side = $2 AND live_game <= $3",
+                match_id,
+                side.as_str(),
+                game.number,
+            )
+            .execute(&mut *tx)
+            .await?;
             sqlx::query!(
                 "INSERT INTO online_match_games
                      (match_id, side, number, home_score, away_score, home_captain, away_captain,
@@ -251,24 +291,24 @@ async fn find_side(
 
 /// Opens the report's side: in the open match whose game named this Mii as
 /// its opponent and is named by this report, with the same captains, or in
-/// a new match.
+/// a new match. The other game may be of another release: Recharged 1.2
+/// plays across them.
 async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Side), sqlx::Error> {
     let side = report.side;
     let joined = sqlx::query_scalar!(
         "SELECT m.match_id FROM online_matches m
          JOIN online_match_sides first ON first.match_id = m.match_id
          WHERE m.state = 'in_progress'
-           AND m.release = $1 AND m.mode = $2 AND m.best_of = $3
+           AND m.mode = $1 AND m.best_of = $2
            AND m.started_at > now() - interval '3 minutes'
-           AND first.side <> $4 AND first.reason IS NULL AND first.profile_id <> $5
-           AND first.opponent_mii = $6 AND first.mii = $7
-           AND (first.home_captain = $8 OR first.home_captain = 'unknown' OR $8 = 'unknown')
-           AND (first.away_captain = $9 OR first.away_captain = 'unknown' OR $9 = 'unknown')
+           AND first.side <> $3 AND first.reason IS NULL AND first.profile_id <> $4
+           AND first.opponent_mii = $5 AND first.mii = $6
+           AND (first.home_captain = $7 OR first.home_captain = 'unknown' OR $7 = 'unknown')
+           AND (first.away_captain = $8 OR first.away_captain = 'unknown' OR $8 = 'unknown')
            AND NOT EXISTS (SELECT 1 FROM online_match_sides taken
-                           WHERE taken.match_id = m.match_id AND taken.side = $4)
+                           WHERE taken.match_id = m.match_id AND taken.side = $3)
          ORDER BY m.started_at DESC
          LIMIT 1",
-        report.release,
         report.mode,
         report.best_of,
         side.as_str(),
@@ -307,8 +347,9 @@ async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Sid
     };
     sqlx::query!(
         "INSERT INTO online_match_sides
-             (match_id, side, profile_id, series, mii, opponent_mii, home_captain, away_captain)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             (match_id, side, profile_id, series, mii, opponent_mii, home_captain, away_captain,
+              release)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         match_id,
         side.as_str(),
         report.profile_id,
@@ -317,10 +358,135 @@ async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Sid
         report.opponent_mii,
         report.captains.home,
         report.captains.away,
+        report.release,
     )
     .execute(conn)
     .await?;
     Ok((match_id, side))
+}
+
+/// Joins the matches that a series of two releases opened, one per side,
+/// before the server paired them (server 1.3.6): each side's report alone,
+/// each naming the other's Mii, of opposite sides and the same captains,
+/// mode and length, opened within 3 minutes of each other. The second's
+/// side, games, reports, dossiers and replays go to the first, which is
+/// then worked out again. Returns the matches joined and the replay files
+/// (under `REPLAY_DIR`) no longer kept: a game whose replay both kept.
+pub async fn join_split(pool: &PgPool) -> Result<(usize, Vec<String>), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx).await?;
+    let pairs = sqlx::query!(
+        r#"WITH alone AS (
+               SELECT s.*, m.release AS match_release, m.mode, m.best_of, m.started_at,
+                      m.state
+               FROM online_match_sides s JOIN online_matches m USING (match_id)
+               WHERE (SELECT count(*) FROM online_match_sides other
+                      WHERE other.match_id = s.match_id) = 1)
+           SELECT first.match_id AS "kept!", second.match_id AS "joined!"
+           FROM alone first JOIN alone second ON second.match_id > first.match_id
+           WHERE first.match_release <> second.match_release
+             AND first.mode = second.mode AND first.best_of = second.best_of
+             AND first.side <> second.side AND first.profile_id <> second.profile_id
+             AND first.mii = second.opponent_mii AND first.opponent_mii = second.mii
+             AND (first.home_captain = second.home_captain
+                  OR 'unknown' IN (first.home_captain, second.home_captain))
+             AND (first.away_captain = second.away_captain
+                  OR 'unknown' IN (first.away_captain, second.away_captain))
+             AND abs(extract(epoch FROM second.started_at - first.started_at)) <= 180
+           ORDER BY first.match_id, second.match_id"#
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut taken = std::collections::HashSet::new();
+    let mut joined = 0;
+    let mut dropped = Vec::new();
+    for pair in pairs {
+        let (kept, other) = (pair.kept, pair.joined);
+        if !taken.insert(kept) || !taken.insert(other) {
+            continue;
+        }
+        // A game both asked for: the first's copy stays (the second's when
+        // the first has none).
+        sqlx::query!(
+            "UPDATE replays kept SET both_sides = true FROM replays copy
+             WHERE kept.match_id = $1 AND copy.match_id = $2 AND copy.game = kept.game
+               AND kept.file IS NOT NULL AND copy.file IS NOT NULL",
+            kept,
+            other,
+        )
+        .execute(&mut *tx)
+        .await?;
+        dropped.extend(
+            sqlx::query_scalar!(
+                r#"DELETE FROM replays copy USING replays kept
+                   WHERE copy.match_id = $2 AND kept.match_id = $1 AND kept.game = copy.game
+                     AND (kept.file IS NOT NULL OR copy.file IS NULL)
+                   RETURNING copy.file"#,
+                kept,
+                other,
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .flatten(),
+        );
+        sqlx::query!(
+            "DELETE FROM replays empty USING replays copy
+             WHERE empty.match_id = $1 AND copy.match_id = $2 AND copy.game = empty.game",
+            kept,
+            other,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "UPDATE replays SET match_id = $1 WHERE match_id = $2",
+            kept,
+            other
+        )
+        .execute(&mut *tx)
+        .await?;
+        // Its games and reports go along (ON UPDATE CASCADE).
+        sqlx::query!(
+            "UPDATE online_match_sides SET match_id = $1 WHERE match_id = $2",
+            kept,
+            other
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "UPDATE desync_dossiers SET match_id = $1 WHERE match_id = $2",
+            kept,
+            other
+        )
+        .execute(&mut *tx)
+        .await?;
+        let span = sqlx::query!(
+            r#"DELETE FROM online_matches WHERE match_id = $1
+               RETURNING started_at, last_report_at, state = 'in_progress' AS "playing!""#,
+            other,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let playing = sqlx::query_scalar!(
+            r#"UPDATE online_matches
+               SET started_at = least(started_at, $2), last_report_at = greatest(last_report_at, $3)
+               WHERE match_id = $1
+               RETURNING state = 'in_progress' AS "playing!""#,
+            kept,
+            span.started_at,
+            span.last_report_at,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        super::dossiers::compare_waiting(&mut tx, kept).await?;
+        // A match over is worked out as the idle settling did; one still
+        // played as after a report.
+        let state = settle(&mut tx, kept, !(playing || span.playing)).await?;
+        info!(target: "reports", match_id = kept, joined = other, state, "sides of two releases joined");
+        joined += 1;
+    }
+    tx.commit().await?;
+    Ok((joined, dropped))
 }
 
 /// Works the match's state out again from its sides, and keeps it: after a
@@ -818,8 +984,8 @@ mod tests {
         let luigi = profile(&pool, 3, "Luigi").await;
         let opened = send(&pool, &pair.anosch()).await;
 
-        // Another Mii, other captains, the same side, another release, mode
-        // or series length: each a match of its own.
+        // Another Mii, other captains, the same side, another mode or series
+        // length: each a match of its own.
         let mut others = Vec::new();
         let mut stranger = pair.sam();
         stranger["profile_id"] = json!(luigi);
@@ -831,11 +997,7 @@ mod tests {
         let mut same_side = pair.sam();
         same_side["side"] = json!("home");
         others.push(same_side);
-        for (field, value) in [
-            ("release", json!("R4QP")),
-            ("mode", json!("friends")),
-            ("best_of", json!(5)),
-        ] {
+        for (field, value) in [("mode", json!("friends")), ("best_of", json!(5))] {
             let mut other = pair.sam();
             other[field] = value;
             others.push(other);
@@ -998,5 +1160,222 @@ mod tests {
             state(&pool, opened.match_id).await,
             ("finished".into(), Some("away".into()), 0, 2)
         );
+    }
+
+    #[sqlx::test]
+    async fn a_game_of_another_release_joins(pool: PgPool) {
+        // Recharged 1.2 plays across releases: Sam's European game joins
+        // Anosch's American one.
+        let pair = Pair::new(&pool).await;
+        let opened = send(&pool, &pair.anosch()).await;
+        let mut sam = pair.sam();
+        sam["release"] = json!("R4QP");
+        let joined = send(&pool, &sam).await;
+        assert_eq!(joined.match_id, opened.match_id);
+        let releases = sqlx::query!(
+            "SELECT m.release, s.side, s.release AS side_release
+             FROM online_matches m JOIN online_match_sides s USING (match_id)
+             WHERE match_id = $1 ORDER BY s.side DESC",
+            opened.match_id
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let releases: Vec<_> = releases
+            .iter()
+            .map(|row| {
+                (
+                    row.release.as_str(),
+                    row.side.as_str(),
+                    row.side_release.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            releases,
+            [("R4QE", "home", "R4QE"), ("R4QE", "away", "R4QP")]
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_score_report_tells_the_goals_until_the_game_ends(pool: PgPool) {
+        let pair = Pair::new(&pool).await;
+        let opened = send(&pool, &pair.anosch()).await;
+        let live = |game: i32, home: i32, away: i32| {
+            let mut body = pair.anosch();
+            body["event"] = json!("score");
+            body["game"] = json!({"number": game, "score": {"home": home, "away": away}});
+            body
+        };
+        let told = |pool: PgPool| async move {
+            let row = sqlx::query!(
+                "SELECT live_game, live_home, live_away FROM online_match_sides
+                 WHERE match_id = $1",
+                opened.match_id
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (row.live_game, row.live_home, row.live_away)
+        };
+        let scored = send(&pool, &live(1, 1, 0)).await;
+        assert_eq!((scored.match_id, scored.repeated), (opened.match_id, false));
+        send(&pool, &live(1, 2, 0)).await;
+        assert_eq!(told(pool.clone()).await, (Some(1), Some(2), Some(0)));
+        // Not in the timeline: only the start is.
+        let events = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM online_match_events WHERE match_id = $1"#,
+            opened.match_id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+
+        // The game's end ends it; a late goal of it is no news.
+        send(&pool, &game(pair.anosch(), 1, 2, 1)).await;
+        assert_eq!(told(pool.clone()).await, (None, None, None));
+        send(&pool, &live(1, 2, 1)).await;
+        assert_eq!(told(pool.clone()).await, (None, None, None));
+        send(&pool, &live(2, 0, 1)).await;
+        assert_eq!(told(pool.clone()).await, (Some(2), Some(0), Some(1)));
+        assert_eq!(
+            state(&pool, opened.match_id).await,
+            ("in_progress".into(), None, 1, 0)
+        );
+    }
+
+    /// A series of two releases as servers before 1.3.6 kept it: each side
+    /// in a match of its own. Anosch's (R4QE) is the first, Sam's (R4QP) the
+    /// second.
+    async fn split(pool: &PgPool) -> (i64, i64) {
+        let pair = Pair::new(pool).await;
+        let first = send(pool, &pair.anosch()).await.match_id;
+        // Out of reach of Sam's start while it comes.
+        sqlx::query!(
+            "UPDATE online_matches SET state = 'finished' WHERE match_id = $1",
+            first
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut sam = pair.sam();
+        sam["release"] = json!("R4QP");
+        let second = send(pool, &sam).await.match_id;
+        sqlx::query!(
+            "UPDATE online_matches SET state = 'in_progress' WHERE match_id = $1",
+            first
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_ne!(first, second);
+        for body in [pair.anosch(), sam] {
+            send(pool, &game(body.clone(), 1, 2, 1)).await;
+            send(pool, &game(body.clone(), 2, 3, 0)).await;
+            send(pool, &end(body, "decided")).await;
+        }
+        (first, second)
+    }
+
+    #[sqlx::test]
+    async fn sides_of_two_releases_kept_apart_are_joined(pool: PgPool) {
+        let (first, second) = split(&pool).await;
+        assert_eq!(
+            state(&pool, first).await,
+            ("finished".into(), Some("home".into()), 2, 0)
+        );
+        // The replays both kept of game 1, and the one only Sam's kept.
+        for (match_id, game, file) in [
+            (first, 1, Some("2026/11/a-1.msc")),
+            (second, 1, Some("2026/11/b-1.msc")),
+            (first, 2, None),
+            (second, 2, Some("2026/11/b-2.msc")),
+        ] {
+            sqlx::query("INSERT INTO replays (match_id, game, side, file) VALUES ($1, $2, $3, $4)")
+                .bind(match_id)
+                .bind(game)
+                .bind(file.map(|_| if match_id == first { "home" } else { "away" }))
+                .bind(file)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        // Each side's desync dossier of game 2, in its own match: never
+        // compared.
+        let profiles: Vec<(i32, i64)> =
+            sqlx::query_as("SELECT profile_id, series FROM online_match_sides ORDER BY match_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        for (side, (profile_id, series)) in Side::BOTH.into_iter().zip(profiles) {
+            let mut dossier = crate::reports::dossiers::tests::dossier(side);
+            (dossier.profile_id, dossier.series) = (profile_id, series);
+            crate::reports::dossiers::store(&pool, &dossier, &dossier.encode())
+                .await
+                .unwrap();
+        }
+        let compared = || async {
+            sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM desync_divergences"#)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(compared().await, 0);
+
+        let (joined, dropped) = join_split(&pool).await.unwrap();
+        assert_eq!((joined, dropped), (1, vec!["2026/11/b-1.msc".to_owned()]));
+        assert_eq!(compared().await, 1);
+        assert_eq!(matches(&pool).await, 1);
+        let sides: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT s.side, (SELECT count(*) FROM online_match_games g
+                             WHERE g.match_id = s.match_id AND g.side = s.side),
+                    (SELECT count(*) FROM online_match_events e
+                     WHERE e.match_id = s.match_id AND e.side = s.side)
+             FROM online_match_sides s WHERE s.match_id = $1 ORDER BY s.side DESC",
+        )
+        .bind(first)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sides, [("home".into(), 2, 4), ("away".into(), 2, 4)]);
+        let replays: Vec<(i32, Option<String>, bool)> = sqlx::query_as(
+            "SELECT game, file, both_sides FROM replays WHERE match_id = $1 ORDER BY game",
+        )
+        .bind(first)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            replays,
+            [
+                (1, Some("2026/11/a-1.msc".into()), true),
+                (2, Some("2026/11/b-2.msc".into()), false),
+            ]
+        );
+        // Both sides saw it the same: still Anosch's.
+        assert_eq!(
+            state(&pool, first).await,
+            ("finished".into(), Some("home".into()), 2, 0)
+        );
+        // Once only.
+        assert_eq!(join_split(&pool).await.unwrap().0, 0);
+    }
+
+    #[sqlx::test]
+    async fn only_the_named_opponents_of_two_releases_are_joined(pool: PgPool) {
+        let (first, _) = split(&pool).await;
+        // Started more than 3 minutes apart: two series.
+        sqlx::query!(
+            "UPDATE online_matches SET started_at = started_at - interval '4 minutes'
+             WHERE match_id = $1",
+            first
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(join_split(&pool).await.unwrap().0, 0);
+        assert_eq!(matches(&pool).await, 2);
     }
 }

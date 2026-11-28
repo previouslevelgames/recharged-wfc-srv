@@ -183,6 +183,17 @@ impl App {
         self.master.clone().serve(socket).await
     }
 
+    /// Joins the matches whose two sides, of two releases, each opened one
+    /// before server 1.3.6 paired them (docs/reports.md, "Pairing"): once,
+    /// when the server starts. How many it joined.
+    pub async fn join_split_matches(&self) -> Result<usize, sqlx::Error> {
+        let (joined, dropped) = reports::join_split(&self.pool).await?;
+        if let Some(replays) = &self.replays {
+            replays.forget(dropped).await;
+        }
+        Ok(joined)
+    }
+
     /// Samples the players online once a minute, for `/admin`'s Monitoring.
     pub async fn sample_online(&self) -> std::io::Result<()> {
         online::run(self.pool.clone(), self.gpcm.clone()).await
