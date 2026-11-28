@@ -457,6 +457,24 @@ LE), which the spectator skips too, as far into the part; `0` nothing new
 (every 5 seconds). A spectator who comes in a game gets that game from its start,
 then follows the series' games, until the match is no longer in progress.
 
+Over the match Recharged shows who plays it and how far the set is (O hides and
+shows it). It asks, with the same ticket,
+
+`GET /api/v1/wfc/streams/<match>/info` with `Authorization: Bearer <ticket>`
+
+```json
+{"match": 12, "mode": "ranked", "best_of": 3, "state": "in_progress",
+ "home": {"name": "Birnen", "mii": "Anosch", "country": "CH"},
+ "away": {"name": "Sam", "mii": "Sam", "country": null},
+ "games": [{"number": 1, "score": {"home": 2, "away": 1}}]}
+```
+
+`name` is the Recharged player the side's profile is bound to, else its Mii;
+`country` the player's flag as the menus show it (none for a profile of no
+player, or a player who shows none); `games` the games that count so far, with
+their goals. `401`/`403` as the stream, `404` for a match there is not. Servers
+before 1.3.7 answer `404` for every match: Recharged then shows nothing.
+
 A game whose replay the server keeps can be watched after the match too. The
 match's page lists those games (`replays` in `GET /admin/api/matches/<match>`:
 each game, the side that sent it, its size, steps and when it came) with two

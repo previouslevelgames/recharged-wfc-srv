@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE players SET country_choice = 'none'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c0ba87d3cacc95e47499ce223d594f202d25551cd5be31d629bdc54b10ede696"
+}

@@ -215,6 +215,63 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Matches, 
     Ok(matches)
 }
 
+/// What a spectator's Recharged shows over a match it watches
+/// (docs/reports.md, "Watching"): the players by name and flag, how many
+/// games the match has and the goals of those played.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Spectated {
+    #[serde(rename = "match")]
+    id: i64,
+    mode: String,
+    best_of: i32,
+    state: String,
+    home: SpectatedSide,
+    away: SpectatedSide,
+    /// The games that count, with their goals, the first first.
+    games: Vec<Goals>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct SpectatedSide {
+    /// The Recharged player the side's profile is bound to, else its Mii.
+    name: String,
+    mii: String,
+    /// The player's flag (two capital letters, as the menus show it); none
+    /// for a profile bound to no player, or one who shows no flag.
+    country: Option<String>,
+}
+
+/// The match `match_id` as a spectator sees it, if there is one.
+pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>, sqlx::Error> {
+    let mut tx = snapshot(pool).await?;
+    let Some(summary) = listed(&mut tx, Some(match_id), 1).await?.pop() else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let profiles: Vec<i32> = [summary.home.profile_id, summary.away.profile_id]
+        .into_iter()
+        .flatten()
+        .collect();
+    let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    tx.commit().await?;
+    let side = |team: Team| SpectatedSide {
+        name: team.player.unwrap_or_else(|| team.mii.clone()),
+        country: team
+            .profile_id
+            .and_then(|profile| countries.get(&profile).cloned()),
+        mii: team.mii,
+    };
+    Ok(Some(Spectated {
+        id: summary.id,
+        mode: summary.mode,
+        best_of: summary.best_of,
+        state: summary.state,
+        home: side(summary.home),
+        away: side(summary.away),
+        games: summary.games,
+    }))
+}
+
 pub async fn totals(conn: &mut PgConnection) -> Result<Totals, sqlx::Error> {
     sqlx::query_as!(
         Totals,

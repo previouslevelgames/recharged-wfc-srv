@@ -37,6 +37,8 @@ mod session;
 mod sets;
 mod tournaments;
 
+/// What a spectator's Recharged shows over a match it watches.
+pub(crate) use matches::spectated;
 /// Reported matches for tests elsewhere, e.g. a player's stats.
 #[cfg(test)]
 pub(crate) use matches::tests::Games;

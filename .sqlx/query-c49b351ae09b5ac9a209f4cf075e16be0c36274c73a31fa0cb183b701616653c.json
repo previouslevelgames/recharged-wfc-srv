@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH named AS (INSERT INTO players (display_name, country) VALUES ('Birnen', 'CH')\n                            RETURNING player_id)\n             INSERT INTO player_wfc_profiles (profile_id, player_id) SELECT $1, player_id FROM named",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c49b351ae09b5ac9a209f4cf075e16be0c36274c73a31fa0cb183b701616653c"
+}
