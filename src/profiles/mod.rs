@@ -573,6 +573,9 @@ async fn server(State(state): State<Arc<ProfilesState>>) -> Response {
         // The launcher's Discord Social SDK signs in to this application
         // (docs/profiles.md, "Discord friends").
         "discord_application": state.config.discord.as_ref().map(|discord| &discord.client_id),
+        // RANKED outside a set meets only Discord players (docs/profiles.md,
+        // "RANKED needs Discord").
+        "ranked_needs_discord": state.config.ranked_discord_only(),
     }))
     .into_response()
 }

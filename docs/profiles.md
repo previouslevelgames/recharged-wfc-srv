@@ -237,7 +237,7 @@ days. The database keeps only the token's SHA-256.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/server` | `{"version", "revision", "sign_in": {"discord": true, "test": false, "mii": true}, "discord_application": "<client id>"}`, without a session: what the launcher can offer (`discord_application` is `null` without Discord sign-in; see "Discord friends"; `mii` from 1.2.3) |
+| `GET /api/v1/server` | `{"version", "revision", "sign_in": {"discord": true, "test": false, "mii": true}, "discord_application": "<client id>", "ranked_needs_discord": true}`, without a session: what the launcher can offer (`discord_application` is `null` without Discord sign-in; see "Discord friends"; `mii` from 1.2.3; `ranked_needs_discord`: see "RANKED needs Discord") |
 | `GET /api/v1/me` | the player, as in a sign-in, with `wfc` (see "Friend codes") and `discord_id`: the Discord account id (a string; `null` for test and Mii players), from which the launcher makes the player's Mii |
 | `POST /api/v1/sign-out` | 204; the session is closed. A Mii player comes back by its game's WFC login (see "Playing without Discord") |
 

@@ -1675,6 +1675,8 @@ async fn a_player_without_discord_plays_by_its_mii(pool: PgPool) {
     let world = World::new(pool);
     let (_, server) = world.send("GET", "/api/v1/server", "", Value::Null).await;
     assert_eq!(server["sign_in"]["mii"], true);
+    // A server without Discord sign-in can't ask RANKED for it.
+    assert_eq!(server["ranked_needs_discord"], false);
 
     for name in ["", "   ", &"x".repeat(33), "two\nlines"] {
         let (status, body) = world.mii_sign_in(name, "198.51.100.1").await;
