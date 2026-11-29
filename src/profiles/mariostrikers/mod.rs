@@ -15,6 +15,9 @@
 //! token on to the site once, which asks Discord whose it is. A player who
 //! signed in before gets theirs when their launcher next trades its Discord
 //! tokens ([`link`]).
+//!
+//! The season's whole ladder comes from the site's public leaderboard
+//! ([`ladder`]).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +30,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::discord::AccessToken;
+
+pub mod ladder;
+
+pub use ladder::ladder;
 
 /// The site, unless `MARIOSTRIKERS_URL` names another (a test server's).
 pub const DEFAULT_URL: &str = "https://mariostrikers.gg";
@@ -114,9 +121,11 @@ struct RanksAnswer {
     ranks: Vec<LadderRank>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct LadderRank {
     number: i64,
+    #[serde(default)]
+    name: String,
     tier: String,
 }
 
@@ -154,8 +163,8 @@ struct Kept {
 #[derive(Default)]
 struct Cache {
     players: HashMap<String, Kept>,
-    /// Tiers by rank number, and when they are asked again.
-    tiers: Option<(HashMap<i64, String>, Instant)>,
+    /// The rank ladder, and when it is asked again.
+    ranks: Option<(Vec<LadderRank>, Instant)>,
     /// The minute's asks so far, and when the minute began.
     asked: u32,
     minute: Option<Instant>,
@@ -202,6 +211,7 @@ pub struct MarioStrikers {
     settings: Settings,
     http: reqwest::Client,
     cache: Mutex<Cache>,
+    ladder: tokio::sync::Mutex<ladder::Kept>,
 }
 
 /// The site for the process, once the profile service starts with a key.
@@ -242,7 +252,13 @@ pub fn link(discord_id: &str, token: AccessToken) {
     let Some(site) = SITE.get() else {
         return;
     };
-    if site.cache.lock().unwrap().linked.insert(discord_id.to_owned()) {
+    if site
+        .cache
+        .lock()
+        .unwrap()
+        .linked
+        .insert(discord_id.to_owned())
+    {
         log_in(discord_id, token);
     }
 }
@@ -253,6 +269,7 @@ impl MarioStrikers {
             settings,
             http,
             cache: Mutex::default(),
+            ladder: tokio::sync::Mutex::default(),
         }
     }
 
@@ -383,32 +400,36 @@ impl MarioStrikers {
         }
     }
 
-    /// The tier of rank `number`, from the ladder (asked once an hour).
+    /// The tier of rank `number`, from the ladder.
     async fn tier(&self, number: i64) -> Option<String> {
+        let ranks = self.ranks().await;
+        ranks
+            .into_iter()
+            .find(|rank| rank.number == number)
+            .map(|rank| rank.tier)
+    }
+
+    /// The rank ladder (asked once an hour), none while the site fails.
+    async fn ranks(&self) -> Vec<LadderRank> {
         let now = Instant::now();
         {
             let cache = self.cache.lock().unwrap();
-            if let Some((tiers, until)) = &cache.tiers
+            if let Some((ranks, until)) = &cache.ranks
                 && now < *until
             {
-                return tiers.get(&number).cloned();
+                return ranks.clone();
             }
         }
-        let tiers = match self
+        let ranks = match self
             .get::<RanksAnswer>("api/recharged/v1/ranks", true)
             .await
         {
-            Ok(Some(answer)) => answer
-                .ranks
-                .into_iter()
-                .map(|rank| (rank.number, rank.tier))
-                .collect(),
-            Ok(None) | Err(_) => HashMap::new(),
+            Ok(Some(answer)) => answer.ranks,
+            Ok(None) | Err(_) => Vec::new(),
         };
-        let tier = tiers.get(&number).cloned();
-        let until = now + if tiers.is_empty() { RETRY } else { RANKS_FRESH };
-        self.cache.lock().unwrap().tiers = Some((tiers, until));
-        tier
+        let until = now + if ranks.is_empty() { RETRY } else { RANKS_FRESH };
+        self.cache.lock().unwrap().ranks = Some((ranks.clone(), until));
+        ranks
     }
 
     /// The site's answer at `path`, with the key when `keyed`; none for 404.

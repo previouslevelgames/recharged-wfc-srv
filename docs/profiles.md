@@ -672,6 +672,26 @@ are rows without a game (0 points, no wins, no losses: the game also puts the
 empty record of a season or day it has not played yet). `players` counts the
 rows that are left, a player's profiles once; a Mii name joins nothing.
 
+With `MARIOSTRIKERS_API_KEY` (see "mariostrikers.gg") it also has
+`mariostrikers`, the site's MSC 1v1 ladder of the season, whole, which the
+game's menus show instead of the boards above:
+
+```json
+"mariostrikers": {"season": {"name": "Dusk Season 2026", "ends_at": "2026-12-02T08:00:00.000Z"},
+                  "players": 7,
+                  "rows": [{"position": 1, "name": "einBirnenbaum", "rank": "Silver III",
+                            "tier": "Silver", "elo": 940, "wins": 6, "losses": 0, "you": false}]}
+```
+
+`rows` are every player on the ladder in its order, by the name they have
+there; `you` marks the signed-in player's own, by their Discord account.
+Players without a rank (`Unranked`, until their placement matches are
+played) are not on it. `season` is `null` between two seasons. The server
+reads the site's public leaderboard (`/api/leaderboards/msc/elo1v1`, 500 rows
+a page, up to 20 pages) and the season when a launcher asks, at most once a
+minute, keeping the last one read while the site fails. `mariostrikers` is
+`null` without the key, and until the site first answered.
+
 ### One player, two profiles
 
 A person with two rows (two WFC accounts, a Mii of each version, or a Mii
