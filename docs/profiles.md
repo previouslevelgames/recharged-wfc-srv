@@ -814,12 +814,12 @@ and the launcher marks the rule set as official. Without an official rule
 set, RANKED keeps the game's own rules.
 
 Both games of a RANKED match must have the same rules, so a game searches
-RANKED with the rules it plays by: their hash's first 31 bits, `RR` in its
-session and `RR = <n>` in its search's filter (a search by the game's own
-rules asks for none). The server browser lists to a ranked search only the
-games whose `RR` is the searcher's (none counting as 0), so a game that still
-has the earlier rules, or an older Recharged that has none, meets only games
-like it. A set's game meets its opponent whatever their `RR` (see "Meeting in
+RANKED with the rules it plays by: their hash's first 31 bits (0 for the
+game's own), `RR` in its session and `RR = <n>` in its search's filter. The
+server browser lists to a ranked search only the games whose `RR` is the
+searcher's, so a game that still has the earlier rules meets only games like
+it, and an older Recharged, which says no `RR`, only older ones: a search
+without `RR` lists only the games without one. A set's game meets its opponent whatever their `RR` (see "Meeting in
 RANKED"). The server browser's log and `/admin`'s activity say "plays RANKED
 by other rules" for a game left out so.
 

@@ -295,11 +295,12 @@ enum Steering {
     None,
     /// A search by a game in no match: no game kept for one, and where
     /// RANKED needs Discord only the games of these profiles, Discord
-    /// players'. A ranked search's: only the games of its `rules` (`RR`).
+    /// players'. A ranked search's: only the games of its `rules` (`RR`;
+    /// none: an older Recharged's, which meets only games without one).
     Unkept {
         kept: Vec<i32>,
         discord: Option<HashSet<i32>>,
-        rules: Option<i64>,
+        rules: Option<Option<i64>>,
     },
     /// A ranked search by a game in no match whose player has no Discord,
     /// where RANKED needs it: nothing.
@@ -364,7 +365,8 @@ impl Steering {
     }
 
     /// A ranked search with `filter` by a game in no match lists only the
-    /// games that play RANKED by its rules: the `RR` its filter asks for.
+    /// games that play RANKED by its rules: the `RR` its filter asks for;
+    /// a search without one (an older Recharged) only the games without one.
     /// Another search, or a kept game's, as it is.
     fn by_rules(self, filter: &str) -> Self {
         match self {
@@ -378,8 +380,9 @@ impl Steering {
     }
 }
 
-/// The rules a search's filter asks for (`RR = <n>`), 0 without them.
-fn searched_rules(filter: &str) -> i64 {
+/// The rules a search's filter asks for (`RR = <n>`, 0 for the game's
+/// own), none from an older Recharged.
+fn searched_rules(filter: &str) -> Option<i64> {
     filter
         .split_once(&format!("{RANKED_RULES} = "))
         .and_then(|(_, rest)| {
@@ -388,15 +391,19 @@ fn searched_rules(filter: &str) -> i64 {
                 .unwrap_or(rest.len());
             rest[..end].parse().ok()
         })
-        .unwrap_or(0)
 }
 
-/// The rules a session's game plays RANKED by (`RR`), 0 without them.
-fn session_rules(session: &Session) -> i64 {
+/// The rules a session's game plays RANKED by (`RR`), none from an older
+/// Recharged.
+fn session_rules(session: &Session) -> Option<i64> {
     session
         .field(RANKED_RULES)
         .and_then(|rules| rules.parse().ok())
-        .unwrap_or(0)
+}
+
+/// `RR` as the log says it.
+fn rules_text(rules: Option<i64>) -> String {
+    rules.map_or_else(|| "none".to_owned(), |rules| rules.to_string())
 }
 
 /// `SERVER_LIST_REQUEST`: after the length and type, the protocol and
@@ -585,7 +592,8 @@ enum Skip<'f> {
     NoDiscord,
     /// This game's player has no Discord, which RANKED needs.
     WithoutDiscord,
-    /// This game plays RANKED by other rules than the searching game.
+    /// This game plays RANKED by other rules than the searching game, or
+    /// one of the two is an older Recharged (no `RR`).
     OtherRules,
     /// The session fails this part of the filter.
     Filter(Failed<'f>),
@@ -606,10 +614,19 @@ impl Skip<'_> {
                 "the searching game's player has no Discord, which RANKED needs".to_owned()
             }
             Self::WithoutDiscord => "its player has no Discord, which RANKED needs".to_owned(),
-            Self::OtherRules => format!(
-                "it plays RANKED by other rules ({RANKED_RULES} {})",
-                session_rules(session)
-            ),
+            Self::OtherRules => {
+                let searched = match steering {
+                    Steering::Unkept {
+                        rules: Some(rules), ..
+                    } => *rules,
+                    _ => None,
+                };
+                format!(
+                    "it plays RANKED by other rules ({RANKED_RULES} {}, the search's {})",
+                    rules_text(session_rules(session)),
+                    rules_text(searched)
+                )
+            }
             Self::Filter(failed) => failed.describe(seen(steering, session)),
         }
     }
@@ -1029,8 +1046,9 @@ mod tests {
     #[test]
     fn ranked_searches_meet_only_games_with_their_rules() {
         let master = Master::default();
-        // Player 2 searching as captured, by the game's own rules (no RR);
-        // player 3 by the official rules 12345, player 4 by 67890.
+        // Player 2 searching as captured, an older Recharged (no RR); player
+        // 3 by the official rules 12345, player 4 by 67890, player 5 by the
+        // game's own (0).
         let player_2: SocketAddr = "192.168.1.131:53103".parse().unwrap();
         master.answer(SEARCHING, player_2);
         let official = |profile: &[u8], rules: &[u8]| {
@@ -1044,6 +1062,8 @@ mod tests {
         master.answer(&official(b"1000000002", b"12345"), player_3);
         let player_4: SocketAddr = "192.168.1.134:53106".parse().unwrap();
         master.answer(&official(b"1000000003", b"67890"), player_4);
+        let player_5: SocketAddr = "192.168.1.135:53107".parse().unwrap();
+        master.answer(&official(b"1000000004", b"0"), player_5);
         let sessions = master.sessions();
         let pairings = Pairings::default();
         let found = |rules: Option<&str>| {
@@ -1063,14 +1083,16 @@ mod tests {
                 .1
         };
 
-        assert_eq!(searched_rules(RANKED), 0);
-        // By the game's own rules, only player 2 (such a search asks for no
-        // RR: its filter would leave out the games without one); by the
+        assert_eq!(searched_rules(RANKED), None);
+        // An older Recharged's search meets only player 2, the other older
+        // one; a search by the game's own rules only player 5; by the
         // official ones, only their game.
-        let own = found(None);
-        assert_eq!(own.profiles, [1000000001]);
-        assert!(own.missed.iter().any(|miss| miss.profile_id == 1000000002
-            && miss.why == "it plays RANKED by other rules (RR 12345)"));
+        let older = found(None);
+        assert_eq!(older.profiles, [1000000001]);
+        assert!(older.missed.iter().any(|miss| miss.profile_id == 1000000004
+            && miss.why == "it plays RANKED by other rules (RR 0, the search's none)"));
+        // (The other rules fail its filter already; the older games lack RR.)
+        assert_eq!(found(Some("0")).profiles, [1000000004]);
         assert_eq!(found(Some("12345")).profiles, [1000000002]);
         assert_eq!(found(Some("67890")).profiles, [1000000003]);
         assert!(found(Some("1")).profiles.is_empty());
