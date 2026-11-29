@@ -140,6 +140,7 @@ async fn rules_of(
                     name: name.to_owned(),
                     hash: rules.hash(),
                     rules,
+                    official: false,
                 }),
                 Err(problem) => Err(json_error(StatusCode::BAD_REQUEST, &problem)),
             }

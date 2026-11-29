@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rule_set_id, name, rules, official FROM rule_sets ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rule_set_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rule_set_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rules",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rules"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "official",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "official"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9fa8acd4977e72ece780b8230a9b4fc45cb2debf6b47f838bab8ec01434415ae"
+}

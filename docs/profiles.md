@@ -768,7 +768,9 @@ play online from a banned console, and is deleted the same way.
 A match is played by rules: one of the server's rule sets, which its admins
 keep on `/admin/competitive`, or rules a challenge brings along (a player's own
 preset, perhaps changed for that challenge). `GET /api/v1/rules`, without a
-session, lists the rule sets: `{"rule_sets": [{"id", "name", "rules", "hash"}]}`.
+session, lists the rule sets: `{"rule_sets": [{"id", "name", "rules", "hash",
+"official"}]}`. At most one is `official`: RANKED outside a set plays by it
+(see "Official RANKED rules").
 
 | Rule | Values |
 |---|---|
@@ -794,6 +796,16 @@ The server starts with two: **Retail ranked** (the game's own ranked rules:
 Rookie, 3 minutes, best of 3, random stadium) and **Competitive** (Rookie,
 first to 10 goals, best of 3, random stadium, with no Mega Strikes, fast
 terrain and Thunder Island walls; 3 minutes before 1.2.7).
+
+### Official RANKED rules
+
+An admin can make one rule set official on `/admin/competitive` (**Official
+for RANKED** in its editor; making another one official takes it from the
+first, and a rule set saved without saying keeps what it was). None is at
+first. The game's own RANKED, outside a set, then plays by its rules in every
+Recharged game that knows them (from 1.3.10): its players cannot change them,
+and the launcher marks the rule set as official. Without an official rule
+set, RANKED keeps the game's own rules.
 
 ## Matches
 

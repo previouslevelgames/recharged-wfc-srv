@@ -937,11 +937,14 @@ async fn dossier_text(
     }
 }
 
-/// A rule set as the Competitive page sends it.
+/// A rule set as the Competitive page sends it. `official`: whether RANKED
+/// plays by it outside a set (left out: as it was).
 #[derive(Deserialize)]
 struct RuleSetForm {
     name: String,
     rules: Rules,
+    #[serde(default)]
+    official: Option<bool>,
 }
 
 impl AdminState {
@@ -975,9 +978,9 @@ impl AdminState {
             Err(StatusCode::UNAUTHORIZED) => return error(StatusCode::UNAUTHORIZED, "signed out"),
             Err(status) => return status.into_response(),
         };
-        match rules::save(&self.pool, id, &form.name, form.rules).await {
+        match rules::save(&self.pool, id, &form.name, form.rules, form.official).await {
             Ok(Ok(saved)) => {
-                info!(target: "admin", email = %editor.email, rule_set = saved.name, "rule set saved");
+                info!(target: "admin", email = %editor.email, rule_set = saved.name, official = saved.official, "rule set saved");
                 Json(saved).into_response()
             }
             Ok(Err(SaveError::Invalid(problem))) => error(StatusCode::BAD_REQUEST, &problem),
