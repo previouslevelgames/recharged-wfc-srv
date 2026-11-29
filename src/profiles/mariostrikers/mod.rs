@@ -80,10 +80,19 @@ pub struct Standing {
     /// The rank's tier, e.g. `Silver`, for its colour.
     pub tier: Option<String>,
     pub elo: Option<i64>,
+    /// Their placement matches, while they are still to be played.
+    pub placement: Option<Placement>,
     /// The title they chose, in capitals, e.g. `TOURNAMENT WINNER`.
     pub title: Option<String>,
     /// Its look on the site (`free`, `season`, `special`, ...).
     pub title_style: Option<String>,
+}
+
+/// The placement matches played of those a rank needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Placement {
+    pub played: i64,
+    pub required: i64,
 }
 
 impl Standing {
@@ -112,6 +121,17 @@ struct RatedPlayer {
 struct Rating {
     elo: f64,
     rank: Rank,
+    placement: Option<PlacementAnswer>,
+}
+
+#[derive(Deserialize)]
+struct PlacementAnswer {
+    #[serde(default)]
+    played: i64,
+    #[serde(default)]
+    required: i64,
+    #[serde(default)]
+    complete: bool,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +353,13 @@ impl MarioStrikers {
             standing.tier = self.tier(rating.rank.number).await;
             standing.rank = Some(rating.rank.name);
             standing.elo = Some(rating.elo.round() as i64);
+            standing.placement = rating
+                .placement
+                .filter(|placement| !placement.complete && placement.required > 0)
+                .map(|placement| Placement {
+                    played: placement.played,
+                    required: placement.required,
+                });
         }
         let given = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         standing.title = given(player.title);
@@ -539,6 +566,13 @@ mod tests {
         let rating = answer.player.msc_1v1.unwrap();
         assert_eq!((rating.elo.round() as i64, rating.rank.number), (812, 5));
         assert_eq!(rating.rank.name, "Silver II");
+
+        let placing: PlacementAnswer =
+            serde_json::from_str(r#"{"played": 1, "required": 5, "complete": false}"#).unwrap();
+        assert_eq!(
+            (placing.played, placing.required, placing.complete),
+            (1, 5, false)
+        );
 
         let hidden: PlayerAnswer = serde_json::from_str(
             r#"{"player": {"player_id": 7, "title": "", "title_style": "", "stats_hidden": true,

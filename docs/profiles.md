@@ -542,17 +542,19 @@ presence only), once a run for each account. With
 the launcher and the game get has
 
 ```json
-"mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812,
+"mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812, "placement": null,
                   "title": "TOURNAMENT WINNER", "title_style": "tournament"}
 ```
 
 `rank` is the MSC 1v1 rank of the season (`Unranked` until the placement
 matches are played) and `tier` its tier, from the site's rank ladder; both
 and `elo` are `null` for a player who hides their statistics there, and
-between two seasons. `title` is the title they chose, in capitals, with its
-look on the site (`title_style`), `null` without one; the site gives MSC's
-titles only (an SMS or MSBL one is none here). `mariostrikers` is `null` without the key, for
-players without Discord or a profile there, and until the site answered.
+between two seasons. `placement` is `{"played": 1, "required": 5}` while the
+placement matches are still to be played, `null` after them. `title` is the
+title they chose, in capitals, with its look on the site (`title_style`),
+`null` without one; the site gives MSC's titles only (an SMS or MSBL one is
+none here). `mariostrikers` is `null` without the key, for players without
+Discord or a profile there, and until the site answered.
 
 Nothing waits for the site: the server answers with what it keeps and asks
 the site again in the background for a player whose standing is missing or
