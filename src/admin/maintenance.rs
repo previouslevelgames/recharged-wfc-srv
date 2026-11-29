@@ -35,6 +35,69 @@ pub struct Maintenance {
     test_sign_in: Option<TestSignIn>,
     /// None on a server without profiles, whose launchers get no message.
     launcher_message: Option<LauncherMessage>,
+    /// None without profiles with a mariostrikers.gg key.
+    mariostrikers_reports: Option<MarioStrikersReports>,
+}
+
+/// RANKED results sent to mariostrikers.gg (docs/reports.md,
+/// "mariostrikers.gg"): off until an owner switches them on.
+#[derive(Debug, Serialize)]
+pub struct MarioStrikersReports {
+    pub enabled: bool,
+    /// The owner's last switch: reports go for matches ended since.
+    pub switch: Option<Switch>,
+    /// Rows of `mariostrikers_reports` by state.
+    pub waiting: i64,
+    pub sent: i64,
+    pub refused: i64,
+    pub failed: i64,
+    /// The latest rows, the newest first.
+    pub latest: Vec<SentReport>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SentReport {
+    pub online_match_id: i64,
+    pub report_id: String,
+    pub state: String,
+    pub site_status: Option<String>,
+    pub tries: i32,
+    pub error: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub made_at: OffsetDateTime,
+}
+
+/// The rows shown of `mariostrikers_reports`.
+const LATEST_REPORTS: i64 = 10;
+
+pub async fn mariostrikers_reports(pool: &PgPool) -> Result<MarioStrikersReports, sqlx::Error> {
+    let switch = switches::get(pool, switches::MARIOSTRIKERS_REPORTS).await?;
+    let counts = sqlx::query!(
+        r#"SELECT count(*) FILTER (WHERE state = 'waiting') AS "waiting!",
+                  count(*) FILTER (WHERE state = 'sent') AS "sent!",
+                  count(*) FILTER (WHERE state = 'refused') AS "refused!",
+                  count(*) FILTER (WHERE state = 'failed') AS "failed!"
+           FROM mariostrikers_reports"#
+    )
+    .fetch_one(pool)
+    .await?;
+    let latest = sqlx::query_as!(
+        SentReport,
+        "SELECT online_match_id, report_id, state, site_status, tries, error, made_at
+         FROM mariostrikers_reports ORDER BY made_at DESC, online_match_id DESC LIMIT $1",
+        LATEST_REPORTS,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(MarioStrikersReports {
+        enabled: switch.as_ref().is_some_and(|switch| switch.enabled),
+        switch,
+        waiting: counts.waiting,
+        sent: counts.sent,
+        refused: counts.refused,
+        failed: counts.failed,
+        latest,
+    })
 }
 
 /// The message on the launcher's Play page.
@@ -94,11 +157,13 @@ pub struct Wiped {
     past_scores: u64,
 }
 
-/// `test_sign_in`: `PROFILES_TEST_SIGN_IN` while profiles run.
+/// `test_sign_in`: `PROFILES_TEST_SIGN_IN` while profiles run;
+/// `mariostrikers`: whether they run with a mariostrikers.gg key.
 pub async fn read(
     pool: &PgPool,
     gpcm: &Gpcm,
     test_sign_in: Option<bool>,
+    mariostrikers: bool,
 ) -> Result<Maintenance, sqlx::Error> {
     let (test_sign_in, launcher_message) = match test_sign_in {
         Some(default) => (
@@ -111,6 +176,11 @@ pub async fn read(
         leaderboards: leaderboards(pool, gpcm).await?,
         test_sign_in,
         launcher_message,
+        mariostrikers_reports: if mariostrikers {
+            Some(mariostrikers_reports(pool).await?)
+        } else {
+            None
+        },
     })
 }
 

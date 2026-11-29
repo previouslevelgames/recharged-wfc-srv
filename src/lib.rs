@@ -131,6 +131,10 @@ impl App {
         // The Maintenance page switches test sign-in and posts the launcher's
         // message while profiles run.
         let test_sign_in = profiles.as_ref().map(|config| config.test_sign_in);
+        // ...and mariostrikers.gg's reports with its key.
+        let mariostrikers = profiles
+            .as_ref()
+            .is_some_and(|config| config.mariostrikers.is_some());
         if let Some(config) = admin {
             router = router.merge(admin::router(
                 self.pool.clone(),
@@ -140,6 +144,7 @@ impl App {
                 self.pairings.clone(),
                 config,
                 test_sign_in,
+                mariostrikers,
                 self.streams.clone(),
                 self.replays.clone(),
             ));

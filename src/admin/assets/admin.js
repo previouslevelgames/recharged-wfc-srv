@@ -3721,6 +3721,7 @@ function renderMaintenance(data) {
   launcherMessage.load(data.content.launcher_message);
   return [
     testSignInCard(data.content.test_sign_in),
+    mariostrikersReportsCard(data.content.mariostrikers_reports),
     h(
       'section',
       { class: 'tiles', 'aria-label': 'What a wipe deletes' },
@@ -3801,6 +3802,73 @@ const testSwitch = {
     try {
       await send('PUT', '/admin/api/maintenance/test-sign-in', { enabled });
       this.result = [enabled ? 'Test sign-in is on.' : 'Test sign-in is off.', 'good'];
+    } catch (error) {
+      this.result = [error.message, 'critical'];
+    }
+    this.busy = false;
+    poll();
+  },
+};
+
+/** RANKED results sent to mariostrikers.gg (docs/reports.md,
+ * "mariostrikers.gg"). None without profiles with a mariostrikers.gg key. */
+function mariostrikersReportsCard(reports) {
+  if (!reports) return null;
+  const how = reports.switch
+    ? `Switched ${reports.enabled ? 'on' : 'off'} by ${reports.switch.changed_by}, ${dateTime.format(new Date(reports.switch.changed_at))}${reports.enabled ? ': matches ended since go' : ''}.`
+    : 'Off until an owner switches it on here.';
+  const columns = [
+    { label: 'Report', cell: (row) => row.report_id },
+    { label: 'State', cell: (row) => (row.site_status ? `${row.state} (${row.site_status})` : row.state) },
+    { label: 'Tries', num: true, cell: (row) => count(row.tries) },
+    { label: 'Error', cell: (row) => row.error || '' },
+    { label: 'Due', cell: (row) => dateTime.format(new Date(row.made_at)) },
+  ];
+  return h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, 'mariostrikers.gg reports'),
+      badge(reports.enabled ? 'warning' : null, reports.enabled ? 'On' : 'Off'),
+    ),
+    h(
+      'div',
+      { class: 'operation' },
+      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
+      warningNote('Every report the site keeps is real and counts in its ratings: switch it on on the public server only, never on a test server.'),
+      h('p', null, `${count(reports.waiting)} waiting · ${count(reports.sent)} sent · ${count(reports.refused)} refused · ${count(reports.failed)} failed`),
+      reports.latest.length ? h('div', { class: 'table-wrap' }, table(columns, reports.latest, '')) : null,
+      h(
+        'div',
+        { class: 'editor-actions' },
+        h(
+          'button',
+          { class: reports.enabled ? 'button primary' : 'button', type: 'button', disabled: reportsSwitch.busy, onclick: () => reportsSwitch.set(!reports.enabled) },
+          reports.enabled ? 'Switch off' : 'Switch on',
+        ),
+        reportsSwitch.result
+          ? h('span', { class: 'editor-status', role: 'status', 'data-tone': reportsSwitch.result[1] }, reportsSwitch.result[0])
+          : h('span', { class: 'editor-status', role: 'status' }, how),
+      ),
+    ),
+  );
+}
+
+/** Switching the reports: on, the matches that end from now on go. */
+const reportsSwitch = {
+  busy: false,
+  result: null, // [text, tone] of the last attempt.
+
+  async set(enabled) {
+    if (enabled && !window.confirm('Send RANKED results to mariostrikers.gg? Every report counts in its ratings.')) return;
+    this.busy = true;
+    this.result = null;
+    render(lastData);
+    try {
+      await send('PUT', '/admin/api/maintenance/mariostrikers-reports', { enabled });
+      this.result = [enabled ? 'Reports are on.' : 'Reports are off.', 'good'];
     } catch (error) {
       this.result = [error.message, 'critical'];
     }

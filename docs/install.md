@@ -266,7 +266,12 @@ and wins over `PROFILES_TEST_SIGN_IN`. **Launcher message** posts a short
 Markdown message, such as a restart tonight at 22:00, that launchers show on
 their Play page ([profiles.md](profiles.md#launcher-message)), until
 the time in **Show until** (in your browser's time zone) or until you remove
-it; a new post replaces it. Both need profiles. Without the four `/admin`
+it; a new post replaces it. Both need profiles. **mariostrikers.gg reports**
+switches RANKED results to mariostrikers.gg on or off, for the matches that
+end from then on, and shows the latest reports and how the site answered
+([reports.md](reports.md#mariostrikersgg)): every report counts in the
+site's ratings, so switch it on on the public server only. It needs
+`MARIOSTRIKERS_API_KEY`. Without the four `/admin`
 variables, the server runs as before and `/admin` answers 404. With only some of
 them, the container stops at start and its log names the missing ones.
 
