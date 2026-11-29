@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use super::{
     ProfilesState, database_error,
     discord::{self, SdkGrant, TokenError},
-    json_error,
+    json_error, mariostrikers,
     players::{self, MAX_DISCORD_LOOKUP},
 };
 
@@ -110,7 +110,8 @@ pub(super) async fn discord_token(
         Ok(id) => id,
         Err(error) => return database_error(error),
     };
-    if let (Some(account), Some(signed_in_with)) = (tokens.account_id(), signed_in_with)
+    let account = tokens.account_id();
+    if let (Some(account), Some(signed_in_with)) = (&account, &signed_in_with)
         && account != signed_in_with
     {
         info!(target: "profiles", player_id = player.id, "Discord SDK tokens for another account");
@@ -121,6 +122,13 @@ pub(super) async fn discord_token(
         );
     }
     info!(target: "profiles", player_id = player.id, grant = grant_name, "Discord SDK tokens");
+    // A Discord player who signed in before mariostrikers.gg knew our
+    // application gets their profile there now, at the launcher's next start.
+    if let Some(account) = account.filter(|account| signed_in_with.as_ref() == Some(account))
+        && let Some(token) = tokens.identifying_token()
+    {
+        mariostrikers::link(&account, token);
+    }
     Json(tokens).into_response()
 }
 

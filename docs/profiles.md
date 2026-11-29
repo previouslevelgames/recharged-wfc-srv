@@ -533,7 +533,11 @@ profile: right after Discord's callback, the server passes the login's access
 token once to the site (`POST /players`), which asks Discord whose it is and
 finds the account's profile or makes one with its name. The token is not kept,
 and nothing waits for the answer; until the site has registered Recharged's
-Discord application, the site says no and the log says so. With
+Discord application, the site says no and the log says so. A Discord player
+who signed in before gets theirs when their launcher next trades its Discord
+tokens (see "Discord friends"): the server passes that access token on too,
+when it has `identify` (a sign-in's authorization: the SDK's own asks for
+presence only), once a run for each account. With
 `MARIOSTRIKERS_API_KEY`, the key of the site's Recharged API, every player
 the launcher and the game get has
 

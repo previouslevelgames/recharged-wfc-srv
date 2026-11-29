@@ -219,6 +219,16 @@ pub struct SdkTokens {
 }
 
 impl SdkTokens {
+    /// The access token, for the site that asks Discord whose it is, when it
+    /// has the scope `identify` (from the sign-in's authorization; the SDK's
+    /// own asks for presence only).
+    pub fn identifying_token(&self) -> Option<AccessToken> {
+        self.scope
+            .split(' ')
+            .any(|scope| scope == "identify")
+            .then(|| AccessToken(self.access_token.clone()))
+    }
+
     /// The Discord account the tokens are for: the `sub` of the OpenID token.
     /// The token comes straight from Discord's token endpoint over TLS, so
     /// its claims are read without checking its signature (OpenID Connect
@@ -535,5 +545,27 @@ mod tests {
         assert_eq!(tokens(claims(r#"{"sub":"nelly"}"#)).account_id(), None);
         assert_eq!(tokens(claims("not json")).account_id(), None);
         assert_eq!(tokens(Some("no-dots".into())).account_id(), None);
+    }
+
+    #[test]
+    fn only_a_token_with_identify_is_passed_on() {
+        let tokens = |scope: &str| SdkTokens {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_in: 1,
+            scope: scope.into(),
+            id_token: None,
+        };
+        let token = tokens("identify openid sdk.social_layer_presence").identifying_token();
+        assert_eq!(
+            token.map(|token| token.secret().to_owned()),
+            Some("a".into())
+        );
+        assert!(
+            tokens("openid sdk.social_layer_presence")
+                .identifying_token()
+                .is_none()
+        );
+        assert!(tokens("").identifying_token().is_none());
     }
 }

@@ -12,10 +12,12 @@
 //!
 //! A player who signs in with Discord gets their profile there too, the one
 //! they have or a new one ([`log_in`]): the server passes the login's access
-//! token on to the site once, which asks Discord whose it is.
+//! token on to the site once, which asks Discord whose it is. A player who
+//! signed in before gets theirs when their launcher next trades its Discord
+//! tokens ([`link`]).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -159,6 +161,8 @@ struct Cache {
     minute: Option<Instant>,
     /// The site said to wait (429) until then.
     paused_until: Option<Instant>,
+    /// The Discord accounts [`link`] gave their profile there in this run.
+    linked: HashSet<String>,
 }
 
 impl Cache {
@@ -229,6 +233,18 @@ pub fn log_in(discord_id: &str, token: AccessToken) {
     };
     let discord_id = discord_id.to_owned();
     tokio::spawn(async move { site.log_in(discord_id, token).await });
+}
+
+/// [`log_in`] once a run for each Discord account: for the launcher's Discord
+/// tokens, which it trades at every start, so that a player who signed in
+/// before the site knew our application gets their profile too.
+pub fn link(discord_id: &str, token: AccessToken) {
+    let Some(site) = SITE.get() else {
+        return;
+    };
+    if site.cache.lock().unwrap().linked.insert(discord_id.to_owned()) {
+        log_in(discord_id, token);
+    }
 }
 
 impl MarioStrikers {
