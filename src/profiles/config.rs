@@ -6,8 +6,8 @@ use reqwest::Url;
 
 /// Every variable the profile service reads. `PUBLIC_URL` is shared with
 /// `/admin`; Discord's client, test sign-in, or both turn the service on. It
-/// also reads `SERVER_LABEL`, `GEOIP_COUNTRY_DB`, `MARIOSTRIKERS_API_KEY` and
-/// `MARIOSTRIKERS_URL`.
+/// also reads `SERVER_LABEL`, `GEOIP_COUNTRY_DB`, `MARIOSTRIKERS_API_KEY`,
+/// `MARIOSTRIKERS_URL` and `RANKED_NEEDS_DISCORD`.
 pub const VARIABLES: [&str; 4] = [
     "PUBLIC_URL",
     "DISCORD_CLIENT_ID",
@@ -36,6 +36,10 @@ pub struct Config {
     /// `MARIOSTRIKERS_API_KEY` (and `MARIOSTRIKERS_URL`): players' standings
     /// on mariostrikers.gg; none without a key.
     pub mariostrikers: Option<super::mariostrikers::Settings>,
+    /// `RANKED_NEEDS_DISCORD` (on unless `false`): with Discord sign-in, a
+    /// ranked search outside a match meets only Discord players
+    /// (docs/profiles.md, "RANKED needs Discord").
+    pub ranked_needs_discord: bool,
 }
 
 #[derive(Clone)]
@@ -90,16 +94,7 @@ impl Config {
                 );
             }
         };
-        let test_sign_in = match get("PROFILES_TEST_SIGN_IN").map(|value| value.to_lowercase()) {
-            None => false,
-            Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => true,
-            Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => false,
-            Some(value) => {
-                return Err(format!(
-                    "PROFILES_TEST_SIGN_IN: {value} is not true or false"
-                ));
-            }
-        };
+        let test_sign_in = switch(&get, "PROFILES_TEST_SIGN_IN", false)?;
         if discord.is_none() && !test_sign_in {
             return Ok(None);
         }
@@ -116,6 +111,7 @@ impl Config {
                 ),
         );
         config.mariostrikers = mariostrikers(&get)?;
+        config.ranked_needs_discord = switch(&get, "RANKED_NEEDS_DISCORD", true)?;
         Ok(Some(config))
     }
 
@@ -131,6 +127,7 @@ impl Config {
             label: None,
             countries: None,
             mariostrikers: None,
+            ranked_needs_discord: true,
         })
     }
 
@@ -154,7 +151,31 @@ impl fmt::Debug for Config {
             .field("label", &self.label)
             .field("countries", &self.countries)
             .field("mariostrikers", &self.mariostrikers)
+            .field("ranked_needs_discord", &self.ranked_needs_discord)
             .finish()
+    }
+}
+
+impl Config {
+    /// Whether a ranked search outside a match meets only Discord players:
+    /// with Discord sign-in, unless `RANKED_NEEDS_DISCORD` is `false`.
+    pub fn ranked_discord_only(&self) -> bool {
+        self.discord.is_some() && self.ranked_needs_discord
+    }
+}
+
+/// The switch `name`: `true` or `false` (also `1`/`0`, `yes`/`no`,
+/// `on`/`off`), `default` unset.
+fn switch(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: bool,
+) -> Result<bool, String> {
+    match get(name).map(|value| value.to_lowercase()) {
+        None => Ok(default),
+        Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => Ok(true),
+        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => Ok(false),
+        Some(value) => Err(format!("{name}: {value} is not true or false")),
     }
 }
 

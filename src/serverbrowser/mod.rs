@@ -9,15 +9,19 @@
 //! Games kept for a Recharged match ([`crate::pairing`]) change what a ranked
 //! search lists: a kept game's search lists only its opponent's game, and
 //! nobody else's lists a kept game (docs/profiles.md, "Meeting in RANKED").
+//! Where RANKED needs Discord ([`DiscordGate`]), any other ranked search lists
+//! only Discord players' games.
 //!
 //! For diagnosing, a search tells the activity and the log whom it found and
 //! why it left out each other game in a ranked search; [`explain`] says the
 //! same for a search and a session the admin asks about.
 
 mod crypt;
+mod discord;
 mod filter;
 
 use std::{
+    collections::HashSet,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Arc,
 };
@@ -34,6 +38,7 @@ use crate::{
     pairing::{Pairings, Visible},
 };
 use crypt::CHALLENGE_LEN;
+pub use discord::DiscordGate;
 use filter::{Failed, Filter};
 
 /// The game's secret key, which also keys its QR2 challenges.
@@ -68,17 +73,21 @@ const STRING_VALUE: u8 = 0xFF;
 /// The list ends with a server of no flags at 255.255.255.255.
 const LAST_SERVER: [u8; 5] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF];
 
+/// `discord`: RANKED needs Discord.
 pub async fn serve(
     master: Arc<Master>,
     activity: Arc<Activity>,
     pairings: Arc<Pairings>,
+    discord: Option<Arc<DiscordGate>>,
     listener: TcpListener,
 ) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
         let (master, activity, pairings) = (master.clone(), activity.clone(), pairings.clone());
+        let discord = discord.clone();
         tokio::spawn(async move {
-            if let Err(error) = connection(master, activity, pairings, stream, peer).await {
+            if let Err(error) = connection(master, activity, pairings, discord, stream, peer).await
+            {
                 debug!(target: "serverbrowser", %peer, %error, "connection failed");
             }
         });
@@ -89,6 +98,7 @@ async fn connection(
     master: Arc<Master>,
     activity: Arc<Activity>,
     pairings: Arc<Pairings>,
+    discord: Option<Arc<DiscordGate>>,
     mut stream: TcpStream,
     peer: SocketAddr,
 ) -> std::io::Result<()> {
@@ -112,7 +122,11 @@ async fn connection(
             }
             let request: Vec<u8> = buffer.drain(..len).collect();
             trace!(target: "raw::serverbrowser", %peer, ?request, "request");
-            if let Some(reply) = answer(&master, &activity, &pairings, &request, peer) {
+            let players = match &discord {
+                Some(gate) => discord_players(gate, &master, &request).await,
+                None => None,
+            };
+            if let Some(reply) = answer(&master, &activity, &pairings, players, &request, peer) {
                 stream.write_all(&reply).await?;
             }
         }
@@ -122,10 +136,45 @@ async fn connection(
     }
 }
 
+/// For a ranked search where RANKED needs Discord: which of the searcher and
+/// the games' profiles play for a Discord player. None for any other request.
+async fn discord_players(
+    gate: &DiscordGate,
+    master: &Master,
+    request: &[u8],
+) -> Option<HashSet<i32>> {
+    if request.get(2) != Some(&LIST_REQUEST) {
+        return None;
+    }
+    let list = ListRequest::parse(request)?;
+    let searcher = searcher(&list.filter)?;
+    if !is_ranked_search(&list.filter) {
+        return None;
+    }
+    let mut profiles: Vec<i32> = master
+        .sessions()
+        .iter()
+        .filter_map(|(_, session)| profile(session))
+        .chain(searcher)
+        .collect();
+    profiles.sort_unstable();
+    profiles.dedup();
+    Some(gate.players(&profiles).await)
+}
+
+/// A search for anybody searching like the game (`dwc_mtype = 0`), as
+/// RANKED's is.
+fn is_ranked_search(filter: &str) -> bool {
+    filter.contains(&format!("dwc_mtype = {RANKED_SEARCH}"))
+}
+
+/// `discord`: for a ranked search where RANKED needs Discord, the profiles of
+/// Discord players among the searcher and the games.
 fn answer(
     master: &Arc<Master>,
     activity: &Arc<Activity>,
     pairings: &Pairings,
+    discord: Option<HashSet<i32>>,
     request: &[u8],
     peer: SocketAddr,
 ) -> Option<Vec<u8>> {
@@ -137,7 +186,8 @@ fn answer(
             let steering = match searcher {
                 // A lookup of one host: a friend's, kept or not.
                 None => Steering::None,
-                Some(profile_id) => Steering::search(pairings, profile_id, &sessions),
+                Some(profile_id) => Steering::search(pairings, profile_id, &sessions)
+                    .needing_discord(profile_id, discord),
             };
             let (reply, listed) = list.reply(&sessions, peer, &steering, searcher.flatten())?;
             if let Some(profile_id) = searcher {
@@ -236,8 +286,16 @@ fn searcher(filter: &str) -> Option<Option<i32>> {
 enum Steering {
     /// The filter alone: a lookup of one host.
     None,
-    /// A search by a game in no match: no game kept for one.
-    Unkept(Vec<i32>),
+    /// A search by a game in no match: no game kept for one, and where
+    /// RANKED needs Discord only the games of these profiles, Discord
+    /// players'.
+    Unkept {
+        kept: Vec<i32>,
+        discord: Option<HashSet<i32>>,
+    },
+    /// A ranked search by a game in no match whose player has no Discord,
+    /// where RANKED needs it: nothing.
+    NoDiscord,
     /// A search by a kept game whose opponent is ready: that game alone,
     /// which may be in another region group (`CO`) of the release.
     Only {
@@ -265,13 +323,33 @@ impl Steering {
                     .map(str::to_owned),
             },
             Some(Visible::Nobody) => Self::Nothing,
-            Some(Visible::Everyone) | None => Self::Unkept(
-                sessions
+            Some(Visible::Everyone) | None => Self::Unkept {
+                kept: sessions
                     .iter()
                     .filter_map(|(_, session)| profile(session))
                     .filter(|&profile_id| pairings.kept(profile_id))
                     .collect(),
-            ),
+                discord: None,
+            },
+        }
+    }
+
+    /// A search by `searcher` in no match lists only the profiles of
+    /// `discord` (Discord players'), and nothing when the searcher is none of
+    /// them. Without `discord`, or for a kept game, as it is.
+    fn needing_discord(self, searcher: Option<i32>, discord: Option<HashSet<i32>>) -> Self {
+        match (self, discord) {
+            (Self::Unkept { kept, .. }, Some(players)) => {
+                if searcher.is_some_and(|profile_id| players.contains(&profile_id)) {
+                    Self::Unkept {
+                        kept,
+                        discord: Some(players),
+                    }
+                } else {
+                    Self::NoDiscord
+                }
+            }
+            (steering, _) => steering,
         }
     }
 }
@@ -458,6 +536,10 @@ enum Skip<'f> {
     KeptFor(i32),
     /// This game is kept for a set.
     Kept,
+    /// The searching game's player has no Discord, which RANKED needs.
+    NoDiscord,
+    /// This game's player has no Discord, which RANKED needs.
+    WithoutDiscord,
     /// The session fails this part of the filter.
     Filter(Failed<'f>),
 }
@@ -473,6 +555,10 @@ impl Skip<'_> {
                 format!("the searching game is kept for a set against {opponent}")
             }
             Self::Kept => "kept for a set: only its opponent's search lists it".to_owned(),
+            Self::NoDiscord => {
+                "the searching game's player has no Discord, which RANKED needs".to_owned()
+            }
+            Self::WithoutDiscord => "its player has no Discord, which RANKED needs".to_owned(),
             Self::Filter(failed) => failed.describe(seen(steering, session)),
         }
     }
@@ -493,12 +579,22 @@ fn skip<'f>(
         Steering::Only { opponent, .. } if profile(session) != Some(*opponent) => {
             return Some(Skip::KeptFor(*opponent));
         }
-        Steering::Unkept(kept) if profile(session).is_some_and(|p| kept.contains(&p)) => {
+        Steering::NoDiscord => return Some(Skip::NoDiscord),
+        Steering::Unkept { kept, .. } if profile(session).is_some_and(|p| kept.contains(&p)) => {
             return Some(Skip::Kept);
         }
         _ => {}
     }
-    filter.failed(seen(steering, session)).map(Skip::Filter)
+    if let Some(failed) = filter.failed(seen(steering, session)) {
+        return Some(Skip::Filter(failed));
+    }
+    match steering {
+        Steering::Unkept {
+            discord: Some(players),
+            ..
+        } if !profile(session).is_some_and(|p| players.contains(&p)) => Some(Skip::WithoutDiscord),
+        _ => None,
+    }
 }
 
 /// A session's fields as a search sees them: a kept game's search takes its
@@ -770,6 +866,56 @@ mod tests {
     }
 
     #[test]
+    fn where_ranked_needs_discord_only_discord_players_meet_outside_a_match() {
+        let master = Master::default();
+        // Player 2 and player 3 searching in the same region group.
+        let player_2: SocketAddr = "192.168.1.131:53103".parse().unwrap();
+        master.answer(SEARCHING, player_2);
+        let player_3: SocketAddr = "192.168.1.133:53105".parse().unwrap();
+        master.answer(&replace(SEARCHING, b"1000000001", b"1000000002"), player_3);
+        let sessions = master.sessions();
+        let request = ListRequest {
+            filter: RANKED.replace("1000000000", "1000000002"),
+            ..ListRequest::parse(LOOKUP).unwrap()
+        };
+        assert!(is_ranked_search(&request.filter));
+        assert!(!is_ranked_search(
+            &ListRequest::parse(LOOKUP).unwrap().filter
+        ));
+        let listed = |pairings: &Pairings, discord: &[i32]| {
+            let steering = Steering::search(pairings, Some(1000000002), &sessions)
+                .needing_discord(Some(1000000002), Some(discord.iter().copied().collect()));
+            request
+                .reply(&sessions, client(), &steering, Some(1000000002))
+                .unwrap()
+                .1
+        };
+
+        let pairings = Pairings::default();
+        let both = listed(&pairings, &[1000000001, 1000000002]);
+        assert_eq!(both.profiles, [1000000001]);
+        // Player 2 has no Discord: player 3 finds nobody, and the log says why.
+        let without = listed(&pairings, &[1000000002]);
+        assert_eq!(without.count, 0);
+        assert_eq!(
+            without.missed[0].why,
+            "its player has no Discord, which RANKED needs"
+        );
+        // Player 3 has none: it finds nobody either.
+        let searcher_without = listed(&pairings, &[1000000001]);
+        assert_eq!(searcher_without.count, 0);
+        assert_eq!(
+            searcher_without.missed[0].why,
+            "the searching game's player has no Discord, which RANKED needs"
+        );
+
+        // Games kept for a match meet whoever their players are.
+        pairings.ready(7, 0, 1000000001, "R4QE");
+        pairings.ready(7, 1, 1000000002, "R4QE");
+        assert_eq!(listed(&pairings, &[]).profiles, [1000000001]);
+    }
+
+    #[test]
     fn a_search_says_why_it_left_out_the_other_searching_games() {
         let master = Master::default();
         master.answer(
@@ -790,7 +936,10 @@ mod tests {
                 .1
         };
 
-        let free = listed(&Steering::Unkept(Vec::new()));
+        let free = listed(&Steering::Unkept {
+            kept: Vec::new(),
+            discord: None,
+        });
         assert_eq!((free.count, free.profiles.len()), (0, 0));
         assert_eq!(
             free.missed,
@@ -799,7 +948,10 @@ mod tests {
                 why: "CO = 0 (CO is 1)".to_owned(),
             }]
         );
-        let kept = listed(&Steering::Unkept(vec![1000000001]));
+        let kept = listed(&Steering::Unkept {
+            kept: vec![1000000001],
+            discord: None,
+        });
         assert_eq!(
             kept.missed[0].why,
             "kept for a set: only its opponent's search lists it"

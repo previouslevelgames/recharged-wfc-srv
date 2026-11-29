@@ -912,6 +912,17 @@ either of them. A set's
 games don't count on the RANKED boards ([gamestats2.md](gamestats2.md),
 "`put2.asp`").
 
+### RANKED needs Discord
+
+With Discord sign-in, RANKED outside a set is for Discord players: a ranked
+search by a game in no set lists only the games whose WFC profile plays for a
+player who signed in with Discord (`player_wfc_profiles`), and a game whose
+player has none finds nobody. A test player counts while test sign-in is on.
+The games of a set meet as above, whoever their players are, and a lookup of
+one host (a friend's game) is no search. The server browser's log and
+`/admin`'s activity say "has no Discord, which RANKED needs" for a game left
+out so. `RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
+
 ### Results
 
 After the series, each game reports what it saw, game by game:
