@@ -4,8 +4,8 @@
 //! Discord account, so only Discord players have one.
 //!
 //! Its Recharged API (`/api/recharged/v1`, behind `MARIOSTRIKERS_API_KEY`)
-//! gives the rating and the rank ladder; the title comes from the site's
-//! public profile. Nothing waits for the site: [`standing`] answers from
+//! gives the rating and the title (MSC's titles only) in one answer, and the
+//! rank ladder. Nothing waits for the site: [`standing`] answers from
 //! what is kept and asks the site again in the background when that is
 //! missing or old, within a budget of asks a minute, so a player's rank shows
 //! from the next time the launcher asks.
@@ -48,10 +48,9 @@ const MISSING_FRESH: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// The rank ladder is asked again after this.
 const RANKS_FRESH: Duration = Duration::from_secs(60 * 60);
-/// Players asked at most a minute. Each costs two of the site's asks: the
-/// rating (600 a minute for the key) and the public profile, for the title
-/// (120 a minute for an address).
-const BUDGET: u32 = 50;
+/// Players asked at most a minute, one of the site's asks each (it takes 600
+/// a minute for the key).
+const BUDGET: u32 = 100;
 /// Players kept at most; beyond, those not asked for lately go.
 const MAX_KEPT: usize = 20_000;
 
@@ -85,8 +84,6 @@ pub struct Standing {
     pub title: Option<String>,
     /// Its look on the site (`free`, `season`, `special`, ...).
     pub title_style: Option<String>,
-    /// Its game (`MSC`, `SMS`, `MSBL`), when it belongs to one.
-    pub title_game: Option<String>,
 }
 
 impl Standing {
@@ -103,7 +100,11 @@ struct PlayerAnswer {
 
 #[derive(Deserialize)]
 struct RatedPlayer {
-    player_id: i64,
+    /// The site's `""` for none, and for a title of another game.
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    title_style: String,
     msc_1v1: Option<Rating>,
 }
 
@@ -130,21 +131,6 @@ struct LadderRank {
     #[serde(default)]
     name: String,
     tier: String,
-}
-
-#[derive(Deserialize)]
-struct ProfileAnswer {
-    player: TitledPlayer,
-}
-
-#[derive(Deserialize)]
-struct TitledPlayer {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    title_style: String,
-    #[serde(default)]
-    title_game_code: String,
 }
 
 /// An error answer: its `code` (`INVALID_DISCORD_TOKEN`, ...) and message.
@@ -348,14 +334,10 @@ impl MarioStrikers {
             standing.rank = Some(rating.rank.name);
             standing.elo = Some(rating.elo.round() as i64);
         }
-        let path = format!("api/players/{}/profile", player.player_id);
-        if let Some(ProfileAnswer { player }) = self.get::<ProfileAnswer>(&path, false).await? {
-            let given = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-            standing.title = given(player.title);
-            if standing.title.is_some() {
-                standing.title_style = given(player.title_style);
-                standing.title_game = given(player.title_game_code);
-            }
+        let given = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        standing.title = given(player.title);
+        if standing.title.is_some() {
+            standing.title_style = given(player.title_style);
         }
         Ok((!standing.is_empty()).then_some(standing))
     }
@@ -547,28 +529,24 @@ mod tests {
     fn the_site_s_answers_are_read() {
         let answer: PlayerAnswer = serde_json::from_str(
             r#"{"player": {"discord_id": "195905866527014912", "player_id": 223, "name": "GoldCobra",
+                "title": "WFC 200-0 SEASON WORLD RECORD", "title_style": "special",
                 "stats_hidden": false, "msc_1v1": {"season": {"id": 3}, "elo": 811.6,
                 "rank": {"number": 5, "name": "Silver II"}, "placement": {"played": 5}}}}"#,
         )
         .unwrap();
-        assert_eq!(answer.player.player_id, 223);
+        assert_eq!(answer.player.title, "WFC 200-0 SEASON WORLD RECORD");
+        assert_eq!(answer.player.title_style, "special");
         let rating = answer.player.msc_1v1.unwrap();
         assert_eq!((rating.elo.round() as i64, rating.rank.number), (812, 5));
         assert_eq!(rating.rank.name, "Silver II");
 
         let hidden: PlayerAnswer = serde_json::from_str(
-            r#"{"player": {"player_id": 7, "stats_hidden": true, "msc_1v1": null}}"#,
+            r#"{"player": {"player_id": 7, "title": "", "title_style": "", "stats_hidden": true,
+                "msc_1v1": null}}"#,
         )
         .unwrap();
         assert!(hidden.player.msc_1v1.is_none());
-
-        let profile: ProfileAnswer = serde_json::from_str(
-            r#"{"player": {"id": 223, "title": "WFC 200-0 SEASON WORLD RECORD",
-                "title_style": "special", "title_game_code": ""}, "ratings": {}}"#,
-        )
-        .unwrap();
-        assert_eq!(profile.player.title, "WFC 200-0 SEASON WORLD RECORD");
-        assert_eq!(profile.player.title_game_code, "");
+        assert_eq!(hidden.player.title, "");
 
         let error: SiteError = serde_json::from_str(
             r#"{"error": "Discord does not accept the access token", "code": "INVALID_DISCORD_TOKEN"}"#,

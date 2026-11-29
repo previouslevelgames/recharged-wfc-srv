@@ -543,24 +543,22 @@ the launcher and the game get has
 
 ```json
 "mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812,
-                  "title": "TOURNAMENT WINNER", "title_style": "tournament",
-                  "title_game": "MSC"}
+                  "title": "TOURNAMENT WINNER", "title_style": "tournament"}
 ```
 
 `rank` is the MSC 1v1 rank of the season (`Unranked` until the placement
 matches are played) and `tier` its tier, from the site's rank ladder; both
 and `elo` are `null` for a player who hides their statistics there, and
 between two seasons. `title` is the title they chose, in capitals, with its
-look on the site (`title_style`) and its game (`title_game`, `MSC`, `SMS` or
-`MSBL`), `null` without one. `mariostrikers` is `null` without the key, for
+look on the site (`title_style`), `null` without one; the site gives MSC's
+titles only (an SMS or MSBL one is none here). `mariostrikers` is `null` without the key, for
 players without Discord or a profile there, and until the site answered.
 
 Nothing waits for the site: the server answers with what it keeps and asks
 the site again in the background for a player whose standing is missing or
 older than 5 minutes (15 for an account without a profile there, 1 after a
-failure), at most 50 players a minute (each is the rating, from the API, and
-the title, from the site's public profile), and not while the site says to
-wait (429). The standings live in memory: a restart asks again.
+failure), at most 100 players a minute (one ask of the site's API each, for
+the rating and the title), and not while the site says to wait (429). The standings live in memory: a restart asks again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 RANKED results go to the site too, once an owner switches them on
 ([reports.md](reports.md#mariostrikersgg)).
