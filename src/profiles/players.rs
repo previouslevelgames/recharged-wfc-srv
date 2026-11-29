@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 
+use super::name_search;
+
 /// How long a launcher stays signed in.
 pub const SESSION_TTL: Duration = Duration::days(90);
 /// `last_used_at` is written at most this often.
@@ -1100,6 +1102,73 @@ pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Liste
     listed(pool, player_id, &ids).await
 }
 
+/// The fewest characters [`search`] looks for, and the most players it
+/// answers.
+pub const SEARCH_MIN_CHARS: usize = 1;
+pub const SEARCH_LIMIT: usize = 20;
+
+/// The players a search for `query` finds, but `viewer` (docs/profiles.md,
+/// "Finding a player"): by their name or their Discord username, forgiving
+/// as [`name_search`] is (letter case, accents, spaces and marks, a part of
+/// the name, a typo or two in a longer search), or by a whole friend code.
+/// The best matches first, then those online, then by name; at most
+/// [`SEARCH_LIMIT`], as the lists show players (online or not, a friend, Do
+/// not disturb): the player adds them or challenges them from there.
+///
+/// It looks at every player's names: a part of a name or a typo has no index
+/// to look it up by, and the players are few enough.
+pub async fn search(pool: &PgPool, viewer: i64, query: &str) -> Result<Vec<Listed>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT players.player_id, players.display_name,
+                  coalesce(players.heartbeat_at > now() - make_interval(secs => $2), false)
+                      AS "online!",
+                  coalesce(array_agg(identity.username)
+                               FILTER (WHERE identity.provider IN ('discord', 'test')), '{}')
+                      AS "handles!",
+                  coalesce(array_agg(identity.username) FILTER (WHERE identity.provider = 'wfc'), '{}')
+                      AS "friend_codes!"
+           FROM players
+           LEFT JOIN player_identities identity ON identity.player_id = players.player_id
+           WHERE players.player_id <> $1
+           GROUP BY players.player_id"#,
+        viewer,
+        f64::from(super::matches::HEARTBEAT_TIMEOUT_SECS),
+    )
+    .fetch_all(pool)
+    .await?;
+    let wanted = name_search::Search::new(query);
+    let mut found: Vec<name_search::Found> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let by_name = std::iter::once(row.display_name.as_str())
+                .chain(row.handles.iter().map(String::as_str))
+                .filter_map(|name| wanted.rank(name))
+                .min();
+            let by_code = row
+                .friend_codes
+                .iter()
+                .any(|code| wanted.is_code(code))
+                .then_some(name_search::Match::Exact);
+            Some(name_search::Found {
+                matched: by_name.into_iter().chain(by_code).min()?,
+                online: row.online,
+                name: name_search::fold(&row.display_name)
+                    .chars
+                    .into_iter()
+                    .collect(),
+                id: row.player_id,
+            })
+        })
+        .collect();
+    found.sort_by(name_search::Found::order);
+    let ids: Vec<i64> = found
+        .iter()
+        .take(SEARCH_LIMIT)
+        .map(|found| found.id)
+        .collect();
+    listed(pool, viewer, &ids).await
+}
+
 /// The most Discord accounts one [`by_discord`] looks up.
 pub const MAX_DISCORD_LOOKUP: usize = 200;
 
@@ -1539,6 +1608,76 @@ mod tests {
             .unwrap();
         assert_eq!(find(&pool, " Nelly ").await.unwrap(), Some(nelly));
         assert_eq!(find(&pool, "nobody").await.unwrap(), None);
+    }
+
+    #[sqlx::test]
+    async fn players_are_found_by_part_of_their_name(pool: PgPool) {
+        let peach = create_mii(&pool, "Peach").await.unwrap().unwrap();
+        for name in ["Super Mario", "Marionette", "Mário", "Luigi", "X", "Xavier"] {
+            create_mii(&pool, name).await.unwrap().unwrap();
+        }
+        sqlx::query!("UPDATE players SET heartbeat_at = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let names = async |query: &str| -> Vec<String> {
+            search(&pool, peach, query)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|listed| listed.player.name)
+                .collect()
+        };
+        // The name itself first (letter case and accents aside), then those
+        // that start with it, then a word that does, then the others.
+        assert_eq!(
+            names(" MARIO ").await,
+            ["Mário", "Marionette", "Super Mario"]
+        );
+        assert_eq!(names("ari").await, ["Mário", "Marionette", "Super Mario"]);
+        assert_eq!(names("supermario").await, ["Super Mario"]);
+        // A typo in a longer search: near misses, by name.
+        assert_eq!(names("mairo").await, ["Mário", "Marionette", "Super Mario"]);
+        // Those online before the others that match as well.
+        sqlx::query!("UPDATE players SET heartbeat_at = now() WHERE display_name = 'Super Mario'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let found = search(&pool, peach, "ari").await.unwrap();
+        assert_eq!(
+            (
+                found[0].player.name.as_str(),
+                found[0].online,
+                found[1].online
+            ),
+            ("Super Mario", true, false)
+        );
+        // One character finds that name only.
+        assert_eq!(names("x").await, ["X"]);
+        // A Discord username, and a whole friend code (part of one, nobody).
+        let nelly = sign_in(&pool, &discord("1", "nelly_d", "Princess"))
+            .await
+            .unwrap();
+        assert_eq!(names("nelly").await, ["Princess"]);
+        bind_identity(&pool, nelly, 7, "0868-9934-5920")
+            .await
+            .unwrap();
+        assert_eq!(names("0868 9934 5920").await, ["Princess"]);
+        assert!(names("0868-9934").await.is_empty());
+        // Never the one who searches; nobody for a name nobody has.
+        assert!(names("peach").await.is_empty());
+        assert!(names("Bowser").await.is_empty());
+        // At most SEARCH_LIMIT.
+        for n in 0..25 {
+            create_mii(&pool, &format!("Toad {n}"))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            search(&pool, peach, "toad").await.unwrap().len(),
+            SEARCH_LIMIT
+        );
     }
 
     #[sqlx::test]
