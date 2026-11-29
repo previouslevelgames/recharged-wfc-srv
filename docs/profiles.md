@@ -560,7 +560,13 @@ Nothing waits for the site: the server answers with what it keeps and asks
 the site again in the background for a player whose standing is missing or
 older than 5 minutes (15 for an account without a profile there, 1 after a
 failure), at most 100 players a minute (one ask of the site's API each, for
-the rating and the title), and not while the site says to wait (429). The standings live in memory: a restart asks again.
+the rating and the title), and not while the site says to wait (429). The
+ELO and rank of a player on the season's ladder (see "Leaderboard") come from
+the ladder when it was read after their standing: they are a minute old at
+most, as a RANKED draft sorts the players by their ELO; a player who hides
+their statistics there stays hidden. Looking at a standing reads the ladder
+again once it is a minute old. The standings live in memory: a restart asks
+again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 RANKED results go to the site too, once an owner switches them on
 ([reports.md](reports.md#mariostrikersgg)).

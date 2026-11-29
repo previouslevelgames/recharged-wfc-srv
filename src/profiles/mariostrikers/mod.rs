@@ -165,6 +165,8 @@ struct SiteError {
 struct Kept {
     /// None: no profile there.
     standing: Option<Standing>,
+    /// When the site gave it.
+    answered: Option<Instant>,
     /// When it is asked again.
     until: Instant,
     /// An ask is on its way.
@@ -183,6 +185,9 @@ struct Cache {
     paused_until: Option<Instant>,
     /// The Discord accounts [`link`] gave their profile there in this run.
     linked: HashSet<String>,
+    /// The ladder as last read, and when; whether a read is on its way.
+    ladder: Option<(std::sync::Arc<ladder::Ladder>, Instant)>,
+    ladder_asking: bool,
 }
 
 impl Cache {
@@ -279,6 +284,30 @@ pub fn link(discord_id: &str, token: AccessToken) {
     }
 }
 
+/// The ladder read after the standing has the newer ELO and rank: a minute
+/// old at most. A player who hides their statistics there (no rank) keeps
+/// them hidden.
+fn newer_from_ladder(
+    standing: &mut Standing,
+    answered: Option<Instant>,
+    ladder: &ladder::Ladder,
+    read: Instant,
+    discord_id: &str,
+) {
+    if standing.rank.is_none() || answered.is_some_and(|answered| answered >= read) {
+        return;
+    }
+    let Some(row) = ladder.row(discord_id) else {
+        return;
+    };
+    standing.elo = Some(row.elo);
+    if row.rank.is_some() {
+        standing.rank = row.rank.clone();
+        standing.tier = row.tier.clone();
+        standing.placement = None;
+    }
+}
+
 impl MarioStrikers {
     fn new(settings: Settings, http: reqwest::Client) -> Self {
         Self {
@@ -292,14 +321,32 @@ impl MarioStrikers {
     fn standing(&'static self, discord_id: &str) -> Option<Standing> {
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
-        let (kept, ask) = match cache.players.get(discord_id) {
-            Some(kept) => (kept.standing.clone(), !kept.asking && now >= kept.until),
-            None => (None, true),
+        let (mut kept, answered, ask) = match cache.players.get(discord_id) {
+            Some(kept) => (
+                kept.standing.clone(),
+                kept.answered,
+                !kept.asking && now >= kept.until,
+            ),
+            None => (None, None, true),
         };
+        if let (Some(standing), Some((ladder, read))) = (kept.as_mut(), &cache.ladder) {
+            newer_from_ladder(standing, answered, ladder, *read, discord_id);
+        }
+        let ladder_old = cache
+            .ladder
+            .as_ref()
+            .is_none_or(|(_, read)| now.duration_since(*read) >= ladder::FRESH);
+        if ladder_old && !cache.ladder_asking {
+            cache.ladder_asking = true;
+            tokio::spawn(async move {
+                self.ladder().await;
+            });
+        }
         if ask && cache.take_budget(now) {
             cache.make_room(now);
             let entry = cache.players.entry(discord_id.to_owned()).or_insert(Kept {
                 standing: None,
+                answered: None,
                 until: now,
                 asking: false,
             });
@@ -316,26 +363,27 @@ impl MarioStrikers {
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
         // On a failure, the standing kept until now stays.
-        let kept = cache
+        let (kept, kept_answered) = cache
             .players
             .get(&discord_id)
-            .and_then(|kept| kept.standing.clone());
-        let (standing, until) = match answer {
-            Ok(Some(standing)) => (Some(standing), now + FRESH),
-            Ok(None) => (None, now + MISSING_FRESH),
+            .map_or((None, None), |kept| (kept.standing.clone(), kept.answered));
+        let (standing, answered, until) = match answer {
+            Ok(Some(standing)) => (Some(standing), Some(now), now + FRESH),
+            Ok(None) => (None, Some(now), now + MISSING_FRESH),
             Err(Failure::Wait(wait)) => {
                 cache.paused_until = Some(now + wait);
-                (kept, now + wait)
+                (kept, kept_answered, now + wait)
             }
             Err(Failure::Other(error)) => {
                 warn!("mariostrikers.gg: no standing for a player: {error}");
-                (kept, now + RETRY)
+                (kept, kept_answered, now + RETRY)
             }
         };
         cache.players.insert(
             discord_id,
             Kept {
                 standing,
+                answered,
                 until,
                 asking: false,
             },
@@ -501,6 +549,57 @@ enum Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_ladder_gives_the_elo_and_rank() {
+        let row = |discord_id: &str, elo| ladder::Row {
+            position: 1,
+            name: "goldcobra".into(),
+            discord_id: Some(discord_id.into()),
+            rank: Some("Silver II".into()),
+            tier: Some("Silver".into()),
+            elo,
+            wins: 3,
+            losses: 1,
+        };
+        let ladder = ladder::Ladder::new(None, vec![row("1", 640), row("2", 700)]);
+        let kept = Standing {
+            rank: Some("Unranked".into()),
+            elo: Some(500),
+            placement: Some(Placement {
+                played: 4,
+                required: 5,
+            }),
+            title: Some("TOURNAMENT WINNER".into()),
+            ..Standing::default()
+        };
+        let answered = Instant::now();
+        let read = answered + Duration::from_secs(30);
+
+        let mut standing = kept.clone();
+        newer_from_ladder(&mut standing, Some(answered), &ladder, read, "2");
+        assert_eq!(standing.elo, Some(700));
+        assert_eq!(standing.rank.as_deref(), Some("Silver II"));
+        assert_eq!(standing.tier.as_deref(), Some("Silver"));
+        assert!(standing.placement.is_none());
+        assert_eq!(standing.title, kept.title);
+
+        // A ladder read before the standing, a player not on it, or one who
+        // hides their statistics: as kept.
+        let mut standing = kept.clone();
+        newer_from_ladder(&mut standing, Some(read), &ladder, answered, "2");
+        assert_eq!(standing, kept);
+        let mut standing = kept.clone();
+        newer_from_ladder(&mut standing, Some(answered), &ladder, read, "3");
+        assert_eq!(standing, kept);
+        let hidden = Standing {
+            title: Some("TOURNAMENT WINNER".into()),
+            ..Standing::default()
+        };
+        let mut standing = hidden.clone();
+        newer_from_ladder(&mut standing, Some(answered), &ladder, read, "2");
+        assert_eq!(standing, hidden);
+    }
 
     #[test]
     fn the_budget_is_a_minute_s() {

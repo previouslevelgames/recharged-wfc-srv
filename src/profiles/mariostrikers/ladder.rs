@@ -2,9 +2,12 @@
 //! "Leaderboard"): the public `/api/leaderboards/msc/elo1v1`, page by page,
 //! with the season from `/api/competitive-season/current`. Players without a
 //! rank yet (`Unranked`) are not on it. Read at most once a minute, when a
-//! launcher asks for it; while the site fails, the last one read stays.
+//! launcher asks for it or a player's standing is looked at (its ELO and rank
+//! are a minute old at most, the standing's five); while the site fails, the
+//! last one read stays.
 
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -25,6 +28,30 @@ const MAX_PAGES: usize = 20;
 pub struct Ladder {
     pub season: Option<Season>,
     pub rows: Vec<Row>,
+    /// The row of each Discord account on it.
+    #[serde(skip)]
+    by_discord: HashMap<String, usize>,
+}
+
+impl Ladder {
+    pub(super) fn new(season: Option<Season>, rows: Vec<Row>) -> Self {
+        let by_discord = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| Some((row.discord_id.clone()?, index)))
+            .collect();
+        Self {
+            season,
+            rows,
+            by_discord,
+        }
+    }
+
+    /// The row of the Discord account `discord_id`, none when it is not on
+    /// the ladder.
+    pub(super) fn row(&self, discord_id: &str) -> Option<&Row> {
+        self.by_discord.get(discord_id).map(|&index| &self.rows[index])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -98,17 +125,20 @@ pub(super) struct Kept {
 }
 
 impl MarioStrikers {
-    async fn ladder(&self) -> Option<Arc<Ladder>> {
+    pub(super) async fn ladder(&self) -> Option<Arc<Ladder>> {
         // One read at a time: whoever asks meanwhile waits for it.
         let mut kept = self.ladder.lock().await;
         let now = Instant::now();
         if kept.until.is_some_and(|until| now < until) {
+            self.cache.lock().unwrap().ladder_asking = false;
             return kept.ladder.clone();
         }
         match self.read_ladder().await {
             Ok(ladder) => {
-                kept.ladder = Some(Arc::new(ladder));
+                let ladder = Arc::new(ladder);
+                kept.ladder = Some(ladder.clone());
                 kept.until = Some(now + FRESH);
+                self.cache.lock().unwrap().ladder = Some((ladder, Instant::now()));
             }
             Err(Failure::Wait(wait)) => kept.until = Some(now + wait),
             Err(Failure::Other(error)) => {
@@ -116,6 +146,7 @@ impl MarioStrikers {
                 kept.until = Some(now + RETRY);
             }
         }
+        self.cache.lock().unwrap().ladder_asking = false;
         kept.ladder.clone()
     }
 
@@ -164,7 +195,7 @@ impl MarioStrikers {
                 break;
             }
         }
-        Ok(Ladder { season, rows })
+        Ok(Ladder::new(season, rows))
     }
 }
 
