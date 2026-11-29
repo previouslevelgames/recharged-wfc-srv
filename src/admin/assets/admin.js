@@ -2981,13 +2981,14 @@ function rulesSummary(rules) {
 function renderCompetitive(data, now) {
   if (!data.content) return [unreachable(data.error)];
   const { rule_sets: ruleSets, totals, matches } = data.content;
+  const officialSet = ruleSets.find((set) => set.official);
   editor.load(data.content.choices);
   const sets = card(
     'Rule sets',
-    'What a match is played by. A challenge picks one; a match keeps the rules it was made with.',
+    'What a match is played by. A challenge picks one; a match keeps the rules it was made with. RANKED outside a set plays by the official one.',
     table(
       [
-        { label: 'Name', cell: (set) => h('strong', null, set.name) },
+        { label: 'Name', cell: (set) => (set.official ? [h('strong', null, set.name), ' ', badge('good', 'Official for RANKED')] : h('strong', null, set.name)) },
         { label: 'Tweaks', class: 'wrap', cell: (set) => (set.rules.tweaks.length ? set.rules.tweaks.map((tweak) => TWEAK_NAMES[tweak] || tweak).join(', ') : h('span', { class: 'sub' }, 'none')) },
         { label: 'Rules', class: 'wrap', cell: (set) => rulesSummary(set.rules) },
         { label: '', class: 'actions', cell: (set) => h('button', { class: 'button', type: 'button', onclick: () => editor.edit(set) }, 'Edit') },
@@ -3030,7 +3031,7 @@ function renderCompetitive(data, now) {
       { class: 'tiles' },
       tile('Players', count(totals.players), `${count(totals.discord)} with Discord · ${count(totals.mii)} by Mii · ${count(totals.test)} test`),
       tile('Matches', count(totals.matches), `${count(totals.finished)} finished`),
-      tile('Rule sets', count(ruleSets.length), 'for challenges'),
+      tile('Rule sets', count(ruleSets.length), officialSet ? `RANKED plays by ${officialSet.name}` : 'RANKED plays by the game\'s own rules'),
     ),
     sets,
     played,
@@ -3080,6 +3081,12 @@ const editor = {
       'form',
       { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
       this.field('Name', h('input', { id: 'rule-name', value: set ? set.name : '', maxlength: '48', required: true })),
+      h(
+        'label',
+        { class: 'editor-check' },
+        h('input', { type: 'checkbox', id: 'rule-official', checked: Boolean(set && set.official) }),
+        'Official for RANKED: RANKED outside a set plays by these rules, in every Recharged game that knows them (another official rule set no longer is)',
+      ),
       h(
         'fieldset',
         { class: 'editor-field' },
@@ -3131,6 +3138,7 @@ const editor = {
     const value = (id) => document.getElementById(id).value;
     const form = {
       name: value('rule-name'),
+      official: document.getElementById('rule-official').checked,
       rules: {
         tweaks: [...this.node.querySelectorAll('input[name=tweak]:checked')].map((box) => box.value),
         skill: this.skill,
