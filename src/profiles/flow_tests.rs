@@ -2947,3 +2947,79 @@ async fn do_not_disturb_takes_challenges_from_friends_only(pool: PgPool) {
     assert_eq!(bowser_for_mario().await, json!(false));
     assert_eq!(challenge(false).await.0, StatusCode::CREATED);
 }
+
+#[sqlx::test]
+async fn a_player_is_found_by_name_and_added(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.sign_in("BowserJr").await;
+    sqlx::query("UPDATE players SET heartbeat_at = NULL WHERE display_name = 'BowserJr'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let search = async |token: &str, query: &str| {
+        world
+            .send(
+                "GET",
+                &format!("/api/v1/players/search?q={query}"),
+                token,
+                Value::Null,
+            )
+            .await
+    };
+
+    // Strangers by part of their name: online or not, and Do not disturb
+    // until they open up.
+    let (status, found) = search(&mario, "BOW").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let players = found["players"].as_array().unwrap();
+    let shown: Vec<_> = players
+        .iter()
+        .map(|player| {
+            (
+                player["name"].as_str().unwrap(),
+                player["online"].as_bool().unwrap(),
+                player["friend"].as_bool().unwrap(),
+                player["do_not_disturb"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Bowser", true, false, true),
+            ("BowserJr", false, false, true)
+        ]
+    );
+    world.open(&bowser).await;
+    let (_, found) = search(&mario, "bowser").await;
+    assert_eq!(found["players"][0]["do_not_disturb"], json!(false));
+
+    // Added from the search, the answer says it is a friend.
+    let bowser_id = found["players"][0]["id"].as_i64().unwrap();
+    let (status, _) = world
+        .send(
+            "POST",
+            "/api/v1/friends",
+            &mario,
+            json!({"player_id": bowser_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, found) = search(&mario, "bowser").await;
+    assert_eq!(found["players"][0]["friend"], json!(true));
+
+    // Never the one who searches; one character finds that name only;
+    // nothing or too long is no search, and it needs a session.
+    let (_, found) = search(&mario, "mario").await;
+    assert_eq!(found["players"], json!([]));
+    let (status, found) = search(&mario, "b").await;
+    assert_eq!((status, &found["players"]), (StatusCode::OK, &json!([])));
+    assert_eq!(search(&mario, "%20%20").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        search(&mario, &"b".repeat(33)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(search("", "bowser").await.0, StatusCode::UNAUTHORIZED);
+}

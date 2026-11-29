@@ -19,7 +19,7 @@ use tracing::info;
 use super::{
     ProfilesState, chat, database_error, friends, json_error,
     matches::{self, Game, Match, Refusal},
-    mii_sign_in::ClientAddress,
+    mii_sign_in::{ClientAddress, MAX_NAME},
     miis,
     players::{self, Player},
     rules::{self, RuleSet, Rules},
@@ -407,6 +407,42 @@ pub(super) async fn players(
             "available_count": available_count,
         }))
         .into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlayerSearch {
+    #[serde(default)]
+    q: String,
+}
+
+/// `GET /api/v1/players/search?q=`: the players whose name has `q` in it, as
+/// the lists show them, for the player to add as a friend or challenge
+/// (docs/profiles.md, "Finding a player"). 400 for none or more than a name
+/// has.
+pub(super) async fn search_players(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Query(search): Query<PlayerSearch>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let query = search.q.trim();
+    let length = query.chars().count();
+    if !(players::SEARCH_MIN_CHARS..=MAX_NAME).contains(&length) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "search for {} to {MAX_NAME} characters of a name",
+                players::SEARCH_MIN_CHARS
+            ),
+        );
+    }
+    match players::search(&state.pool, player.id, query).await {
+        Ok(found) => Json(json!({ "players": found })).into_response(),
         Err(error) => database_error(error),
     }
 }

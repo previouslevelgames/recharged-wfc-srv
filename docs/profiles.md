@@ -454,6 +454,36 @@ then the others by when they were last online.
 | `POST /api/v1/friends` | `{"player_id": <id>}`, or `{"name": "<Discord username>"}` instead (a Mii player only by id): adds them, and answers `{"friends": [...]}` as in `GET /api/v1/players`. One already there changes nothing. 400 for yourself, 404 for nobody of that name, 409 with the list full. |
 | `DELETE /api/v1/friends/<id>` | Removes them (one not there is no error) and answers the list the same way |
 
+### Finding a player
+
+A player can find anyone who has signed in to Recharged, to add them as a
+friend or challenge them: `GET /api/v1/players/search?q=<what they typed>`
+answers `{"players": [...]}`, at most 20, as in `GET /api/v1/players`
+(whether online, a friend, Do not disturb); never the player who asks. 400
+for nothing (spaces only) or more than a name has (32 characters). From
+1.3.8.
+
+Players write names in many ways, so the search forgives. It looks at each
+player's name and Discord username with letter case, accents ("Mário" is
+"mario"), full-width letters, spaces and marks taken out ("mario bros" finds
+"Mario_Bros"), and finds:
+
+1. the name itself;
+2. a name that starts with what was typed;
+3. a word of the name that does ("bros" in "Mario Bros" or "MarioBros", "64"
+   in "Mario64");
+4. a name that has it anywhere;
+5. from four characters on, a name a typo away (two from eight characters):
+   a letter more, less, another or two swapped ("mairo" finds "Mario").
+
+The best come first, then those online, then by name. One character finds
+only that name ("X"). A whole friend code (any spacing) finds its player;
+part of one finds nobody. What has no letter or digit ("★★") is looked for
+as typed. The search reads every player's names: a part of a name or a typo
+has no index to look it up by, which is fine for some ten thousand players.
+A search names players the player didn't know yet, with whether they are
+online; nobody is listed without one.
+
 ## Chat
 
 Two players who keep each other as friends can write each other: one line of
@@ -700,6 +730,7 @@ terrain and Thunder Island walls; 3 minutes before 1.2.7).
 | Route | |
 |---|---|
 | `GET /api/v1/players` | `{"recent": [...], "friends": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the player keeps them as one), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Do not disturb"). |
+| `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
 | `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Do not disturb"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null`; the player's search (see "Random opponents"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise) |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |

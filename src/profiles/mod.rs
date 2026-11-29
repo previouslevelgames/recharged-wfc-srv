@@ -31,6 +31,7 @@ mod matches;
 mod mii_data;
 mod mii_sign_in;
 mod miis;
+mod name_search;
 mod names;
 mod play;
 pub(crate) mod players;
@@ -199,6 +200,7 @@ pub(crate) fn router(
         )
         .route("/api/v1/players", get(play::players))
         .route("/api/v1/players/discord", post(social::players_by_discord))
+        .route("/api/v1/players/search", get(play::search_players))
         .route("/api/v1/leaderboard", get(leaderboard::leaderboard))
         .route("/api/v1/discord/token", post(social::discord_token))
         .route("/api/v1/friends", post(play::add_friend))
