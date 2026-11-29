@@ -9,6 +9,10 @@
 //! what is kept and asks the site again in the background when that is
 //! missing or old, within a budget of asks a minute, so a player's rank shows
 //! from the next time the launcher asks.
+//!
+//! A player who signs in with Discord gets their profile there too, the one
+//! they have or a new one ([`log_in`]): the server passes the login's access
+//! token on to the site once, which asks Discord whose it is.
 
 use std::{
     collections::HashMap,
@@ -19,6 +23,8 @@ use std::{
 use reqwest::{StatusCode, Url, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+
+use super::discord::AccessToken;
 
 /// The site, unless `MARIOSTRIKERS_URL` names another (a test server's).
 pub const DEFAULT_URL: &str = "https://mariostrikers.gg";
@@ -127,6 +133,12 @@ struct TitledPlayer {
     title_game_code: String,
 }
 
+/// An error answer: its `code` (`INVALID_DISCORD_TOKEN`, ...).
+#[derive(Deserialize)]
+struct SiteError {
+    code: String,
+}
+
 /// A player's standing as asked.
 struct Kept {
     /// None: no profile there.
@@ -205,6 +217,18 @@ pub fn standing(discord_id: &str) -> Option<Standing> {
         return None;
     }
     SITE.get()?.standing(discord_id)
+}
+
+/// Gives the Discord account `discord_id`, which just signed in with `token`
+/// (our Discord application's, with `identify`), its profile on the site: the
+/// one it has, or a new one. In the background; the token goes with this one
+/// request and is then dropped. Nothing without a key.
+pub fn log_in(discord_id: &str, token: AccessToken) {
+    let Some(site) = SITE.get() else {
+        return;
+    };
+    let discord_id = discord_id.to_owned();
+    tokio::spawn(async move { site.log_in(discord_id, token).await });
 }
 
 impl MarioStrikers {
@@ -291,6 +315,56 @@ impl MarioStrikers {
             }
         }
         Ok((!standing.is_empty()).then_some(standing))
+    }
+
+    async fn log_in(&self, discord_id: String, token: AccessToken) {
+        match self.post_player(&token).await {
+            Ok(created) => {
+                info!(created, "mariostrikers.gg: a Discord player logged in");
+                // Asked again from the next look: the profile may be new.
+                self.cache.lock().unwrap().players.remove(&discord_id);
+            }
+            Err(error) => warn!("mariostrikers.gg: a Discord player's login failed: {error}"),
+        }
+    }
+
+    /// The site's `POST /players` with `token`: whether it made the profile
+    /// now (`201`) or had it (`200`).
+    async fn post_player(&self, token: &AccessToken) -> Result<bool, String> {
+        #[derive(Serialize)]
+        struct Login<'a> {
+            discord_access_token: &'a str,
+        }
+        let url = self
+            .settings
+            .url
+            .join("api/recharged/v1/players")
+            .map_err(|error| error.to_string())?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(&self.settings.key)
+            .json(&Login {
+                discord_access_token: token.secret(),
+            })
+            .send()
+            .await
+            .map_err(|error| error.without_url().to_string())?;
+        match response.status() {
+            StatusCode::CREATED => Ok(true),
+            StatusCode::OK => Ok(false),
+            // Until the site registers our Discord application, the route
+            // is unknown.
+            StatusCode::NOT_FOUND => Err("our Discord application is not registered there".into()),
+            status => {
+                let code = response
+                    .json::<SiteError>()
+                    .await
+                    .map(|error| error.code)
+                    .unwrap_or_default();
+                Err(format!("{status} {code}"))
+            }
+        }
     }
 
     /// The tier of rank `number`, from the ladder (asked once an hour).
@@ -448,5 +522,11 @@ mod tests {
         .unwrap();
         assert_eq!(profile.player.title, "WFC 200-0 SEASON WORLD RECORD");
         assert_eq!(profile.player.title_game_code, "");
+
+        let error: SiteError = serde_json::from_str(
+            r#"{"error": "Discord does not accept the access token", "code": "INVALID_DISCORD_TOKEN"}"#,
+        )
+        .unwrap();
+        assert_eq!(error.code, "INVALID_DISCORD_TOKEN");
     }
 }

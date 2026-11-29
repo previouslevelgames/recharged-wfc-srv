@@ -527,8 +527,13 @@ was asked about.
 
 mariostrikers.gg, the community's site, keeps MSC's rated play: each player's
 ELO and rank of the season, and a title they choose. It knows players by their
-Discord account, so a Discord player who has a profile there (made by signing
-in to the site) shows their rank and title in Recharged. With
+Discord account, so a Discord player who has a profile there shows their rank
+and title in Recharged. Signing in to Recharged with Discord gives them that
+profile: right after Discord's callback, the server passes the login's access
+token once to the site (`POST /players`), which asks Discord whose it is and
+finds the account's profile or makes one with its name. The token is not kept,
+and nothing waits for the answer; until the site has registered Recharged's
+Discord application, the site says no and the log says so. With
 `MARIOSTRIKERS_API_KEY`, the key of the site's Recharged API, every player
 the launcher and the game get has
 
