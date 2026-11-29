@@ -76,7 +76,7 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `DISCORD_CLIENT_ID` | for profiles | Client ID of the Discord app players sign in with. See [profiles.md](profiles.md). |
 | `DISCORD_CLIENT_SECRET` | for profiles | Its client secret. Set **Password Mask: Yes**. |
 | `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Maintenance** wins over it. |
-| `MARIOSTRIKERS_API_KEY` | no | The key of mariostrikers.gg's Recharged API: players show their rank and title there ([profiles.md](profiles.md#mariostrikersgg)). Set **Password Mask: Yes**. Unset, they show none. |
+| `MARIOSTRIKERS_API_KEY` | no | The key of mariostrikers.gg's Recharged API: players show their rank and title there ([profiles.md](profiles.md#mariostrikersgg)), the menus its ladder, and RANKED results go there once an owner switches them on ([reports.md](reports.md#mariostrikersgg)). Set **Password Mask: Yes**. Unset, they show none. |
 | `RANKED_NEEDS_DISCORD` | no | With Discord sign-in, RANKED outside a set meets only players who signed in with Discord ([profiles.md](profiles.md#ranked-needs-discord)). `false` lets everyone meet in RANKED, Wii and Dolphin players and Mii-only Recharged players too. Default: `true`. |
 | `MARIOSTRIKERS_URL` | no | Another address of mariostrikers.gg, e.g. a test server's. Default: `https://mariostrikers.gg`. |
 | `GEOIP_COUNTRY_DB` | no | The country database for players' flags ([profiles.md](profiles.md#countries)). Default: the one the image carries, DB-IP's free country database of the month it was built (CC BY 4.0, [db-ip.com](https://db-ip.com)). Unreadable, players have no flags. |

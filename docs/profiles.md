@@ -562,6 +562,8 @@ failure), at most 50 players a minute (each is the rating, from the API, and
 the title, from the site's public profile), and not while the site says to
 wait (429). The standings live in memory: a restart asks again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
+RANKED results go to the site too, once an owner switches them on
+([reports.md](reports.md#mariostrikersgg)).
 
 `GET /api/v1/wfc/{profile_id}/mariostrikers` (with a session) is
 `{"mariostrikers": …}` of whoever the WFC profile plays for: the game's RANKED

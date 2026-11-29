@@ -17,7 +17,8 @@
 //! tokens ([`link`]).
 //!
 //! The season's whole ladder comes from the site's public leaderboard
-//! ([`ladder`]).
+//! ([`ladder`]). RANKED results go to the site while an owner has them
+//! switched on (`reports`).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,11 +28,13 @@ use std::{
 
 use reqwest::{StatusCode, Url, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use tracing::{info, warn};
 
 use super::discord::AccessToken;
 
 pub mod ladder;
+mod reports;
 
 pub use ladder::ladder;
 
@@ -144,10 +147,12 @@ struct TitledPlayer {
     title_game_code: String,
 }
 
-/// An error answer: its `code` (`INVALID_DISCORD_TOKEN`, ...).
+/// An error answer: its `code` (`INVALID_DISCORD_TOKEN`, ...) and message.
 #[derive(Deserialize)]
 struct SiteError {
     code: String,
+    #[serde(default)]
+    error: String,
 }
 
 /// A player's standing as asked.
@@ -217,10 +222,15 @@ pub struct MarioStrikers {
 /// The site for the process, once the profile service starts with a key.
 static SITE: OnceLock<MarioStrikers> = OnceLock::new();
 
-/// Uses `settings` from now on (the first call only).
-pub fn start(settings: Settings, http: reqwest::Client) {
+/// Uses `settings` from now on (the first call only), and sends RANKED
+/// results while an owner has them switched on.
+pub fn start(settings: Settings, http: reqwest::Client, pool: PgPool) {
     info!("mariostrikers.gg standings from {}", settings.url);
-    let _ = SITE.set(MarioStrikers::new(settings, http));
+    if SITE.set(MarioStrikers::new(settings, http)).is_ok()
+        && let Some(site) = SITE.get()
+    {
+        tokio::spawn(reports::run(site, pool));
+    }
 }
 
 /// The standing of the Discord account `discord_id` as kept, none without a

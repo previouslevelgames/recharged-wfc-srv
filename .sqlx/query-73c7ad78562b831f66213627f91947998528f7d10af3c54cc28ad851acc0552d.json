@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports\n                     SET state = 'sent', created = $2, site_status = $3, tries = $4, error = NULL,\n                         sent_at = now()\n                     WHERE online_match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73c7ad78562b831f66213627f91947998528f7d10af3c54cc28ad851acc0552d"
+}

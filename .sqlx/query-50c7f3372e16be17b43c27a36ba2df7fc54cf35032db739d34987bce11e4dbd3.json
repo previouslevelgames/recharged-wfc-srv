@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports\n                     SET state = CASE WHEN $2::int >= $5::int THEN 'failed' ELSE 'waiting' END,\n                         tries = $2::int, error = $3, next_try_at = now() + make_interval(secs => $4)\n                     WHERE online_match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Float8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50c7f3372e16be17b43c27a36ba2df7fc54cf35032db739d34987bce11e4dbd3"
+}

@@ -127,7 +127,7 @@ pub(crate) fn router(
         .expect("the TLS backend initializes");
     let discord = config.discord.is_some();
     if let Some(settings) = config.mariostrikers.clone() {
-        mariostrikers::start(settings, http.clone());
+        mariostrikers::start(settings, http.clone(), pool.clone());
     }
     let page = label_page(PAGE, config.label.as_deref());
     let countries = config

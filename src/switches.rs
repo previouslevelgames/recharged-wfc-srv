@@ -8,6 +8,10 @@ use time::OffsetDateTime;
 
 /// Sign-in with a name alone, without Discord (docs/profiles.md).
 pub const TEST_SIGN_IN: &str = "test_sign_in";
+/// RANKED results sent to mariostrikers.gg (docs/reports.md,
+/// "mariostrikers.gg"): off until an owner switches it on, and only for
+/// matches that ended since.
+pub const MARIOSTRIKERS_REPORTS: &str = "mariostrikers_reports";
 
 /// How an owner last set a switch.
 #[derive(Clone, Debug, PartialEq, Serialize)]
