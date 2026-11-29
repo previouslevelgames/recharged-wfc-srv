@@ -447,6 +447,28 @@ pub(super) async fn search_players(
     }
 }
 
+/// The mariostrikers.gg standing of whoever the WFC profile `profile_id`
+/// plays for, for the game's RANKED rows (docs/profiles.md,
+/// "mariostrikers.gg"): `{"mariostrikers": null}` for a player without
+/// Discord or a profile there, a profile of nobody, and until the site
+/// answered.
+pub(super) async fn profile_standing(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Path(profile_id): Path<i32>,
+) -> Response {
+    if let Err(response) = state.signed_in(&headers).await {
+        return response;
+    }
+    match players::discord_id_of_profile(&state.pool, profile_id).await {
+        Ok(discord_id) => Json(json!({
+            "mariostrikers": discord_id.as_deref().and_then(super::mariostrikers::standing),
+        }))
+        .into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct MiiFriend {
     profile_id: i32,

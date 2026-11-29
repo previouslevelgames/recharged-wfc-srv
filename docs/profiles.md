@@ -554,6 +554,12 @@ the title, from the site's public profile), and not while the site says to
 wait (429). The standings live in memory: a restart asks again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 
+`GET /api/v1/wfc/{profile_id}/mariostrikers` (with a session) is
+`{"mariostrikers": …}` of whoever the WFC profile plays for: the game's RANKED
+rows show its opponent's rank and title by it, as the draft knows the
+opponent only by their WFC profile. `null` as above, and for a profile of
+nobody.
+
 ## Friend codes
 
 `POST /api/v1/wfc` with `{"profile_id": 1000000000, "login_ticket": "<lt>"}`:

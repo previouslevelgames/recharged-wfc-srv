@@ -3025,3 +3025,17 @@ async fn a_player_is_found_by_name_and_added(pool: PgPool) {
     );
     assert_eq!(search("", "bowser").await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[sqlx::test]
+async fn a_wfc_profile_s_standing_needs_a_session(pool: PgPool) {
+    let world = World::new(pool);
+    let path = "/api/v1/wfc/1000000001/mariostrikers";
+    let (status, _) = world.send("GET", path, "", Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, signed_in) = world.mii_sign_in("Nelly", "198.51.100.1").await;
+    let token = signed_in["token"].as_str().unwrap().to_owned();
+    // A profile of nobody, on a server without the site's key: none.
+    let (status, body) = world.send("GET", path, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"mariostrikers": null}));
+}

@@ -177,6 +177,10 @@ pub(crate) fn router(
         .route("/api/v1/me/stats", get(stats::stats))
         .route("/api/v1/rules", get(play::rule_sets))
         .route("/api/v1/wfc", post(play::bind))
+        .route(
+            "/api/v1/wfc/{profile_id}/mariostrikers",
+            get(play::profile_standing),
+        )
         .route("/api/v1/matches", post(play::challenge))
         .route(
             "/api/v1/search",

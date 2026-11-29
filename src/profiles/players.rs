@@ -631,6 +631,24 @@ pub async fn discord_id(pool: &PgPool, player_id: i64) -> Result<Option<String>,
     .await
 }
 
+/// The Discord account of the player the WFC profile `profile_id` plays for,
+/// if they have one.
+pub async fn discord_id_of_profile(
+    pool: &PgPool,
+    profile_id: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT account.external_id
+         FROM player_wfc_profiles bound
+         JOIN player_identities account
+           ON account.player_id = bound.player_id AND account.provider = 'discord'
+         WHERE bound.profile_id = $1",
+        profile_id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 /// What a player's Recharged is doing (docs/profiles.md, "Activity").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
