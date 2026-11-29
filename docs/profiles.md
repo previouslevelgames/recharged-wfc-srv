@@ -803,9 +803,19 @@ An admin can make one rule set official on `/admin/competitive` (**Official
 for RANKED** in its editor; making another one official takes it from the
 first, and a rule set saved without saying keeps what it was). None is at
 first. The game's own RANKED, outside a set, then plays by its rules in every
-Recharged game that knows them (from 1.3.10): its players cannot change them,
+Recharged game that knows them: its players cannot change them,
 and the launcher marks the rule set as official. Without an official rule
 set, RANKED keeps the game's own rules.
+
+Both games of a RANKED match must have the same rules, so a game searches
+RANKED with the rules it plays by: their hash's first 31 bits, `RR` in its
+session and `RR = <n>` in its search's filter (a search by the game's own
+rules asks for none). The server browser lists to a ranked search only the
+games whose `RR` is the searcher's (none counting as 0), so a game that still
+has the earlier rules, or an older Recharged that has none, meets only games
+like it. A set's game meets its opponent whatever their `RR` (see "Meeting in
+RANKED"). The server browser's log and `/admin`'s activity say "plays RANKED
+by other rules" for a game left out so.
 
 ## Matches
 

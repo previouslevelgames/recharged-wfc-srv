@@ -10,7 +10,9 @@
 //! search lists: a kept game's search lists only its opponent's game, and
 //! nobody else's lists a kept game (docs/profiles.md, "Meeting in RANKED").
 //! Where RANKED needs Discord ([`DiscordGate`]), any other ranked search lists
-//! only Discord players' games.
+//! only Discord players' games. Any other ranked search lists only the games
+//! that play RANKED by the same rules (`RR`, docs/profiles.md, "Official
+//! RANKED rules").
 //!
 //! For diagnosing, a search tells the activity and the log whom it found and
 //! why it left out each other game in a ranked search; [`explain`] says the
@@ -60,6 +62,10 @@ const MATCH_COMMAND_HEADER: usize = 20;
 const NO_SERVER_LIST: u32 = 0x02;
 /// `dwc_mtype` of a game in a ranked search (`dwc_match.h`).
 const RANKED_SEARCH: &str = "0";
+/// The field a Recharged game says the rules it plays RANKED by in: their
+/// hash's first 31 bits, which its search's filter asks for (`RR = <n>`);
+/// none or 0 for the game's own rules, whose search asks for none.
+const RANKED_RULES: &str = "RR";
 
 /// Server flags in a list (`sb_internal.h`).
 const PRIVATE_IP: u8 = 0x02;
@@ -187,7 +193,8 @@ fn answer(
                 // A lookup of one host: a friend's, kept or not.
                 None => Steering::None,
                 Some(profile_id) => Steering::search(pairings, profile_id, &sessions)
-                    .needing_discord(profile_id, discord),
+                    .needing_discord(profile_id, discord)
+                    .by_rules(&list.filter),
             };
             let (reply, listed) = list.reply(&sessions, peer, &steering, searcher.flatten())?;
             if let Some(profile_id) = searcher {
@@ -288,10 +295,11 @@ enum Steering {
     None,
     /// A search by a game in no match: no game kept for one, and where
     /// RANKED needs Discord only the games of these profiles, Discord
-    /// players'.
+    /// players'. A ranked search's: only the games of its `rules` (`RR`).
     Unkept {
         kept: Vec<i32>,
         discord: Option<HashSet<i32>>,
+        rules: Option<i64>,
     },
     /// A ranked search by a game in no match whose player has no Discord,
     /// where RANKED needs it: nothing.
@@ -330,6 +338,7 @@ impl Steering {
                     .filter(|&profile_id| pairings.kept(profile_id))
                     .collect(),
                 discord: None,
+                rules: None,
             },
         }
     }
@@ -339,11 +348,12 @@ impl Steering {
     /// them. Without `discord`, or for a kept game, as it is.
     fn needing_discord(self, searcher: Option<i32>, discord: Option<HashSet<i32>>) -> Self {
         match (self, discord) {
-            (Self::Unkept { kept, .. }, Some(players)) => {
+            (Self::Unkept { kept, rules, .. }, Some(players)) => {
                 if searcher.is_some_and(|profile_id| players.contains(&profile_id)) {
                     Self::Unkept {
                         kept,
                         discord: Some(players),
+                        rules,
                     }
                 } else {
                     Self::NoDiscord
@@ -352,6 +362,41 @@ impl Steering {
             (steering, _) => steering,
         }
     }
+
+    /// A ranked search with `filter` by a game in no match lists only the
+    /// games that play RANKED by its rules: the `RR` its filter asks for.
+    /// Another search, or a kept game's, as it is.
+    fn by_rules(self, filter: &str) -> Self {
+        match self {
+            Self::Unkept { kept, discord, .. } if is_ranked_search(filter) => Self::Unkept {
+                kept,
+                discord,
+                rules: Some(searched_rules(filter)),
+            },
+            steering => steering,
+        }
+    }
+}
+
+/// The rules a search's filter asks for (`RR = <n>`), 0 without them.
+fn searched_rules(filter: &str) -> i64 {
+    filter
+        .split_once(&format!("{RANKED_RULES} = "))
+        .and_then(|(_, rest)| {
+            let end = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            rest[..end].parse().ok()
+        })
+        .unwrap_or(0)
+}
+
+/// The rules a session's game plays RANKED by (`RR`), 0 without them.
+fn session_rules(session: &Session) -> i64 {
+    session
+        .field(RANKED_RULES)
+        .and_then(|rules| rules.parse().ok())
+        .unwrap_or(0)
 }
 
 /// `SERVER_LIST_REQUEST`: after the length and type, the protocol and
@@ -540,6 +585,8 @@ enum Skip<'f> {
     NoDiscord,
     /// This game's player has no Discord, which RANKED needs.
     WithoutDiscord,
+    /// This game plays RANKED by other rules than the searching game.
+    OtherRules,
     /// The session fails this part of the filter.
     Filter(Failed<'f>),
 }
@@ -559,6 +606,10 @@ impl Skip<'_> {
                 "the searching game's player has no Discord, which RANKED needs".to_owned()
             }
             Self::WithoutDiscord => "its player has no Discord, which RANKED needs".to_owned(),
+            Self::OtherRules => format!(
+                "it plays RANKED by other rules ({RANKED_RULES} {})",
+                session_rules(session)
+            ),
             Self::Filter(failed) => failed.describe(seen(steering, session)),
         }
     }
@@ -593,6 +644,9 @@ fn skip<'f>(
             discord: Some(players),
             ..
         } if !profile(session).is_some_and(|p| players.contains(&p)) => Some(Skip::WithoutDiscord),
+        Steering::Unkept {
+            rules: Some(rules), ..
+        } if session_rules(session) != *rules => Some(Skip::OtherRules),
         _ => None,
     }
 }
@@ -648,7 +702,7 @@ pub fn explain(
     if session.field("gamename") != Some(crate::GAME_NAME) {
         return Some("a session of another game".to_owned());
     }
-    let steering = Steering::search(pairings, Some(searcher), sessions);
+    let steering = Steering::search(pairings, Some(searcher), sessions).by_rules(filter);
     let filter = Filter::parse(filter);
     skip(filter.as_ref(), &steering, session).map(|skip| skip.describe(&steering, session))
 }
@@ -939,6 +993,7 @@ mod tests {
         let free = listed(&Steering::Unkept {
             kept: Vec::new(),
             discord: None,
+            rules: None,
         });
         assert_eq!((free.count, free.profiles.len()), (0, 0));
         assert_eq!(
@@ -951,6 +1006,7 @@ mod tests {
         let kept = listed(&Steering::Unkept {
             kept: vec![1000000001],
             discord: None,
+            rules: None,
         });
         assert_eq!(
             kept.missed[0].why,
@@ -968,6 +1024,61 @@ mod tests {
             .reply(&sessions, client(), &Steering::None, None)
             .unwrap();
         assert!(found.missed.is_empty());
+    }
+
+    #[test]
+    fn ranked_searches_meet_only_games_with_their_rules() {
+        let master = Master::default();
+        // Player 2 searching as captured, by the game's own rules (no RR);
+        // player 3 by the official rules 12345, player 4 by 67890.
+        let player_2: SocketAddr = "192.168.1.131:53103".parse().unwrap();
+        master.answer(SEARCHING, player_2);
+        let official = |profile: &[u8], rules: &[u8]| {
+            let mut heartbeat = replace(SEARCHING, b"1000000001", profile);
+            let end = heartbeat.len() - 7;
+            let field = [b"RR\x00".as_slice(), rules, b"\x00"].concat();
+            heartbeat.splice(end..end, field);
+            heartbeat
+        };
+        let player_3: SocketAddr = "192.168.1.133:53105".parse().unwrap();
+        master.answer(&official(b"1000000002", b"12345"), player_3);
+        let player_4: SocketAddr = "192.168.1.134:53106".parse().unwrap();
+        master.answer(&official(b"1000000003", b"67890"), player_4);
+        let sessions = master.sessions();
+        let pairings = Pairings::default();
+        let found = |rules: Option<&str>| {
+            let filter = match rules {
+                Some(rules) => RANKED.replace("CO = 0", &format!("CO = 0 and RR = {rules}")),
+                None => RANKED.to_owned(),
+            };
+            let request = ListRequest {
+                filter: filter.clone(),
+                ..ListRequest::parse(LOOKUP).unwrap()
+            };
+            let steering =
+                Steering::search(&pairings, Some(1000000000), &sessions).by_rules(&filter);
+            request
+                .reply(&sessions, client(), &steering, Some(1000000000))
+                .unwrap()
+                .1
+        };
+
+        assert_eq!(searched_rules(RANKED), 0);
+        // By the game's own rules, only player 2 (such a search asks for no
+        // RR: its filter would leave out the games without one); by the
+        // official ones, only their game.
+        let own = found(None);
+        assert_eq!(own.profiles, [1000000001]);
+        assert!(own.missed.iter().any(|miss| miss.profile_id == 1000000002
+            && miss.why == "it plays RANKED by other rules (RR 12345)"));
+        assert_eq!(found(Some("12345")).profiles, [1000000002]);
+        assert_eq!(found(Some("67890")).profiles, [1000000003]);
+        assert!(found(Some("1")).profiles.is_empty());
+
+        // Games kept for a match meet whatever their rules.
+        pairings.ready(7, 0, 1000000000, "R4QE");
+        pairings.ready(7, 1, 1000000002, "R4QE");
+        assert_eq!(found(None).profiles, [1000000002]);
     }
 
     #[test]
