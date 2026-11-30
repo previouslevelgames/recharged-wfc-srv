@@ -51,6 +51,7 @@ the public address of its login ([Trust](#trust)).
 | `reason` | for `event: "end"` only: `decided` (a side won the series) or `abandoned` (it stopped before: a disconnect, or a return to the menus); `null` or left out otherwise |
 | `build`, `os`, `cause` | optional, see [Diagnostics](#diagnostics) |
 | `replays` | optional: `true` when the game sends a game's replay when asked (Recharged 1.2), see [Replays](#replays). Left out or anything else: it sends none, and is never asked |
+| `rules` | optional, `ranked` only: the rules its RANKED search said in matchmaking (`RR`, [profiles.md](profiles.md#rules); 0 the game's own), 0 to 2147483647 (Recharged 1.2). A side keeps the last it said; only matches whose sides said the same go to [mariostrikers.gg](#mariostrikersgg). Left out or anything else: none |
 
 A game:
 
@@ -574,11 +575,14 @@ again, the matches between are never sent.
 
 A match goes when it is a RANKED match (`mode` `ranked`), `finished` with a
 winner who won more games than the other side, both its sides reported by
-games whose WFC profiles play for two different Discord players, and no set
-of those two was playing then (a set's games, a tournament's too, meet in
-RANKED as well: see [profiles.md](profiles.md#sets)). Disputed and abandoned
-matches, draws, friend battles, matches against a game without Discord (or a
-retail one) and a forfeit whose winner won no more games do not go. It goes 2
+games whose WFC profiles play for two different Discord players, both said
+the same `rules` (Recharged 1.2: its RANKED plays by the server's official
+rules, or says the game's own), and no set of those two was playing then (a
+set's games, a tournament's too, meet in RANKED as well: see
+[profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
+friend battles, matches against a game without Discord (or a retail one),
+RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
+no more games do not go. It goes 2
 minutes after its end, as a late report may still change it, and within 29
 days:
 

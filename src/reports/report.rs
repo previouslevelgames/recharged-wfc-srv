@@ -158,6 +158,9 @@ pub struct Report {
     /// The game sends a game's replay when the server asks for it (from
     /// Recharged 1.2); older games say nothing and are never asked.
     pub replays: bool,
+    /// A RANKED series: the rules its search said in matchmaking (`RR`, 0 the
+    /// game's own), when it says (Recharged 1.2 with official rules).
+    pub rules: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +269,8 @@ struct RawReport {
     cause: Option<Value>,
     #[serde(default)]
     replays: Option<Value>,
+    #[serde(default)]
+    rules: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -369,6 +374,11 @@ impl RawReport {
             build: self.build.as_ref().and_then(printable),
             os: self.os.as_ref().and_then(printable),
             replays: self.replays.as_ref().and_then(Value::as_bool) == Some(true),
+            rules: self
+                .rules
+                .as_ref()
+                .and_then(Value::as_i64)
+                .filter(|rules| (0..=i64::from(i32::MAX)).contains(rules)),
         })
     }
 }
@@ -581,6 +591,22 @@ pub(crate) mod tests {
         // A whole game is fine too: only its number and score count.
         let whole = with(game_event(), |body| body["event"] = json!("score"));
         assert!(matches!(parse(&whole).unwrap().event, Event::Score(_)));
+    }
+
+    #[test]
+    fn a_report_says_its_search_s_rules() {
+        assert_eq!(parse(&start()).unwrap().rules, None, "older games say none");
+        let said = |rules: Value| {
+            parse(&with(start(), |body| body["rules"] = rules))
+                .unwrap()
+                .rules
+        };
+        assert_eq!(said(json!(0)), Some(0));
+        assert_eq!(said(json!(2147483647)), Some(2147483647));
+        // Rules the server cannot read go; the report stays.
+        assert_eq!(said(json!(-1)), None);
+        assert_eq!(said(json!(2147483648_i64)), None);
+        assert_eq!(said(json!("7")), None);
     }
 
     #[test]

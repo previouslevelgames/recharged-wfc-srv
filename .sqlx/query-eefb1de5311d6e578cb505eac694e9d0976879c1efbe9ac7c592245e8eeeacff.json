@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides SET rules = $3 WHERE match_id = $1 AND side = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eefb1de5311d6e578cb505eac694e9d0976879c1efbe9ac7c592245e8eeeacff"
+}

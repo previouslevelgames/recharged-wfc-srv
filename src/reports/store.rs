@@ -152,7 +152,7 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
         }
     }
     // Sidekicks a later report knows, when the earlier ones did not; the
-    // build and the operating system the last report named.
+    // build, the operating system and the rules the last report named.
     let sidekicks = report.sidekicks.map(|names| {
         names
             .iter()
@@ -165,7 +165,8 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
              home_sidekicks = CASE WHEN cardinality($3::text[]) > 0 THEN $3 ELSE home_sidekicks END,
              away_sidekicks = CASE WHEN cardinality($4::text[]) > 0 THEN $4 ELSE away_sidekicks END,
              build = coalesce($5, build),
-             os = coalesce($6, os)
+             os = coalesce($6, os),
+             rules = coalesce($7, rules)
          WHERE match_id = $1 AND side = $2",
         match_id,
         side.as_str(),
@@ -173,6 +174,7 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
         &sidekicks.away,
         report.build,
         report.os,
+        report.rules,
     )
     .execute(&mut *tx)
     .await?;
@@ -769,6 +771,7 @@ mod tests {
         let mut start = pair.anosch();
         start["build"] = json!("1.4.2 (abc1234)");
         start["os"] = json!("macOS 26.3.1, arm64");
+        start["rules"] = json!(12345);
         let opened = send(&pool, &start).await;
         let mut desync = game(pair.anosch(), 1, 0, 0);
         desync["game"]["ending"] = json!("desync");
@@ -799,6 +802,18 @@ mod tests {
                 check: "seed",
                 frame: Some(90)
             })
+        );
+        let rules: Option<i64> = sqlx::query_scalar(
+            "SELECT rules FROM online_match_sides WHERE match_id = $1 AND side = 'home'",
+        )
+        .bind(opened.match_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rules,
+            Some(12345),
+            "later reports without them keep the rules"
         );
     }
 

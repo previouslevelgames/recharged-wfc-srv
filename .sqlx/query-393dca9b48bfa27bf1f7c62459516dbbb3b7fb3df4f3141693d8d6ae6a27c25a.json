@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (m.match_id)\n                  m.match_id, m.started_at, m.ended_at AS \"ended_at!\", m.home_wins, m.away_wins,\n                  home_account.external_id AS home_discord, away_account.external_id AS away_discord\n           FROM online_matches m\n           JOIN online_match_sides home_side ON home_side.match_id = m.match_id AND home_side.side = 'home'\n           JOIN online_match_sides away_side ON away_side.match_id = m.match_id AND away_side.side = 'away'\n           JOIN player_wfc_profiles home ON home.profile_id = home_side.profile_id\n           JOIN player_wfc_profiles away ON away.profile_id = away_side.profile_id\n           JOIN player_identities home_account\n             ON home_account.player_id = home.player_id AND home_account.provider = 'discord'\n           JOIN player_identities away_account\n             ON away_account.player_id = away.player_id AND away_account.provider = 'discord'\n           WHERE m.mode = 'ranked' AND m.state = 'finished'\n             AND home_side.rules = away_side.rules\n             AND ((m.winner = 'home' AND m.home_wins > m.away_wins)\n                  OR (m.winner = 'away' AND m.away_wins > m.home_wins))\n             AND home.player_id <> away.player_id\n             AND m.ended_at >= $1\n             AND m.ended_at < now() - make_interval(secs => $2)\n             AND m.ended_at > now() - make_interval(days => $3)\n             AND NOT EXISTS (SELECT 1 FROM mariostrikers_reports r WHERE r.online_match_id = m.match_id)\n             AND NOT EXISTS (\n                 SELECT 1 FROM matches s\n                 WHERE s.playing_at IS NOT NULL\n                   AND home.player_id IN (s.home, s.away) AND away.player_id IN (s.home, s.away)\n                   AND s.playing_at <= m.ended_at\n                   AND (s.state = 'accepted' OR s.updated_at >= m.started_at))\n           ORDER BY m.match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ended_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "home_wins",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "home_wins"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "away_wins",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "away_wins"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "home_discord",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "player_identities",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "away_discord",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "player_identities",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Float8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "393dca9b48bfa27bf1f7c62459516dbbb3b7fb3df4f3141693d8d6ae6a27c25a"
+}

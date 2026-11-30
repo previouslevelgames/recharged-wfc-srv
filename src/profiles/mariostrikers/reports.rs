@@ -1,7 +1,8 @@
 //! RANKED results sent to the site (docs/reports.md, "mariostrikers.gg"),
 //! whose `POST /matches` takes them for its rating: a RANKED match outside a
-//! set between two Discord players, finished with a winner, from the games'
-//! own reports. Every report the site keeps is real (its keys are all live),
+//! set between two Discord players, finished with a winner, whose games both
+//! said the same rules (`RR`: Recharged 1.2, not the RANKED of older games),
+//! from the games' own reports. Every report the site keeps is real (its keys are all live),
 //! so nothing goes until an owner switches it on (`MARIOSTRIKERS_REPORTS`),
 //! and then only matches that ended since.
 //!
@@ -139,6 +140,7 @@ async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Erro
            JOIN player_identities away_account
              ON away_account.player_id = away.player_id AND away_account.provider = 'discord'
            WHERE m.mode = 'ranked' AND m.state = 'finished'
+             AND home_side.rules = away_side.rules
              AND ((m.winner = 'home' AND m.home_wins > m.away_wins)
                   OR (m.winner = 'away' AND m.away_wins > m.home_wins))
              AND home.player_id <> away.player_id
@@ -475,11 +477,12 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
+        // Both games said the game's own rules (Recharged 1.2).
         for (side, profile) in [("home", home), ("away", away)] {
             sqlx::query!(
                 "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,
-                                                 home_captain, away_captain, release)
-                 VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE')",
+                                                 home_captain, away_captain, release, rules)
+                 VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE', 0)",
                 id,
                 side,
                 profile,
@@ -489,6 +492,21 @@ mod tests {
             .unwrap();
         }
         id
+    }
+
+    /// The rules the match's sides said.
+    async fn said(pool: &PgPool, id: i64, (home, away): (Option<i64>, Option<i64>)) {
+        for (side, rules) in [("home", home), ("away", away)] {
+            sqlx::query!(
+                "UPDATE online_match_sides SET rules = $3 WHERE match_id = $1 AND side = $2",
+                id,
+                side,
+                rules,
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
     }
 
     /// Reports switched on `minutes` ago.
@@ -529,13 +547,20 @@ mod tests {
         let both = (birnen, kiki);
         let due = played(&pool, both, "ranked", "finished", (2, 1), 5.0).await;
         // Not these: friends, a Mii player, too fresh, before the switch,
-        // disputed, a draw.
+        // disputed, a draw, a game that said no rules (older Recharged's
+        // RANKED), games that said different ones.
         played(&pool, both, "friends", "finished", (2, 0), 5.0).await;
         played(&pool, (birnen, sam), "ranked", "finished", (2, 0), 5.0).await;
         played(&pool, both, "ranked", "finished", (0, 2), 1.0).await;
         played(&pool, both, "ranked", "finished", (2, 0), 90.0).await;
         played(&pool, both, "ranked", "disputed", (2, 1), 5.0).await;
         played(&pool, both, "ranked", "finished", (1, 1), 5.0).await;
+        let older = played(&pool, both, "ranked", "finished", (2, 0), 5.0).await;
+        said(&pool, older, (None, None)).await;
+        let one_older = played(&pool, both, "ranked", "finished", (2, 0), 5.0).await;
+        said(&pool, one_older, (Some(0), None)).await;
+        let other_rules = played(&pool, both, "ranked", "finished", (2, 0), 5.0).await;
+        said(&pool, other_rules, (Some(0), Some(12345))).await;
 
         // Switched off, nothing goes.
         let (site, sent) = site(vec![taken(true)]).await;
