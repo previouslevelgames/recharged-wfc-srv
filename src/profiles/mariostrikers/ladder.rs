@@ -50,7 +50,9 @@ impl Ladder {
     /// The row of the Discord account `discord_id`, none when it is not on
     /// the ladder.
     pub(super) fn row(&self, discord_id: &str) -> Option<&Row> {
-        self.by_discord.get(discord_id).map(|&index| &self.rows[index])
+        self.by_discord
+            .get(discord_id)
+            .map(|&index| &self.rows[index])
     }
 }
 
