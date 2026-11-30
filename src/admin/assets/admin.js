@@ -3219,13 +3219,69 @@ async function tournamentAction(id, method, path, body, confirmText) {
   }
 }
 
+// The seeds an admin gives the entrants of a tournament in registration, by
+// tournament id: its players' ids, best seed first. Kept across polls until
+// the page is left.
+const seedOrders = new Map();
+
+/** The players of a tournament in registration in the seed order its admin
+ * gives them: the order kept (without those gone since), then those who
+ * joined since, in the order they joined. */
+function seedOrder(tournament) {
+  const players = tournament.entrants.filter((entrant) => entrant.player_id != null).map((entrant) => entrant.player_id);
+  const kept = (seedOrders.get(tournament.id) || []).filter((id) => players.includes(id));
+  const order = [...kept, ...players.filter((id) => !kept.includes(id))];
+  seedOrders.set(tournament.id, order);
+  return order;
+}
+
+/** Moves a player `by` seeds (-1 up, 1 down), then the page again. */
+function moveSeed(tournament, playerId, by) {
+  const order = seedOrder(tournament);
+  const from = order.indexOf(playerId);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= order.length) return;
+  [order[from], order[to]] = [order[to], order[from]];
+  if (lastData) render(lastData);
+}
+
 function renderTournament(tournament) {
   const [stateText, stateTone] = TOURNAMENT_STATES[tournament.state] || [tournament.state, null];
   const base = `/admin/api/tournaments/${tournament.id}`;
   const running = tournament.state === 'running';
+  // In registration the entrants are in the seeds the admin gives them, which
+  // Start in this order sends; once started, in the seeds they got.
+  const registration = tournament.state === 'registration';
+  const order = registration ? seedOrder(tournament) : [];
+  // The server lists them in the order they joined until it seeds them.
+  const joined = tournament.entrants.filter((entrant) => entrant.player_id != null).map((entrant) => entrant.player_id);
+  const planned = (entrant) => order.indexOf(entrant.player_id);
+  const rows = registration
+    ? [...tournament.entrants].sort((a, b) => (planned(a) < 0) - (planned(b) < 0) || planned(a) - planned(b))
+    : tournament.entrants;
+  const moveButton = (entrant, by) =>
+    h(
+      'button',
+      {
+        class: 'button seed-move',
+        type: 'button',
+        title: by < 0 ? 'A better seed' : 'A worse seed',
+        'aria-label': `${entrant.name}: ${by < 0 ? 'a better seed' : 'a worse seed'}`,
+        disabled: by < 0 ? planned(entrant) === 0 : planned(entrant) === order.length - 1,
+        onclick: () => moveSeed(tournament, entrant.player_id, by),
+      },
+      by < 0 ? '↑' : '↓',
+    );
   const entrants = table(
     [
-      { label: 'Seed', num: true, cell: (entrant) => (entrant.seed == null ? '–' : integer.format(entrant.seed + 1)) },
+      {
+        label: 'Seed',
+        num: true,
+        cell: (entrant) => {
+          const seed = registration ? planned(entrant) : entrant.seed;
+          return seed == null || seed < 0 ? '–' : integer.format(seed + 1);
+        },
+      },
       {
         label: 'Player',
         cell: (entrant) =>
@@ -3240,35 +3296,53 @@ function renderTournament(tournament) {
         cell: (entrant) =>
           ['registration', 'running'].includes(tournament.state) &&
           !entrant.dropped &&
-          entrant.player_id != null &&
-          h(
-            'button',
-            {
-              class: 'button',
-              type: 'button',
-              onclick: () =>
-                tournamentAction(
-                  tournament.id,
-                  'POST',
-                  `${base}/entrants/${entrant.player_id}/drop`,
-                  null,
-                  running ? `Disqualify ${entrant.name}? They lose their open sets.` : `Take ${entrant.name} out?`,
-                ),
-            },
-            running ? 'Disqualify' : 'Remove',
-          ),
+          entrant.player_id != null && [
+            registration && moveButton(entrant, -1),
+            registration && moveButton(entrant, 1),
+            h(
+              'button',
+              {
+                class: 'button',
+                type: 'button',
+                onclick: () =>
+                  tournamentAction(
+                    tournament.id,
+                    'POST',
+                    `${base}/entrants/${entrant.player_id}/drop`,
+                    null,
+                    running ? `Disqualify ${entrant.name}? They lose their open sets.` : `Take ${entrant.name} out?`,
+                  ),
+              },
+              running ? 'Disqualify' : 'Remove',
+            ),
+          ],
       },
     ],
-    tournament.entrants,
+    rows,
     'Nobody has joined yet.',
   );
   const sets = tournament.sets.length ? renderBracket(tournament) : null;
   const start = (seeding, kind, how, label) =>
-    tournament.state === 'registration' &&
+    registration &&
     h('button', { class: kind, type: 'button', disabled: tournament.entrants.length < 2, onclick: () => tournamentAction(tournament.id, 'POST', `${base}/start`, { seeding }, `Start it with the entrants seeded ${how}? Entries close.`) }, label);
   const tools = [
     start('joined', 'button primary', 'in the order they joined', 'Start'),
     start('shuffled', 'button', 'at random', 'Start shuffled'),
+    start(order, 'button', 'in the order shown', 'Start in this order'),
+    registration &&
+      order.some((id, index) => id !== joined[index]) &&
+      h(
+        'button',
+        {
+          class: 'button',
+          type: 'button',
+          onclick: () => {
+            seedOrders.delete(tournament.id);
+            if (lastData) render(lastData);
+          },
+        },
+        'Order they joined',
+      ),
     ['registration', 'running'].includes(tournament.state) &&
       h('button', { class: 'button danger', type: 'button', onclick: () => tournamentAction(tournament.id, 'POST', `${base}/cancel`, null, `Call ${tournament.name} off? Its open matches end.`) }, 'Call off'),
     h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
