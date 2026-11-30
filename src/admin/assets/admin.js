@@ -2981,13 +2981,14 @@ function rulesSummary(rules) {
 function renderCompetitive(data, now) {
   if (!data.content) return [unreachable(data.error)];
   const { rule_sets: ruleSets, totals, matches } = data.content;
+  const officialSet = ruleSets.find((set) => set.official);
   editor.load(data.content.choices);
   const sets = card(
     'Rule sets',
-    'What a match is played by. A challenge picks one; a match keeps the rules it was made with.',
+    'What a match is played by. A challenge picks one; a match keeps the rules it was made with. RANKED outside a set plays by the official one.',
     table(
       [
-        { label: 'Name', cell: (set) => h('strong', null, set.name) },
+        { label: 'Name', cell: (set) => (set.official ? [h('strong', null, set.name), ' ', badge('good', 'Official for RANKED')] : h('strong', null, set.name)) },
         { label: 'Tweaks', class: 'wrap', cell: (set) => (set.rules.tweaks.length ? set.rules.tweaks.map((tweak) => TWEAK_NAMES[tweak] || tweak).join(', ') : h('span', { class: 'sub' }, 'none')) },
         { label: 'Rules', class: 'wrap', cell: (set) => rulesSummary(set.rules) },
         { label: '', class: 'actions', cell: (set) => h('button', { class: 'button', type: 'button', onclick: () => editor.edit(set) }, 'Edit') },
@@ -3030,7 +3031,7 @@ function renderCompetitive(data, now) {
       { class: 'tiles' },
       tile('Players', count(totals.players), `${count(totals.discord)} with Discord · ${count(totals.mii)} by Mii · ${count(totals.test)} test`),
       tile('Matches', count(totals.matches), `${count(totals.finished)} finished`),
-      tile('Rule sets', count(ruleSets.length), 'for challenges'),
+      tile('Rule sets', count(ruleSets.length), officialSet ? `RANKED plays by ${officialSet.name}` : 'RANKED plays by the game\'s own rules'),
     ),
     sets,
     played,
@@ -3080,6 +3081,12 @@ const editor = {
       'form',
       { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
       this.field('Name', h('input', { id: 'rule-name', value: set ? set.name : '', maxlength: '48', required: true })),
+      h(
+        'label',
+        { class: 'editor-check' },
+        h('input', { type: 'checkbox', id: 'rule-official', checked: Boolean(set && set.official) }),
+        'Official for RANKED: RANKED outside a set plays by these rules, in every Recharged game that knows them (another official rule set no longer is)',
+      ),
       h(
         'fieldset',
         { class: 'editor-field' },
@@ -3131,6 +3138,7 @@ const editor = {
     const value = (id) => document.getElementById(id).value;
     const form = {
       name: value('rule-name'),
+      official: document.getElementById('rule-official').checked,
       rules: {
         tweaks: [...this.node.querySelectorAll('input[name=tweak]:checked')].map((box) => box.value),
         skill: this.skill,
@@ -3721,6 +3729,7 @@ function renderMaintenance(data) {
   launcherMessage.load(data.content.launcher_message);
   return [
     testSignInCard(data.content.test_sign_in),
+    mariostrikersReportsCard(data.content.mariostrikers_reports),
     h(
       'section',
       { class: 'tiles', 'aria-label': 'What a wipe deletes' },
@@ -3801,6 +3810,73 @@ const testSwitch = {
     try {
       await send('PUT', '/admin/api/maintenance/test-sign-in', { enabled });
       this.result = [enabled ? 'Test sign-in is on.' : 'Test sign-in is off.', 'good'];
+    } catch (error) {
+      this.result = [error.message, 'critical'];
+    }
+    this.busy = false;
+    poll();
+  },
+};
+
+/** RANKED results sent to mariostrikers.gg (docs/reports.md,
+ * "mariostrikers.gg"). None without profiles with a mariostrikers.gg key. */
+function mariostrikersReportsCard(reports) {
+  if (!reports) return null;
+  const how = reports.switch
+    ? `Switched ${reports.enabled ? 'on' : 'off'} by ${reports.switch.changed_by}, ${dateTime.format(new Date(reports.switch.changed_at))}${reports.enabled ? ': matches ended since go' : ''}.`
+    : 'Off until an owner switches it on here.';
+  const columns = [
+    { label: 'Report', cell: (row) => row.report_id },
+    { label: 'State', cell: (row) => (row.site_status ? `${row.state} (${row.site_status})` : row.state) },
+    { label: 'Tries', num: true, cell: (row) => count(row.tries) },
+    { label: 'Error', cell: (row) => row.error || '' },
+    { label: 'Due', cell: (row) => dateTime.format(new Date(row.made_at)) },
+  ];
+  return h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, 'mariostrikers.gg reports'),
+      badge(reports.enabled ? 'warning' : null, reports.enabled ? 'On' : 'Off'),
+    ),
+    h(
+      'div',
+      { class: 'operation' },
+      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
+      warningNote('Every report the site keeps is real and counts in its ratings: switch it on on the public server only, never on a test server.'),
+      h('p', null, `${count(reports.waiting)} waiting · ${count(reports.sent)} sent · ${count(reports.refused)} refused · ${count(reports.failed)} failed`),
+      reports.latest.length ? h('div', { class: 'table-wrap' }, table(columns, reports.latest, '')) : null,
+      h(
+        'div',
+        { class: 'editor-actions' },
+        h(
+          'button',
+          { class: reports.enabled ? 'button primary' : 'button', type: 'button', disabled: reportsSwitch.busy, onclick: () => reportsSwitch.set(!reports.enabled) },
+          reports.enabled ? 'Switch off' : 'Switch on',
+        ),
+        reportsSwitch.result
+          ? h('span', { class: 'editor-status', role: 'status', 'data-tone': reportsSwitch.result[1] }, reportsSwitch.result[0])
+          : h('span', { class: 'editor-status', role: 'status' }, how),
+      ),
+    ),
+  );
+}
+
+/** Switching the reports: on, the matches that end from now on go. */
+const reportsSwitch = {
+  busy: false,
+  result: null, // [text, tone] of the last attempt.
+
+  async set(enabled) {
+    if (enabled && !window.confirm('Send RANKED results to mariostrikers.gg? Every report counts in its ratings.')) return;
+    this.busy = true;
+    this.result = null;
+    render(lastData);
+    try {
+      await send('PUT', '/admin/api/maintenance/mariostrikers-reports', { enabled });
+      this.result = [enabled ? 'Reports are on.' : 'Reports are off.', 'good'];
     } catch (error) {
       this.result = [error.message, 'critical'];
     }

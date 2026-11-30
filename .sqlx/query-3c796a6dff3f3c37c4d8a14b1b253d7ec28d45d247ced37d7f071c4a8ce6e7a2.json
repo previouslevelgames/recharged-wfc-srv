@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE switches SET changed_at = now() - make_interval(secs => $1) WHERE name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3c796a6dff3f3c37c4d8a14b1b253d7ec28d45d247ced37d7f071c4a8ce6e7a2"
+}

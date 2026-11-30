@@ -51,6 +51,7 @@ the public address of its login ([Trust](#trust)).
 | `reason` | for `event: "end"` only: `decided` (a side won the series) or `abandoned` (it stopped before: a disconnect, or a return to the menus); `null` or left out otherwise |
 | `build`, `os`, `cause` | optional, see [Diagnostics](#diagnostics) |
 | `replays` | optional: `true` when the game sends a game's replay when asked (Recharged 1.2), see [Replays](#replays). Left out or anything else: it sends none, and is never asked |
+| `rules` | optional, `ranked` only: the rules its RANKED search said in matchmaking (`RR`, [profiles.md](profiles.md#rules); 0 the game's own), 0 to 2147483647 (Recharged 1.2). A side keeps the last it said; only matches whose sides said the same go to [mariostrikers.gg](#mariostrikersgg). Left out or anything else: none |
 
 A game:
 
@@ -563,6 +564,47 @@ does not count. Endings and lengths are each side's own.
   of `/admin` shows matches. A report that comes even later shows the series
   went on, and the match is worked out again.
 
+## mariostrikers.gg
+
+With `MARIOSTRIKERS_API_KEY` ([profiles.md](profiles.md#mariostrikersgg)),
+the server sends RANKED results to mariostrikers.gg, which rates MSC 1v1 there
+(its Recharged API, `POST /matches`). Every report the site keeps is real, so
+nothing goes until an owner switches the reports on, on `/admin`'s
+Maintenance page, and then only matches that ended since; switched off and on
+again, the matches between are never sent.
+
+A match goes when it is a RANKED match (`mode` `ranked`), `finished` with a
+winner who won more games than the other side, both its sides reported by
+games whose WFC profiles play for two different Discord players, both said
+the same `rules` (Recharged 1.2: its RANKED plays by the server's official
+rules, or says the game's own), and no set of those two was playing then (a
+set's games, a tournament's too, meet in RANKED as well: see
+[profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
+friend battles, matches against a game without Discord (or a retail one),
+RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
+no more games do not go. It goes 2
+minutes after its end, as a late report may still change it, and within 29
+days:
+
+```json
+{"match_id": "wfc-2026-11-27-000123", "played_at": "2026-11-27T18:04:11Z",
+ "player1": {"discord_id": "195905866527014912", "score": 2},
+ "player2": {"discord_id": "329703291980087296", "score": 1}}
+```
+
+`match_id` is `wfc-`, the day the match started (UTC) and its number here;
+`played_at` its end; `player1` the home side's player, `player2` the away
+side's, each with the games they won. Once a minute the server makes a row of
+`mariostrikers_reports` for each match due, and sends the rows waiting (50 at
+most). The site answers a report it has with the one it keeps, so sending
+one again changes nothing. A row is `sent` once the site keeps it, with its
+status there (`pending` until it is rated); `refused` when the site said no
+(`error` has its code and message, e.g. `409 MATCH_ID_CONFLICT`); after a
+failure (the site failed or could not be reached) it is tried again after 2,
+4, 8 ... minutes, an hour at most, and is `failed` after 10 tries. A key the
+site does not take (`401`), or its asking to wait (`429`), holds every row
+until the next minute.
+
 ## Tables
 
 | Table | |
@@ -576,6 +618,7 @@ does not count. Endings and lengths are each side's own.
 | `desync_dossiers` | the games' desync dossiers, 14 days |
 | `desync_divergences` | where a game's two dossiers first differ |
 | `replays` | the games whose replay the server asked for: the sides' places, and the copy kept, its file, size, SHA-256 and steps |
+| `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there and the tries ([mariostrikers.gg](#mariostrikersgg)) |
 
 These matches are not the profiles' test matches ([profiles.md](profiles.md#matches)),
 which two players who signed in from the launcher arrange and report

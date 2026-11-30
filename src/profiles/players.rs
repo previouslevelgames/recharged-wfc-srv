@@ -51,6 +51,10 @@ pub struct Player {
     /// The country whose flag shows beside their name, two letters
     /// (docs/profiles.md, "Countries"); none when unknown or hidden.
     pub country: Option<String>,
+    /// Their rank and title on mariostrikers.gg (docs/profiles.md,
+    /// "mariostrikers.gg"): Discord players with a profile there only, once
+    /// the site has answered.
+    pub mariostrikers: Option<super::mariostrikers::Standing>,
 }
 
 /// The account of a player with or without a Discord and a test identity.
@@ -568,8 +572,9 @@ pub async fn players(
     player_ids: &[i64],
 ) -> Result<HashMap<i64, Player>, sqlx::Error> {
     let rows = sqlx::query!(
-        r#"SELECT players.player_id, players.display_name,
+        r#"SELECT players.player_id AS "player_id!", players.display_name AS "display_name!",
                   discord.username AS "discord?", discord.avatar_url AS "avatar_url?",
+                  discord.external_id AS "discord_id?",
                   test.username AS "test?", main.username AS "friend_code?",
                   CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL
                        ELSE players.country_choice END AS country
@@ -605,6 +610,10 @@ pub async fn players(
                 test: row.test.is_some(),
                 friend_code: row.friend_code,
                 country: row.country,
+                mariostrikers: row
+                    .discord_id
+                    .as_deref()
+                    .and_then(super::mariostrikers::standing),
             };
             (player.id, player)
         })
@@ -617,6 +626,24 @@ pub async fn discord_id(pool: &PgPool, player_id: i64) -> Result<Option<String>,
     sqlx::query_scalar!(
         "SELECT external_id FROM player_identities WHERE player_id = $1 AND provider = 'discord'",
         player_id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// The Discord account of the player the WFC profile `profile_id` plays for,
+/// if they have one.
+pub async fn discord_id_of_profile(
+    pool: &PgPool,
+    profile_id: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT account.external_id
+         FROM player_wfc_profiles bound
+         JOIN player_identities account
+           ON account.player_id = bound.player_id AND account.provider = 'discord'
+         WHERE bound.profile_id = $1",
+        profile_id,
     )
     .fetch_optional(pool)
     .await
@@ -1301,6 +1328,10 @@ pub(super) async fn listed(
                 test: row.test.is_some(),
                 friend_code: row.friend_code,
                 country: row.country,
+                mariostrikers: row
+                    .discord_id
+                    .as_deref()
+                    .and_then(super::mariostrikers::standing),
             },
             online: row.online,
             busy: row.busy,

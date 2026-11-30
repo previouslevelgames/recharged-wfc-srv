@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, playing_at, updated_at)\n             VALUES ('test', 'finished', 2, 1, 'Competitive', '{}', 'x', now() - interval '20 minutes',\n                     now() - interval '4 minutes')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b952e8cf9b7b20887658f40a80d2d60e8ac3e7faae0663b44160b97176ac4418"
+}

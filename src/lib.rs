@@ -56,6 +56,8 @@ pub struct App {
     replays: Option<Arc<replays::Replays>>,
     /// The games streaming as they are played, with replays.
     streams: Option<Arc<streams::Streams>>,
+    /// RANKED with Discord players only, when it needs Discord.
+    ranked_discord: Option<Arc<serverbrowser::DiscordGate>>,
 }
 
 impl App {
@@ -73,6 +75,7 @@ impl App {
             pairings: Arc::default(),
             replays: None,
             streams: None,
+            ranked_discord: None,
             pool,
             tickets,
         }
@@ -82,6 +85,21 @@ impl App {
     pub fn with_replays(mut self, config: Option<replays::Config>) -> Self {
         self.streams = config.as_ref().map(|_| Arc::default());
         self.replays = config.map(|config| Arc::new(replays::Replays::new(config)));
+        self
+    }
+
+    /// RANKED meets only Discord players outside a match, when `profiles`
+    /// says so ([`profiles::Config::ranked_discord_only`]).
+    pub fn with_ranked_discord(mut self, profiles: Option<&profiles::Config>) -> Self {
+        self.ranked_discord =
+            profiles
+                .filter(|config| config.ranked_discord_only())
+                .map(|config| {
+                    Arc::new(serverbrowser::DiscordGate::new(
+                        self.pool.clone(),
+                        config.test_sign_in,
+                    ))
+                });
         self
     }
 
@@ -113,6 +131,10 @@ impl App {
         // The Maintenance page switches test sign-in and posts the launcher's
         // message while profiles run.
         let test_sign_in = profiles.as_ref().map(|config| config.test_sign_in);
+        // ...and mariostrikers.gg's reports with its key.
+        let mariostrikers = profiles
+            .as_ref()
+            .is_some_and(|config| config.mariostrikers.is_some());
         if let Some(config) = admin {
             router = router.merge(admin::router(
                 self.pool.clone(),
@@ -122,6 +144,7 @@ impl App {
                 self.pairings.clone(),
                 config,
                 test_sign_in,
+                mariostrikers,
                 self.streams.clone(),
                 self.replays.clone(),
             ));
@@ -150,6 +173,7 @@ impl App {
             self.master.clone(),
             self.activity.clone(),
             self.pairings.clone(),
+            self.ranked_discord.clone(),
             listener,
         )
         .await

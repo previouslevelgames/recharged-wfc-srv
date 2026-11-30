@@ -1,7 +1,9 @@
 //! The launcher's Leaderboard page (docs/profiles.md, "Leaderboard"): the
 //! game's own RANKED leaderboards of the current season and day, as its
 //! LEADERBOARD menu shows them (SEASON LEADERS, DAILY LEADERS, MY RANKING),
-//! from the gamestats2 `scores` (docs/gamestats2.md).
+//! from the gamestats2 `scores` (docs/gamestats2.md); and with a
+//! mariostrikers.gg key, the site's MSC 1v1 ladder of the season, which
+//! takes their place in the menus.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -15,7 +17,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use time::{Date, OffsetDateTime};
 
-use super::{ProfilesState, database_error};
+use super::{ProfilesState, database_error, mariostrikers};
 use crate::gamestats::{
     players::{self, Line},
     season,
@@ -32,6 +34,25 @@ const TOP: usize = 20;
 struct Leaderboard {
     season: Board,
     daily: Board,
+    /// None without a mariostrikers.gg key, or while the site never
+    /// answered.
+    mariostrikers: Option<Ladder>,
+}
+
+/// mariostrikers.gg's ladder, whole.
+#[derive(Serialize)]
+struct Ladder {
+    season: Option<mariostrikers::ladder::Season>,
+    players: usize,
+    rows: Vec<LadderRow>,
+}
+
+#[derive(Serialize)]
+struct LadderRow {
+    #[serde(flatten)]
+    row: mariostrikers::ladder::Row,
+    /// The signed-in player's own, by their Discord account.
+    you: bool,
 }
 
 /// One board of the current season (or day).
@@ -73,10 +94,30 @@ pub(super) async fn leaderboard(
         Ok(player) => player,
         Err(response) => return response,
     };
-    match read(&state.pool, player.id, OffsetDateTime::now_utc().date()).await {
-        Ok(leaderboard) => Json(leaderboard).into_response(),
-        Err(error) => database_error(error),
+    let mut leaderboard = match read(&state.pool, player.id, OffsetDateTime::now_utc().date()).await
+    {
+        Ok(leaderboard) => leaderboard,
+        Err(error) => return database_error(error),
+    };
+    if let Some(ladder) = mariostrikers::ladder().await {
+        let you = match super::players::discord_id(&state.pool, player.id).await {
+            Ok(you) => you,
+            Err(error) => return database_error(error),
+        };
+        leaderboard.mariostrikers = Some(Ladder {
+            season: ladder.season.clone(),
+            players: ladder.rows.len(),
+            rows: ladder
+                .rows
+                .iter()
+                .map(|row| LadderRow {
+                    you: you.is_some() && row.discord_id == you,
+                    row: row.clone(),
+                })
+                .collect(),
+        });
     }
+    Json(leaderboard).into_response()
 }
 
 async fn read(pool: &PgPool, player_id: i64, today: Date) -> Result<Leaderboard, sqlx::Error> {
@@ -89,6 +130,7 @@ async fn read(pool: &PgPool, player_id: i64, today: Date) -> Result<Leaderboard,
     Ok(Leaderboard {
         season: board(pool, SEASON, today, &mine).await?,
         daily: board(pool, DAILY, today, &mine).await?,
+        mariostrikers: None,
     })
 }
 

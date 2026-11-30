@@ -237,7 +237,7 @@ days. The database keeps only the token's SHA-256.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/server` | `{"version", "revision", "sign_in": {"discord": true, "test": false, "mii": true}, "discord_application": "<client id>"}`, without a session: what the launcher can offer (`discord_application` is `null` without Discord sign-in; see "Discord friends"; `mii` from 1.2.3) |
+| `GET /api/v1/server` | `{"version", "revision", "sign_in": {"discord": true, "test": false, "mii": true}, "discord_application": "<client id>", "ranked_needs_discord": true}`, without a session: what the launcher can offer (`discord_application` is `null` without Discord sign-in; see "Discord friends"; `mii` from 1.2.3; `ranked_needs_discord`: see "RANKED needs Discord") |
 | `GET /api/v1/me` | the player, as in a sign-in, with `wfc` (see "Friend codes") and `discord_id`: the Discord account id (a string; `null` for test and Mii players), from which the launcher makes the player's Mii |
 | `POST /api/v1/sign-out` | 204; the session is closed. A Mii player comes back by its game's WFC login (see "Playing without Discord") |
 
@@ -332,7 +332,9 @@ or `mii` (neither, see "Playing without Discord"). `friend_code` is the
 friend code of the WFC profile that identifies the player and that it played
 with last (see "Playing without Discord"), `null` without one. Both from 1.2.3. `country` is the flag beside the name (see
 "Countries"), `null` for none; from 1.2.11. `mii_data` is the player's Mii
-(see "Miis"), `null` for none; from 1.2.22.
+(see "Miis"), `null` for none; from 1.2.22. `mariostrikers` is the player's rank
+and title on mariostrikers.gg (see "mariostrikers.gg"), `null` for none;
+from 1.3.8.
 `player_sessions` holds the sessions, `player_wfc_profiles` the friend codes
 proven theirs, `rule_sets` the rules, `matches` and `match_reports` the
 matches and what each game reported. The series every Recharged build reports
@@ -521,6 +523,60 @@ was asked about.
 | `POST /api/v1/discord/token` | `{"code", "code_verifier", "redirect_uri"}` from the SDK's authorization, or `{"refresh_token"}` from an earlier answer: `{"access_token", "refresh_token", "expires_in", "scope"}` from Discord. The redirect must be the SDK's local web server, `http://127.0.0.1[:port]/callback` (add `http://127.0.0.1/callback` to the Discord app's redirects). 400 when Discord refuses (a used code, a link the user ended: connect again), 403 for another Discord account than the player signed in with, 404 without Discord sign-in, 502 when Discord can't be reached. |
 | `POST /api/v1/players/discord` | `{"ids": ["<Discord account id>", ...]}`, at most 200: `{"players": [...]}`, those of them who have signed in to Recharged (not the player), by name, as in `GET /api/v1/players`, each with its `discord_id`. |
 
+## mariostrikers.gg
+
+mariostrikers.gg, the community's site, keeps MSC's rated play: each player's
+ELO and rank of the season, and a title they choose. It knows players by their
+Discord account, so a Discord player who has a profile there shows their rank
+and title in Recharged. Signing in to Recharged with Discord gives them that
+profile: right after Discord's callback, the server passes the login's access
+token once to the site (`POST /players`), which asks Discord whose it is and
+finds the account's profile or makes one with its name. The token is not kept,
+and nothing waits for the answer; until the site has registered Recharged's
+Discord application, the site says no and the log says so. A Discord player
+who signed in before gets theirs when their launcher next trades its Discord
+tokens (see "Discord friends"): the server passes that access token on too,
+when it has `identify` (a sign-in's authorization: the SDK's own asks for
+presence only), once a run for each account. With
+`MARIOSTRIKERS_API_KEY`, the key of the site's Recharged API, every player
+the launcher and the game get has
+
+```json
+"mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812, "placement": null,
+                  "title": "TOURNAMENT WINNER", "title_style": "tournament"}
+```
+
+`rank` is the MSC 1v1 rank of the season (`Unranked` until the placement
+matches are played) and `tier` its tier, from the site's rank ladder; both
+and `elo` are `null` for a player who hides their statistics there, and
+between two seasons. `placement` is `{"played": 1, "required": 5}` while the
+placement matches are still to be played, `null` after them. `title` is the
+title they chose, in capitals, with its look on the site (`title_style`),
+`null` without one; the site gives MSC's titles only (an SMS or MSBL one is
+none here). `mariostrikers` is `null` without the key, for players without
+Discord or a profile there, and until the site answered.
+
+Nothing waits for the site: the server answers with what it keeps and asks
+the site again in the background for a player whose standing is missing or
+older than 5 minutes (15 for an account without a profile there, 1 after a
+failure), at most 100 players a minute (one ask of the site's API each, for
+the rating and the title), and not while the site says to wait (429). The
+ELO and rank of a player on the season's ladder (see "Leaderboard") come from
+the ladder when it was read after their standing: they are a minute old at
+most, as a RANKED draft sorts the players by their ELO; a player who hides
+their statistics there stays hidden. Looking at a standing reads the ladder
+again once it is a minute old. The standings live in memory: a restart asks
+again.
+`MARIOSTRIKERS_URL` points at another address of the site (a test server's).
+RANKED results go to the site too, once an owner switches them on
+([reports.md](reports.md#mariostrikersgg)).
+
+`GET /api/v1/wfc/{profile_id}/mariostrikers` (with a session) is
+`{"mariostrikers": …}` of whoever the WFC profile plays for: the game's RANKED
+rows show its opponent's rank and title by it, as the draft knows the
+opponent only by their WFC profile. `null` as above, and for a profile of
+nobody.
+
 ## Friend codes
 
 `POST /api/v1/wfc` with `{"profile_id": 1000000000, "login_ticket": "<lt>"}`:
@@ -624,6 +680,26 @@ are rows without a game (0 points, no wins, no losses: the game also puts the
 empty record of a season or day it has not played yet). `players` counts the
 rows that are left, a player's profiles once; a Mii name joins nothing.
 
+With `MARIOSTRIKERS_API_KEY` (see "mariostrikers.gg") it also has
+`mariostrikers`, the site's MSC 1v1 ladder of the season, whole, which the
+game's menus show instead of the boards above:
+
+```json
+"mariostrikers": {"season": {"name": "Dusk Season 2026", "ends_at": "2026-12-02T08:00:00.000Z"},
+                  "players": 7,
+                  "rows": [{"position": 1, "name": "einBirnenbaum", "rank": "Silver III",
+                            "tier": "Silver", "elo": 940, "wins": 6, "losses": 0, "you": false}]}
+```
+
+`rows` are every player on the ladder in its order, by the name they have
+there; `you` marks the signed-in player's own, by their Discord account.
+Players without a rank (`Unranked`, until their placement matches are
+played) are not on it. `season` is `null` between two seasons. The server
+reads the site's public leaderboard (`/api/leaderboards/msc/elo1v1`, 500 rows
+a page, up to 20 pages) and the season when a launcher asks, at most once a
+minute, keeping the last one read while the site fails. `mariostrikers` is
+`null` without the key, and until the site first answered.
+
 ### One player, two profiles
 
 A person with two rows (two WFC accounts, a Mii of each version, or a Mii
@@ -698,7 +774,9 @@ play online from a banned console, and is deleted the same way.
 A match is played by rules: one of the server's rule sets, which its admins
 keep on `/admin/competitive`, or rules a challenge brings along (a player's own
 preset, perhaps changed for that challenge). `GET /api/v1/rules`, without a
-session, lists the rule sets: `{"rule_sets": [{"id", "name", "rules", "hash"}]}`.
+session, lists the rule sets: `{"rule_sets": [{"id", "name", "rules", "hash",
+"official"}]}`. At most one is `official`: RANKED outside a set plays by it
+(see "Official RANKED rules").
 
 | Rule | Values |
 |---|---|
@@ -725,6 +803,26 @@ Rookie, 3 minutes, best of 3, random stadium) and **Competitive** (Rookie,
 first to 10 goals, best of 3, random stadium, with no Mega Strikes, fast
 terrain and Thunder Island walls; 3 minutes before 1.2.7).
 
+### Official RANKED rules
+
+An admin can make one rule set official on `/admin/competitive` (**Official
+for RANKED** in its editor; making another one official takes it from the
+first, and a rule set saved without saying keeps what it was). None is at
+first. The game's own RANKED, outside a set, then plays by its rules in every
+Recharged game that knows them: its players cannot change them,
+and the launcher marks the rule set as official. Without an official rule
+set, RANKED keeps the game's own rules.
+
+Both games of a RANKED match must have the same rules, so a game searches
+RANKED with the rules it plays by: their hash's first 31 bits (0 for the
+game's own), `RR` in its session and `RR = <n>` in its search's filter. The
+server browser lists to a ranked search only the games whose `RR` is the
+searcher's, so a game that still has the earlier rules meets only games like
+it, and an older Recharged, which says no `RR`, only older ones: a search
+without `RR` lists only the games without one. A set's game meets its opponent whatever their `RR` (see "Meeting in
+RANKED"). The server browser's log and `/admin`'s activity say "plays RANKED
+by other rules" for a game left out so.
+
 ## Matches
 
 | Route | |
@@ -748,7 +846,9 @@ A match as the player sees it:
 {"id": 12, "state": "accepted", "side": "challenger",
  "opponent": {"id": 8, "name": "Sam", "avatar_url": "…", "mii_data": null,
               "discord": "sam", "account": "discord", "friend_code": null,
-              "wfc": [{"profile_id": 1000000001, "game": "R4QE", "friend_code": "…", "mii": "Sam"}]},
+              "wfc": [{"profile_id": 1000000001, "game": "R4QE", "friend_code": "…", "mii": "Sam"}],
+              "mariostrikers": null},
+ "you_mariostrikers": {"rank": "Gold I", …},
  "rule_set": "Competitive", "rules": {…}, "rules_hash": "…",
  "paired": false, "reported": false, "winner": null, "games": [], "created_at": 1792771200,
  "stage": "open", "reason": null, "you_ready": true, "opponent_ready": false,
@@ -756,6 +856,10 @@ A match as the player sees it:
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
  "tournament": null}
 ```
+
+`opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
+and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the
+game shows them on the set's RANKED screens.
 
 `first_pick` is the set's turn (see "Turns"), `you` or `opponent`; `null` for
 a tournament's set and for sets from servers before 1.3.3.
@@ -872,6 +976,17 @@ puts it in, and whichever version it is), and nobody else's search lists
 either of them. A set's
 games don't count on the RANKED boards ([gamestats2.md](gamestats2.md),
 "`put2.asp`").
+
+### RANKED needs Discord
+
+With Discord sign-in, RANKED outside a set is for Discord players: a ranked
+search by a game in no set lists only the games whose WFC profile plays for a
+player who signed in with Discord (`player_wfc_profiles`), and a game whose
+player has none finds nobody. A test player counts while test sign-in is on.
+The games of a set meet as above, whoever their players are, and a lookup of
+one host (a friend's game) is no search. The server browser's log and
+`/admin`'s activity say "has no Discord, which RANKED needs" for a game left
+out so. `RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
 
 ### Results
 

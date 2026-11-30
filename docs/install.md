@@ -76,6 +76,9 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `DISCORD_CLIENT_ID` | for profiles | Client ID of the Discord app players sign in with. See [profiles.md](profiles.md). |
 | `DISCORD_CLIENT_SECRET` | for profiles | Its client secret. Set **Password Mask: Yes**. |
 | `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Maintenance** wins over it. |
+| `MARIOSTRIKERS_API_KEY` | no | The key of mariostrikers.gg's Recharged API: players show their rank and title there ([profiles.md](profiles.md#mariostrikersgg)), the menus its ladder, and RANKED results go there once an owner switches them on ([reports.md](reports.md#mariostrikersgg)). Set **Password Mask: Yes**. Unset, they show none. |
+| `RANKED_NEEDS_DISCORD` | no | With Discord sign-in, RANKED outside a set meets only players who signed in with Discord ([profiles.md](profiles.md#ranked-needs-discord)). `false` lets everyone meet in RANKED, Wii and Dolphin players and Mii-only Recharged players too. Default: `true`. |
+| `MARIOSTRIKERS_URL` | no | Another address of mariostrikers.gg, e.g. a test server's. Default: `https://mariostrikers.gg`. |
 | `GEOIP_COUNTRY_DB` | no | The country database for players' flags ([profiles.md](profiles.md#countries)). Default: the one the image carries, DB-IP's free country database of the month it was built (CC BY 4.0, [db-ip.com](https://db-ip.com)). Unreadable, players have no flags. |
 | `SERVER_LABEL` | no | A short name such as `DEV` for a test server: `/admin` and the sign-in pages show it in their header and tab title, with an orange tab icon, so they are not mistaken for the live server's. At most 16 letters, digits, spaces, `-`, `_` or `.`. Unset, no label. |
 | `LOG_DIR` | no | Log folder inside the container. Default: `/var/log/recharged-wfc-srv`, the mapped **Path (logs)**. Leave unset to use this default. |
@@ -263,7 +266,12 @@ and wins over `PROFILES_TEST_SIGN_IN`. **Launcher message** posts a short
 Markdown message, such as a restart tonight at 22:00, that launchers show on
 their Play page ([profiles.md](profiles.md#launcher-message)), until
 the time in **Show until** (in your browser's time zone) or until you remove
-it; a new post replaces it. Both need profiles. Without the four `/admin`
+it; a new post replaces it. Both need profiles. **mariostrikers.gg reports**
+switches RANKED results to mariostrikers.gg on or off, for the matches that
+end from then on, and shows the latest reports and how the site answered
+([reports.md](reports.md#mariostrikersgg)): every report counts in the
+site's ratings, so switch it on on the public server only. It needs
+`MARIOSTRIKERS_API_KEY`. Without the four `/admin`
 variables, the server runs as before and `/admin` answers 404. With only some of
 them, the container stops at start and its log names the missing ones.
 

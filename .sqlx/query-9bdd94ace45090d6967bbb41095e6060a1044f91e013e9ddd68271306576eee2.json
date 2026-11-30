@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account.external_id\n         FROM player_wfc_profiles bound\n         JOIN player_identities account\n           ON account.player_id = bound.player_id AND account.provider = 'discord'\n         WHERE bound.profile_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "external_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "player_identities",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9bdd94ace45090d6967bbb41095e6060a1044f91e013e9ddd68271306576eee2"
+}

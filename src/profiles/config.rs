@@ -6,7 +6,8 @@ use reqwest::Url;
 
 /// Every variable the profile service reads. `PUBLIC_URL` is shared with
 /// `/admin`; Discord's client, test sign-in, or both turn the service on. It
-/// also reads `SERVER_LABEL` and `GEOIP_COUNTRY_DB`.
+/// also reads `SERVER_LABEL`, `GEOIP_COUNTRY_DB`, `MARIOSTRIKERS_API_KEY`,
+/// `MARIOSTRIKERS_URL` and `RANKED_NEEDS_DISCORD`.
 pub const VARIABLES: [&str; 4] = [
     "PUBLIC_URL",
     "DISCORD_CLIENT_ID",
@@ -32,6 +33,13 @@ pub struct Config {
     /// `GEOIP_COUNTRY_DB`: the country database for players' flags (by
     /// default the image's); none, no flags.
     pub countries: Option<PathBuf>,
+    /// `MARIOSTRIKERS_API_KEY` (and `MARIOSTRIKERS_URL`): players' standings
+    /// on mariostrikers.gg; none without a key.
+    pub mariostrikers: Option<super::mariostrikers::Settings>,
+    /// `RANKED_NEEDS_DISCORD` (on unless `false`): with Discord sign-in, a
+    /// ranked search outside a match meets only Discord players
+    /// (docs/profiles.md, "RANKED needs Discord").
+    pub ranked_needs_discord: bool,
 }
 
 #[derive(Clone)]
@@ -86,16 +94,7 @@ impl Config {
                 );
             }
         };
-        let test_sign_in = match get("PROFILES_TEST_SIGN_IN").map(|value| value.to_lowercase()) {
-            None => false,
-            Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => true,
-            Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => false,
-            Some(value) => {
-                return Err(format!(
-                    "PROFILES_TEST_SIGN_IN: {value} is not true or false"
-                ));
-            }
-        };
+        let test_sign_in = switch(&get, "PROFILES_TEST_SIGN_IN", false)?;
         if discord.is_none() && !test_sign_in {
             return Ok(None);
         }
@@ -111,6 +110,8 @@ impl Config {
                     PathBuf::from,
                 ),
         );
+        config.mariostrikers = mariostrikers(&get)?;
+        config.ranked_needs_discord = switch(&get, "RANKED_NEEDS_DISCORD", true)?;
         Ok(Some(config))
     }
 
@@ -125,6 +126,8 @@ impl Config {
             test_sign_in,
             label: None,
             countries: None,
+            mariostrikers: None,
+            ranked_needs_discord: true,
         })
     }
 
@@ -147,8 +150,54 @@ impl fmt::Debug for Config {
             .field("test_sign_in", &self.test_sign_in)
             .field("label", &self.label)
             .field("countries", &self.countries)
+            .field("mariostrikers", &self.mariostrikers)
+            .field("ranked_needs_discord", &self.ranked_needs_discord)
             .finish()
     }
+}
+
+impl Config {
+    /// Whether a ranked search outside a match meets only Discord players:
+    /// with Discord sign-in, unless `RANKED_NEEDS_DISCORD` is `false`.
+    pub fn ranked_discord_only(&self) -> bool {
+        self.discord.is_some() && self.ranked_needs_discord
+    }
+}
+
+/// The switch `name`: `true` or `false` (also `1`/`0`, `yes`/`no`,
+/// `on`/`off`), `default` unset.
+fn switch(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: bool,
+) -> Result<bool, String> {
+    match get(name).map(|value| value.to_lowercase()) {
+        None => Ok(default),
+        Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => Ok(true),
+        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => Ok(false),
+        Some(value) => Err(format!("{name}: {value} is not true or false")),
+    }
+}
+
+/// mariostrikers.gg's settings: none without `MARIOSTRIKERS_API_KEY`; the
+/// site's address is `MARIOSTRIKERS_URL`, by default the site's own.
+fn mariostrikers(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<super::mariostrikers::Settings>, String> {
+    let Some(key) = get("MARIOSTRIKERS_API_KEY") else {
+        return Ok(None);
+    };
+    let address =
+        get("MARIOSTRIKERS_URL").unwrap_or_else(|| super::mariostrikers::DEFAULT_URL.to_owned());
+    let url = Url::parse(&address).map_err(|error| format!("MARIOSTRIKERS_URL: {error}"))?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
+        return Err(
+            "MARIOSTRIKERS_URL: give the site's address, e.g. https://mariostrikers.gg".into(),
+        );
+    }
+    // The API's paths are joined to it.
+    let url = Url::parse(&format!("{}/", url.as_str().trim_end_matches('/'))).unwrap();
+    Ok(Some(super::mariostrikers::Settings { url, key }))
 }
 
 /// `PUBLIC_URL` as an origin. Plain `http://` only for this computer and the
@@ -227,6 +276,51 @@ mod tests {
         );
         assert!(!config.test_sign_in);
         assert!(!format!("{config:?}").contains("the-secret"));
+        assert!(config.mariostrikers.is_none());
+    }
+
+    #[test]
+    fn mariostrikers_needs_its_key() {
+        let base = [
+            ("PUBLIC_URL", "https://wfc.example.com"),
+            ("PROFILES_TEST_SIGN_IN", "true"),
+        ];
+        let with = |more: &[(&'static str, &'static str)]| {
+            let mut vars = base.to_vec();
+            vars.extend_from_slice(more);
+            from(&vars)
+        };
+        let config = with(&[("MARIOSTRIKERS_API_KEY", "rch_test_key")])
+            .unwrap()
+            .unwrap();
+        let settings = config.mariostrikers.as_ref().unwrap();
+        assert_eq!(settings.url.as_str(), "https://mariostrikers.gg/");
+        assert_eq!(settings.key, "rch_test_key");
+        assert!(!format!("{config:?}").contains("rch_test_key"));
+        let config = with(&[
+            ("MARIOSTRIKERS_API_KEY", "k"),
+            ("MARIOSTRIKERS_URL", "http://127.0.0.1:3000/"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.mariostrikers.unwrap().url.as_str(),
+            "http://127.0.0.1:3000/"
+        );
+        assert!(
+            with(&[
+                ("MARIOSTRIKERS_API_KEY", "k"),
+                ("MARIOSTRIKERS_URL", "nowhere")
+            ])
+            .is_err()
+        );
+        assert!(
+            with(&[("MARIOSTRIKERS_URL", "https://example.com")])
+                .unwrap()
+                .unwrap()
+                .mariostrikers
+                .is_none()
+        );
     }
 
     #[test]

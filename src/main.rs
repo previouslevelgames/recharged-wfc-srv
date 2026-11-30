@@ -158,7 +158,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => info!("Replays off: set REPLAYS to all, ranked or top to keep online games"),
     }
 
-    let app = App::new(pool).with_replays(replays);
+    let app = App::new(pool)
+        .with_replays(replays)
+        .with_ranked_discord(profiles.as_ref());
+    if profiles
+        .as_ref()
+        .is_some_and(recharged_wfc_srv::profiles::Config::ranked_discord_only)
+    {
+        info!("RANKED outside a match meets only Discord players");
+    }
     match app.join_split_matches().await {
         Ok(0) => {}
         Ok(joined) => info!("Matches of two releases joined: {joined} (each side had opened one)"),

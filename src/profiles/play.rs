@@ -140,6 +140,7 @@ async fn rules_of(
                     name: name.to_owned(),
                     hash: rules.hash(),
                     rules,
+                    official: false,
                 }),
                 Err(problem) => Err(json_error(StatusCode::BAD_REQUEST, &problem)),
             }
@@ -443,6 +444,28 @@ pub(super) async fn search_players(
     }
     match players::search(&state.pool, player.id, query).await {
         Ok(found) => Json(json!({ "players": found })).into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
+/// The mariostrikers.gg standing of whoever the WFC profile `profile_id`
+/// plays for, for the game's RANKED rows (docs/profiles.md,
+/// "mariostrikers.gg"): `{"mariostrikers": null}` for a player without
+/// Discord or a profile there, a profile of nobody, and until the site
+/// answered.
+pub(super) async fn profile_standing(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Path(profile_id): Path<i32>,
+) -> Response {
+    if let Err(response) = state.signed_in(&headers).await {
+        return response;
+    }
+    match players::discord_id_of_profile(&state.pool, profile_id).await {
+        Ok(discord_id) => Json(json!({
+            "mariostrikers": discord_id.as_deref().and_then(super::mariostrikers::standing),
+        }))
+        .into_response(),
         Err(error) => database_error(error),
     }
 }
@@ -1070,7 +1093,9 @@ impl ProfilesState {
                 "account": opponent.account,
                 "friend_code": opponent.friend_code,
                 "wfc": opponent_wfc,
+                "mariostrikers": opponent.mariostrikers,
             })),
+            "you_mariostrikers": player.mariostrikers,
             "rule_set": found.rule_set,
             "rules": found.rules,
             "rules_hash": found.rules_hash,

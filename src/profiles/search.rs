@@ -168,6 +168,7 @@ pub async fn advance(pool: &PgPool, busy: &[i32]) -> Result<Vec<i64>, sqlx::Erro
             name: search.rule_set,
             rules,
             hash: search.rules_hash,
+            official: false,
         };
         // The searcher has a set to play now (they accepted another
         // challenge, or a search that started earlier asked them): busy.

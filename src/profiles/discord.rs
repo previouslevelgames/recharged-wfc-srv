@@ -79,15 +79,34 @@ pub struct Account {
     pub avatar_url: String,
 }
 
-/// Trades the callback's `code` for the account that signed in, and the
-/// Discord Social SDK's tokens when Discord granted its scopes.
+/// The access token of a sign-in, for what the server does with it right
+/// after (mariostrikers.gg's login). It stays out of logs and never reaches
+/// the launcher.
+#[derive(Clone)]
+pub struct AccessToken(String);
+
+impl AccessToken {
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccessToken(..)")
+    }
+}
+
+/// Trades the callback's `code` for the account that signed in, its access
+/// token, and the Discord Social SDK's tokens when Discord granted its
+/// scopes.
 pub async fn exchange(
     http: &reqwest::Client,
     config: &Config,
     discord: &DiscordClient,
     authorization: &Authorization,
     code: &str,
-) -> Result<(Account, Option<SdkTokens>), SignInError> {
+) -> Result<(Account, AccessToken, Option<SdkTokens>), SignInError> {
     #[derive(Deserialize)]
     struct Tokens {
         access_token: String,
@@ -136,6 +155,7 @@ pub async fn exchange(
         .json()
         .await
         .map_err(|error| SignInError::User(error.to_string()))?;
+    let access_token = AccessToken(tokens.access_token.clone());
     let sdk = match tokens.refresh_token {
         Some(refresh_token)
             if tokens
@@ -153,7 +173,7 @@ pub async fn exchange(
         }
         _ => None,
     };
-    Ok((user.account()?, sdk))
+    Ok((user.account()?, access_token, sdk))
 }
 
 /// What the launcher trades for the Discord Social SDK's tokens
@@ -199,6 +219,16 @@ pub struct SdkTokens {
 }
 
 impl SdkTokens {
+    /// The access token, for the site that asks Discord whose it is, when it
+    /// has the scope `identify` (from the sign-in's authorization; the SDK's
+    /// own asks for presence only).
+    pub fn identifying_token(&self) -> Option<AccessToken> {
+        self.scope
+            .split(' ')
+            .any(|scope| scope == "identify")
+            .then(|| AccessToken(self.access_token.clone()))
+    }
+
     /// The Discord account the tokens are for: the `sub` of the OpenID token.
     /// The token comes straight from Discord's token endpoint over TLS, so
     /// its claims are read without checking its signature (OpenID Connect
@@ -385,6 +415,13 @@ mod tests {
     use super::*;
     use crate::profiles::config::DiscordEndpoints;
 
+    #[test]
+    fn an_access_token_stays_out_of_logs() {
+        let token = AccessToken("secret".into());
+        assert_eq!(format!("{token:?}"), "AccessToken(..)");
+        assert_eq!(token.secret(), "secret");
+    }
+
     fn user(avatar: Option<&str>, global_name: Option<&str>) -> User {
         User {
             id: "80351110224678912".into(),
@@ -508,5 +545,27 @@ mod tests {
         assert_eq!(tokens(claims(r#"{"sub":"nelly"}"#)).account_id(), None);
         assert_eq!(tokens(claims("not json")).account_id(), None);
         assert_eq!(tokens(Some("no-dots".into())).account_id(), None);
+    }
+
+    #[test]
+    fn only_a_token_with_identify_is_passed_on() {
+        let tokens = |scope: &str| SdkTokens {
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_in: 1,
+            scope: scope.into(),
+            id_token: None,
+        };
+        let token = tokens("identify openid sdk.social_layer_presence").identifying_token();
+        assert_eq!(
+            token.map(|token| token.secret().to_owned()),
+            Some("a".into())
+        );
+        assert!(
+            tokens("openid sdk.social_layer_presence")
+                .identifying_token()
+                .is_none()
+        );
+        assert!(tokens("").identifying_token().is_none());
     }
 }

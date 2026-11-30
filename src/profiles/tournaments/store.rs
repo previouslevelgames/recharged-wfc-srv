@@ -77,6 +77,7 @@ impl Tournament {
             name: self.rule_set.clone(),
             hash: rules.hash(),
             rules,
+            official: false,
         }
     }
 }

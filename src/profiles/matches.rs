@@ -874,6 +874,7 @@ pub async fn rematch(
             rules.hash()
         },
         rules,
+        official: false,
     };
     challenge_with_turn(
         pool,

@@ -27,6 +27,7 @@ mod discord;
 mod flow_tests;
 mod friends;
 mod leaderboard;
+mod mariostrikers;
 mod matches;
 mod mii_data;
 mod mii_sign_in;
@@ -125,6 +126,9 @@ pub(crate) fn router(
         .build()
         .expect("the TLS backend initializes");
     let discord = config.discord.is_some();
+    if let Some(settings) = config.mariostrikers.clone() {
+        mariostrikers::start(settings, http.clone(), pool.clone());
+    }
     let page = label_page(PAGE, config.label.as_deref());
     let countries = config
         .countries
@@ -173,6 +177,10 @@ pub(crate) fn router(
         .route("/api/v1/me/stats", get(stats::stats))
         .route("/api/v1/rules", get(play::rule_sets))
         .route("/api/v1/wfc", post(play::bind))
+        .route(
+            "/api/v1/wfc/{profile_id}/mariostrikers",
+            get(play::profile_standing),
+        )
         .route("/api/v1/matches", post(play::challenge))
         .route(
             "/api/v1/search",
@@ -418,7 +426,15 @@ impl ProfilesState {
     async fn discord_account(
         &self,
         params: CallbackParams,
-    ) -> Result<(String, discord::Account, Option<discord::SdkTokens>), SignInError> {
+    ) -> Result<
+        (
+            String,
+            discord::Account,
+            discord::AccessToken,
+            Option<discord::SdkTokens>,
+        ),
+        SignInError,
+    > {
         let (id, authorization) = params
             .state
             .as_deref()
@@ -441,7 +457,7 @@ impl ProfilesState {
             .as_ref()
             .expect("the route needs Discord");
         match discord::exchange(&self.http, &self.config, discord, &authorization, &code).await {
-            Ok((account, tokens)) => Ok((id, account, tokens)),
+            Ok((account, access_token, tokens)) => Ok((id, account, access_token, tokens)),
             Err(error) => Err(refuse(error)),
         }
     }
@@ -569,6 +585,9 @@ async fn server(State(state): State<Arc<ProfilesState>>) -> Response {
         // The launcher's Discord Social SDK signs in to this application
         // (docs/profiles.md, "Discord friends").
         "discord_application": state.config.discord.as_ref().map(|discord| &discord.client_id),
+        // RANKED outside a set meets only Discord players (docs/profiles.md,
+        // "RANKED needs Discord").
+        "ranked_needs_discord": state.config.ranked_discord_only(),
     }))
     .into_response()
 }
@@ -952,7 +971,7 @@ async fn discord_callback(
     State(state): State<Arc<ProfilesState>>,
     Query(params): Query<CallbackParams>,
 ) -> Response {
-    let (id, account, tokens) = match state.discord_account(params).await {
+    let (id, account, access_token, tokens) = match state.discord_account(params).await {
         Ok(found) => found,
         Err(error) => {
             warn!(target: "profiles", %error, "Discord sign-in refused");
@@ -967,7 +986,13 @@ async fn discord_callback(
         avatar_url: Some(&account.avatar_url),
     };
     let link = state.sign_ins.link(&id);
-    match state.finish(&id, &identity, tokens, link.as_ref()).await {
+    let finished = state.finish(&id, &identity, tokens, link.as_ref()).await;
+    // Discord vouched for the account: it gets its mariostrikers.gg profile,
+    // whichever Recharged profile it ends up with.
+    if matches!(finished, Ok(Finished::SignedIn | Finished::Asked)) {
+        mariostrikers::log_in(&account.id, access_token);
+    }
+    match finished {
         Ok(Finished::SignedIn) => {
             state.signed_in_page(&account.display_name, Some(&account.avatar_url))
         }

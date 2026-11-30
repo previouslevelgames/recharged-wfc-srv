@@ -137,6 +137,9 @@ struct AdminState {
     /// `PROFILES_TEST_SIGN_IN` while profiles run, for the Maintenance
     /// page's switch and the launcher's message; none without profiles.
     test_sign_in: Option<bool>,
+    /// Whether profiles run with a mariostrikers.gg key, for the
+    /// Maintenance page's switch of its reports.
+    mariostrikers: bool,
     started_at: OffsetDateTime,
     /// [`LOGIN_PAGE`] and [`DASHBOARD_PAGE`] with the server's label.
     login_page: String,
@@ -158,6 +161,7 @@ pub(crate) fn router(
     pairings: Arc<Pairings>,
     config: Config,
     test_sign_in: Option<bool>,
+    mariostrikers: bool,
     streams: Option<Arc<Streams>>,
     replays: Option<Arc<Replays>>,
 ) -> Router {
@@ -179,6 +183,7 @@ pub(crate) fn router(
         sessions: Sessions::default(),
         confirmations: Confirmations::default(),
         test_sign_in,
+        mariostrikers,
         started_at: OffsetDateTime::now_utc(),
         login_page,
         dashboard_page,
@@ -250,6 +255,10 @@ pub(crate) fn router(
         .route(
             "/admin/api/maintenance/test-sign-in",
             put(switch_test_sign_in),
+        )
+        .route(
+            "/admin/api/maintenance/mariostrikers-reports",
+            put(switch_mariostrikers_reports),
         )
         .route(
             "/admin/api/maintenance/launcher-message",
@@ -928,11 +937,14 @@ async fn dossier_text(
     }
 }
 
-/// A rule set as the Competitive page sends it.
+/// A rule set as the Competitive page sends it. `official`: whether RANKED
+/// plays by it outside a set (left out: as it was).
 #[derive(Deserialize)]
 struct RuleSetForm {
     name: String,
     rules: Rules,
+    #[serde(default)]
+    official: Option<bool>,
 }
 
 impl AdminState {
@@ -966,9 +978,9 @@ impl AdminState {
             Err(StatusCode::UNAUTHORIZED) => return error(StatusCode::UNAUTHORIZED, "signed out"),
             Err(status) => return status.into_response(),
         };
-        match rules::save(&self.pool, id, &form.name, form.rules).await {
+        match rules::save(&self.pool, id, &form.name, form.rules, form.official).await {
             Ok(Ok(saved)) => {
-                info!(target: "admin", email = %editor.email, rule_set = saved.name, "rule set saved");
+                info!(target: "admin", email = %editor.email, rule_set = saved.name, official = saved.official, "rule set saved");
                 Json(saved).into_response()
             }
             Ok(Err(SaveError::Invalid(problem))) => error(StatusCode::BAD_REQUEST, &problem),
@@ -1037,7 +1049,12 @@ async fn api_maintenance(State(state): State<Arc<AdminState>>, jar: CookieJar) -
         .page_data(
             &jar,
             &HeaderMap::new(),
-            maintenance::read(&state.pool, &state.gpcm, state.test_sign_in),
+            maintenance::read(
+                &state.pool,
+                &state.gpcm,
+                state.test_sign_in,
+                state.mariostrikers,
+            ),
         )
         .await
 }
@@ -1407,6 +1424,49 @@ async fn switch_test_sign_in(
     }
     match maintenance::test_sign_in(&state.pool, default).await {
         Ok(test_sign_in) => Json(test_sign_in).into_response(),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
+}
+
+/// Switches RANKED results to mariostrikers.gg on or off: on, they go for
+/// the matches that end from now on (docs/reports.md, "mariostrikers.gg").
+async fn switch_mariostrikers_reports(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<SwitchForm>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if !state.mariostrikers {
+        return error(
+            StatusCode::NOT_FOUND,
+            "this server has no mariostrikers.gg key",
+        );
+    }
+    let switched = crate::switches::set(
+        &state.pool,
+        crate::switches::MARIOSTRIKERS_REPORTS,
+        form.enabled,
+        &owner.email,
+    )
+    .await;
+    if let Err(failure) = switched {
+        warn!(target: "admin", error = %failure, "database error");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+    }
+    if form.enabled {
+        warn!(target: "admin", email = %owner.email, "mariostrikers.gg reports switched on");
+    } else {
+        info!(target: "admin", email = %owner.email, "mariostrikers.gg reports switched off");
+    }
+    match maintenance::mariostrikers_reports(&state.pool).await {
+        Ok(reports) => Json(reports).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
