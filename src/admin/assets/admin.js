@@ -1399,7 +1399,7 @@ function matchScore(match) {
       ),
     );
   }
-  const games = parts.length && h('span', { class: 'sub goals' }, parts.flatMap((part, i) => (i ? [' · ', part] : [part])));
+  const games = parts.length > 0 && h('span', { class: 'sub goals' }, parts.flatMap((part, i) => (i ? [' · ', part] : [part])));
   return [h('a', { href: matchPath(match) }, `${match.score.home} – ${match.score.away}`), games];
 }
 
