@@ -143,13 +143,22 @@ async fn seed(pool: &PgPool) {
 
     // Tournaments halfway, for the bracket: a double elimination of 8 and
     // a single one of 12 with its ash bracket.
-    tournament(pool, "Winter Cup", Format::Double, 8, 9).await;
-    tournament(pool, "Ash Open", Format::SingleAsh, 12, 7).await;
+    tournament(pool, "Winter Cup", Format::Double, 8, Some(9)).await;
+    tournament(pool, "Ash Open", Format::SingleAsh, 12, Some(7)).await;
+    // One still taking entries, for the seeds the admin gives.
+    tournament(pool, "Spring Open", Format::Single, 6, None).await;
 }
 
-/// A running tournament of `entrants` made-up players, its first `decided`
-/// sets to play decided by the organizer, the home player winning.
-async fn tournament(pool: &PgPool, name: &str, format: Format, entrants: usize, decided: usize) {
+/// A tournament of `entrants` made-up players: started, its first `decided`
+/// sets to play decided by the organizer, the home player winning; without
+/// `decided`, still taking entries.
+async fn tournament(
+    pool: &PgPool,
+    name: &str,
+    format: Format,
+    entrants: usize,
+    decided: Option<usize>,
+) {
     let rule_set = rules::list(pool)
         .await
         .unwrap()
@@ -179,6 +188,9 @@ async fn tournament(pool: &PgPool, name: &str, format: Format, entrants: usize, 
         .unwrap();
         store::join(pool, id, player_id).await.unwrap().unwrap();
     }
+    let Some(decided) = decided else {
+        return;
+    };
     store::start(pool, id, Seeding::Joined)
         .await
         .unwrap()

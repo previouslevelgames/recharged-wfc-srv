@@ -134,6 +134,12 @@ it played again). A finished set can be changed until a set after it has a
 result; calling off a tournament ends its open matches, and nobody plays its
 sets not played yet.
 
+While it takes entries the page lists its entrants in the seeds the admin
+gives them: each row's arrows move a player a seed up or down (the order
+stays while the page is open; players who join later go last), **Start in
+this order** starts it with those seeds, **Start** in the order they joined
+and **Start shuffled** at random.
+
 A player still in a tournament open or running (not left) can't be deleted,
 nor merged with a player in the same one: take them out of it first. Merged,
 `from`'s places in tournaments become `into`'s; deleted, the entrant stays

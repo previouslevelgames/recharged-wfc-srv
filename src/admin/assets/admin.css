@@ -1604,6 +1604,11 @@ td.actions .button + .button {
   margin-left: 6px;
 }
 
+/* A tournament's seeds in registration: an arrow up and down. */
+.button.seed-move {
+  padding: 0 10px;
+}
+
 /* Watch, Watch (file), Replay and Download: an icon before the name, what
    each does in its tooltip. Watch is blue and Replay green, the others plain. */
 .button.action-button {
