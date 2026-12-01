@@ -999,9 +999,14 @@ pub struct Listed {
     pub match_kind: Option<&'static str>,
     /// Their last heartbeat in Unix seconds; none before the first.
     pub last_online: Option<i64>,
+    /// The two are friends: each keeps the other (docs/profiles.md,
+    /// "Friends").
     pub friend: bool,
-    /// The two keep each other as friends: they can write each other
-    /// (docs/profiles.md, "Chat").
+    /// A friend request between the two, waiting for its answer: `sent` by
+    /// the player who asks, or `received` (docs/profiles.md, "Friends").
+    pub request: Option<&'static str>,
+    /// The two are friends: they can write each other (docs/profiles.md,
+    /// "Chat").
     pub chat: bool,
     /// Their messages the player has not read.
     pub unread: i64,
@@ -1017,8 +1022,9 @@ pub struct Listed {
     pub searching: bool,
     /// While online: their set to play, or playing.
     pub set: Option<ListedSet>,
-    /// They take no challenge from the player who asks: Do not disturb, and
-    /// they don't keep the player as a friend (see [`do_not_disturb`]).
+    /// They take no challenge from the player who asks: the two aren't
+    /// friends (see [`refuses_challenge`]). Named for Do not disturb, which
+    /// refused the same up to 1.3.11.
     pub do_not_disturb: bool,
 }
 
@@ -1080,23 +1086,23 @@ pub async fn available_count(pool: &PgPool, player_id: i64) -> Result<i64, sqlx:
     .await
 }
 
-/// Whether `player_id` takes no challenge from `challenger`: Do not disturb
-/// (neither available for random games nor searching), and they keep the
-/// challenger neither as a friend nor by a Mii profile of theirs as a Mii
-/// friend (docs/profiles.md, "Do not disturb"). [`listed`] says the same as
-/// `do_not_disturb`. A Discord friendship the server doesn't know: the
-/// challenge says it.
-pub async fn do_not_disturb(
+/// Whether `player_id` takes no challenge from `challenger`: they are
+/// neither friends nor does `player_id` keep a Mii profile of the
+/// challenger's as a Mii friend (docs/profiles.md, "Challenges"). [`listed`]
+/// says the same as `do_not_disturb`. A Discord friendship the server doesn't
+/// know: the challenge says it.
+pub async fn refuses_challenge(
     pool: &PgPool,
     player_id: i64,
     challenger: i64,
 ) -> Result<bool, sqlx::Error> {
     let refuses = sqlx::query_scalar!(
-        r#"SELECT NOT players.available
-                  AND NOT EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id)
-                  AND NOT EXISTS (SELECT 1 FROM friends
-                                  WHERE friends.player_id = players.player_id
-                                    AND friends.friend_id = $2)
+        r#"SELECT NOT (EXISTS (SELECT 1 FROM friends
+                               WHERE friends.player_id = players.player_id
+                                 AND friends.friend_id = $2)
+                       AND EXISTS (SELECT 1 FROM friends
+                                   WHERE friends.player_id = $2
+                                     AND friends.friend_id = players.player_id))
                   AND NOT EXISTS (SELECT 1 FROM friend_profiles
                                   JOIN player_wfc_profiles USING (profile_id)
                                   WHERE friend_profiles.player_id = players.player_id
@@ -1139,8 +1145,8 @@ pub const SEARCH_LIMIT: usize = 20;
 /// as [`name_search`] is (letter case, accents, spaces and marks, a part of
 /// the name, a typo or two in a longer search), or by a whole friend code.
 /// The best matches first, then those online, then by name; at most
-/// [`SEARCH_LIMIT`], as the lists show players (online or not, a friend, Do
-/// not disturb): the player adds them or challenges them from there.
+/// [`SEARCH_LIMIT`], as the lists show players (online or not, a friend, a
+/// request): the player befriends them or challenges them from there.
 ///
 /// It looks at every player's names: a part of a name or a typo has no index
 /// to look it up by, and the players are few enough.
@@ -1264,12 +1270,13 @@ pub(super) async fn listed(
                   players.screen, players.set_game,
                   EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id)
                       AS "searching!",
-                  -- As do_not_disturb(players.player_id, $3).
-                  NOT players.available
-                      AND NOT EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id)
-                      AND NOT EXISTS (SELECT 1 FROM friends
-                                      WHERE friends.player_id = players.player_id
-                                        AND friends.friend_id = $3)
+                  -- As refuses_challenge(players.player_id, $3).
+                  NOT (EXISTS (SELECT 1 FROM friends
+                               WHERE friends.player_id = players.player_id
+                                 AND friends.friend_id = $3)
+                       AND EXISTS (SELECT 1 FROM friends
+                                   WHERE friends.player_id = $3
+                                     AND friends.friend_id = players.player_id))
                       AND NOT EXISTS (SELECT 1 FROM friend_profiles
                                       JOIN player_wfc_profiles USING (profile_id)
                                       WHERE friend_profiles.player_id = players.player_id
@@ -1344,7 +1351,12 @@ pub(super) async fn listed(
                 .flatten()
                 .map(MatchKind::name),
             last_online: row.last_online,
-            friend: row.friend,
+            friend: row.friend && row.keeps_you,
+            request: match (row.friend, row.keeps_you) {
+                (true, false) => Some("sent"),
+                (false, true) => Some("received"),
+                _ => None,
+            },
             chat: row.friend && row.keeps_you,
             unread: row.unread,
             discord_id: (row.friend && row.keeps_you)

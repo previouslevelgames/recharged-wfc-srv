@@ -130,18 +130,23 @@ impl World {
         lists
     }
 
-    /// `token`'s player opens up to challenges (off by default: Do not
-    /// disturb takes challenges from friends only).
-    async fn open(&self, token: &str) {
-        let (status, body) = self
-            .send(
-                "PUT",
-                "/api/v1/me/available",
-                token,
-                json!({"available": true}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+    /// The players of `a` and `b` become friends: a friend request and its
+    /// accept. Only friends challenge each other (docs/profiles.md,
+    /// "Challenges").
+    async fn befriend(&self, a: &str, b: &str) {
+        let (a_id, b_id) = (self.id_of(a).await, self.id_of(b).await);
+        for (token, id) in [(a, b_id), (b, a_id)] {
+            let (status, body) = self
+                .send("POST", "/api/v1/friends", token, json!({ "player_id": id }))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+
+    /// `token`'s player id.
+    async fn id_of(&self, token: &str) -> i64 {
+        let (_, me) = self.send("GET", "/api/v1/me", token, Value::Null).await;
+        me["id"].as_i64().unwrap()
     }
 
     async fn sign_in(&self, name: &str) -> String {
@@ -218,7 +223,7 @@ async fn a_test_match_from_challenge_to_result(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
-    world.open(&bowser).await;
+    world.befriend(&mario, &bowser).await;
 
     // Each game logs in to WFC; its port proves the login with the ticket.
     let mario_pid = world.wfc_login(1, "R4QEaaaaaaa").await;
@@ -421,9 +426,10 @@ async fn a_challenge_plays_by_rules_of_its_own(pool: PgPool) {
     let mario = world.sign_in("Mario").await;
     let peach = world.sign_in("Peach").await;
     let luigi = world.sign_in("Luigi").await;
-    world.open(&luigi).await;
+    world.befriend(&mario, &luigi).await;
     let daisy = world.sign_in("Daisy").await;
-    world.open(&daisy).await;
+    world.befriend(&mario, &daisy).await;
+    world.befriend(&peach, &daisy).await;
     let own = json!({"tweaks": ["fast_terrain"], "limit": "goals", "time": 180, "goals": 7, "games": 5,
                      "stadium": "the_palace", "stadium_cheat": "field_tilt", "powerup_cheat": "shells"});
     // No rules, and rules the game doesn't have, are refused.
@@ -519,11 +525,11 @@ async fn a_search_leaves_out_players_in_the_games_online_mode(pool: PgPool) {
 async fn a_stopped_set_keeps_nobody_from_the_next(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
-    world.open(&mario).await;
     let bowser = world.sign_in("Bowser").await;
-    world.open(&bowser).await;
     let peach = world.sign_in("Peach").await;
-    world.open(&peach).await;
+    for (a, b) in [(&mario, &bowser), (&peach, &mario), (&peach, &bowser)] {
+        world.befriend(a, b).await;
+    }
     let post = |path: String, token: &str, body: Value| {
         let world = &world;
         let token = token.to_owned();
@@ -606,6 +612,7 @@ async fn a_set_pairs_players_of_two_versions(pool: PgPool) {
     let his = world.wfc_login(2, "R4QPbbbbbbb").await;
     assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
     assert_eq!(world.prove(&birnen, his).await.0, StatusCode::OK);
+    world.befriend(&mario, &birnen).await;
     let as_game = |game| [("recharged-game", game)];
     let (status, _) = world
         .send_with(
@@ -877,7 +884,7 @@ async fn a_set_from_the_lobby_to_a_rematch(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
-    world.open(&bowser).await;
+    world.befriend(&mario, &bowser).await;
 
     // The lobby: Bowser has Recharged open; Mario challenges him from the
     // list, by his player id.
@@ -1047,7 +1054,7 @@ async fn a_set_lasts_while_its_games_call(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
-    world.open(&bowser).await;
+    world.befriend(&mario, &bowser).await;
     let (_, challenge) = world
         .send(
             "POST",
@@ -1300,7 +1307,7 @@ async fn a_match_in_the_game_shows_and_keeps_challenges_away(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let luigi = world.sign_in("Luigi").await;
-    world.open(&luigi).await;
+    world.befriend(&mario, &luigi).await;
     let activity_of_luigi = || async {
         let (_, lists) = world
             .send("GET", "/api/v1/players", &mario, Value::Null)
@@ -1399,7 +1406,7 @@ async fn the_lists_show_a_players_screens_search_and_set(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let luigi = world.sign_in("Luigi").await;
-    world.open(&luigi).await;
+    world.befriend(&mario, &luigi).await;
     let luigi_for_mario = || async {
         let (_, lists) = world
             .send("GET", "/api/v1/players", &mario, Value::Null)
@@ -1525,43 +1532,84 @@ async fn the_lists_show_a_players_screens_search_and_set(pool: PgPool) {
     assert_eq!(luigi_for_mario().await["searching"], false);
 }
 
+/// Friends (docs/profiles.md, "Friends"): a request waits for the other's
+/// answer; accepted, the two are friends of each other until either removes
+/// the other. Playing someone makes no friend.
 #[sqlx::test]
-async fn friends_are_added_by_hand_and_follow_the_player(pool: PgPool) {
+async fn friends_are_asked_and_follow_the_player(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let luigi = world.sign_in("Luigi").await;
-    world.open(&luigi).await;
     let peach = world.sign_in("Peach").await;
-    world.open(&peach).await;
-    let friends = |token: String| {
+    let (mario_id, luigi_id, peach_id) = (
+        world.id_of(&mario).await,
+        world.id_of(&luigi).await,
+        world.id_of(&peach).await,
+    );
+    let lists = |token: String| {
         let world = &world;
         async move {
             let (status, lists) = world
                 .send("GET", "/api/v1/players", &token, Value::Null)
                 .await;
             assert_eq!(status, StatusCode::OK, "{lists}");
-            lists["friends"].as_array().unwrap().clone()
+            lists
         }
     };
-    let names = |list: &[Value]| -> Vec<String> {
-        list.iter()
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
             .map(|friend| friend["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert!(friends(mario.clone()).await.is_empty());
+    let befriend = async |token: &str, body: Value| {
+        let (status, answer) = world.send("POST", "/api/v1/friends", token, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    };
+    let unfriend = async |token: &str, id: i64| {
+        let (status, answer) = world
+            .send(
+                "DELETE",
+                &format!("/api/v1/friends/{id}"),
+                token,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    };
+    let challenge = async |from: &str, to: &str| {
+        let body = json!({"opponent": to, "rule_set": 1});
+        world.send("POST", "/api/v1/matches", from, body).await
+    };
+    let marios = lists(mario.clone()).await;
+    for list in ["friends", "requests", "requests_sent"] {
+        assert_eq!(marios[list], json!([]), "{list}");
+    }
 
-    // Playing someone makes no friend: a challenge and its accept leave
-    // both lists empty.
-    let (status, challenge) = world
-        .send(
-            "POST",
-            "/api/v1/matches",
-            &mario,
-            json!({"opponent": "luigi", "rule_set": 1}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{challenge}");
-    let id = challenge["id"].as_i64().unwrap();
+    // Mario asks Luigi by name: a request, no friend yet, and no challenge.
+    let sent = befriend(&mario, json!({"name": "luigi"})).await;
+    assert_eq!(sent["friends"], json!([]));
+    assert_eq!(names(&sent["requests_sent"]), ["Luigi"]);
+    assert_eq!(sent["requests_sent"][0]["request"], "sent");
+    assert_eq!(sent["requests_sent"][0]["friend"], json!(false));
+    let again = befriend(&mario, json!({ "player_id": luigi_id })).await;
+    assert_eq!(again, sent);
+    let luigis = lists(luigi.clone()).await;
+    assert_eq!(luigis["friends"], json!([]));
+    assert_eq!(names(&luigis["requests"]), ["Mario"]);
+    assert_eq!(luigis["requests"][0]["request"], "received");
+    assert_eq!(challenge(&mario, "luigi").await.0, StatusCode::CONFLICT);
+
+    // Luigi accepts: friends of each other, who challenge each other.
+    let accepted = befriend(&luigi, json!({ "player_id": mario_id })).await;
+    assert_eq!(names(&accepted["friends"]), ["Mario"]);
+    assert_eq!(accepted["requests"], json!([]));
+    let (status, set) = challenge(&mario, "luigi").await;
+    assert_eq!(status, StatusCode::CREATED, "{set}");
+    let id = set["id"].as_i64().unwrap();
     world
         .send(
             "POST",
@@ -1570,73 +1618,59 @@ async fn friends_are_added_by_hand_and_follow_the_player(pool: PgPool) {
             Value::Null,
         )
         .await;
-    assert!(friends(mario.clone()).await.is_empty());
-    assert!(friends(luigi.clone()).await.is_empty());
-
-    // Each adds by hand.
-    for (token, name) in [(&luigi, "mario"), (&mario, "luigi")] {
-        let (status, added) = world
-            .send("POST", "/api/v1/friends", token, json!({ "name": name }))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{added}");
-    }
-    let luigis = friends(luigi.clone()).await;
-    assert_eq!(names(&luigis), ["Mario"]);
+    let luigis = lists(luigi.clone()).await;
+    let mario_for_luigi = &luigis["friends"][0];
     assert_eq!(
         (
-            &luigis[0]["online"],
-            &luigis[0]["busy"],
-            &luigis[0]["friend"]
+            &mario_for_luigi["online"],
+            &mario_for_luigi["busy"],
+            &mario_for_luigi["friend"],
+            &mario_for_luigi["chat"],
+            &mario_for_luigi["request"],
         ),
-        (&json!(true), &json!(true), &json!(true))
+        (
+            &json!(true),
+            &json!(true),
+            &json!(true),
+            &json!(true),
+            &Value::Null
+        )
     );
-    assert!(luigis[0]["last_online"].as_i64().unwrap() > 0);
+    assert!(mario_for_luigi["last_online"].as_i64().unwrap() > 0);
+    // The set made no friend of Peach, nor anything between Mario and her.
+    assert_eq!(lists(peach.clone()).await["requests"], json!([]));
 
-    // By name, then by id; online friends first, the others by when they
-    // were last online; the other lists mark friends.
-    let (status, added) = world
-        .send("POST", "/api/v1/friends", &mario, json!({"name": "PEACH"}))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{added}");
-    assert_eq!(
-        names(added["friends"].as_array().unwrap()),
-        ["Luigi", "Peach"]
-    );
+    // Luigi asks Peach: declined, gone for both; asked again and taken back,
+    // gone too.
+    befriend(&luigi, json!({ "player_id": peach_id })).await;
+    assert_eq!(names(&lists(peach.clone()).await["requests"]), ["Luigi"]);
+    let declined = unfriend(&peach, luigi_id).await;
+    assert_eq!(declined["requests"], json!([]));
+    assert_eq!(lists(luigi.clone()).await["requests_sent"], json!([]));
+    befriend(&luigi, json!({ "player_id": peach_id })).await;
+    let withdrawn = unfriend(&luigi, peach_id).await;
+    assert_eq!(withdrawn["requests_sent"], json!([]));
+    assert_eq!(lists(peach.clone()).await["requests"], json!([]));
+
+    // Mario and Peach ask each other: the second request accepts the first.
+    befriend(&peach, json!({"name": "MARIO"})).await;
+    let both = befriend(&mario, json!({ "player_id": peach_id })).await;
+    assert_eq!(names(&both["friends"]), ["Luigi", "Peach"]);
+    assert_eq!(names(&lists(peach.clone()).await["friends"]), ["Mario"]);
+
+    // Online friends first by name, the others by when they were last online.
     sqlx::query(
-        "UPDATE players SET heartbeat_at = now() - interval '3 hours'
-         WHERE player_id = (SELECT player_id FROM player_identities WHERE lower(username) = 'luigi')",
+        "UPDATE players SET heartbeat_at = now() - interval '3 hours' WHERE player_id = $1",
     )
+    .bind(luigi_id)
     .execute(&world.pool)
     .await
     .unwrap();
-    let marios = friends(mario.clone()).await;
-    assert_eq!(names(&marios), ["Peach", "Luigi"]);
-    assert_eq!(marios[1]["online"], json!(false));
-    let (_, lists) = world
-        .send("GET", "/api/v1/players", &mario, Value::Null)
-        .await;
-    let lists = world.with_online(lists, &mario).await;
-    assert_eq!(lists["online"][0]["name"], "Peach");
-    assert_eq!(lists["online"][0]["friend"], json!(true));
-    let (_, lists) = world
-        .send("GET", "/api/v1/players", &peach, Value::Null)
-        .await;
-    let lists = world.with_online(lists, &peach).await;
-    assert_eq!(lists["online"][0]["name"], "Mario");
-    assert_eq!(lists["online"][0]["friend"], json!(false));
+    let marios = lists(mario.clone()).await;
+    assert_eq!(names(&marios["friends"]), ["Peach", "Luigi"]);
+    assert_eq!(marios["friends"][1]["online"], json!(false));
 
-    // Adding again changes nothing; nobody adds themselves or an unknown name.
-    let peach_id = marios[0]["id"].as_i64().unwrap();
-    let (status, again) = world
-        .send(
-            "POST",
-            "/api/v1/friends",
-            &mario,
-            json!({"player_id": peach_id}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(again["friends"].as_array().unwrap().len(), 2);
+    // Nobody adds themselves or an unknown name.
     for (body, expected) in [
         (json!({"name": "mario"}), StatusCode::BAD_REQUEST),
         (json!({"name": "wario"}), StatusCode::NOT_FOUND),
@@ -1646,25 +1680,18 @@ async fn friends_are_added_by_hand_and_follow_the_player(pool: PgPool) {
         assert_eq!(status, expected, "{answer}");
     }
 
-    // Removing: gone, and gone again is no error.
+    // Removing a friend: gone for both, and gone again is no error.
     for _ in 0..2 {
-        let (status, removed) = world
-            .send(
-                "DELETE",
-                &format!("/api/v1/friends/{peach_id}"),
-                &mario,
-                Value::Null,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{removed}");
-        assert_eq!(names(removed["friends"].as_array().unwrap()), ["Luigi"]);
+        let removed = unfriend(&mario, peach_id).await;
+        assert_eq!(names(&removed["friends"]), ["Luigi"]);
     }
+    assert_eq!(lists(peach.clone()).await["friends"], json!([]));
     let (status, _) = world
         .send(
             "POST",
             "/api/v1/friends",
             "",
-            json!({"player_id": peach_id}),
+            json!({ "player_id": peach_id }),
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1694,7 +1721,6 @@ async fn a_player_without_discord_plays_by_its_mii(pool: PgPool) {
     );
     let nelly_id = player["id"].as_i64().unwrap();
     let nelly = signed_in["token"].as_str().unwrap().to_owned();
-    world.open(&nelly).await;
     let (_, me) = world.send("GET", "/api/v1/me", &nelly, Value::Null).await;
     assert_eq!(
         (&me["account"], &me["discord_id"], &me["wfc"]),
@@ -1717,6 +1743,7 @@ async fn a_player_without_discord_plays_by_its_mii(pool: PgPool) {
     // Others see her as a Mii player with that friend code, and challenge
     // her by id: her name is no Discord username.
     let mario = world.sign_in("Mario").await;
+    world.befriend(&mario, &nelly).await;
     let mario_pid = world.wfc_login(3, "R4QEbbbbbbb").await;
     world.prove(&mario, mario_pid).await;
     let (_, me) = world.send("GET", "/api/v1/me", &mario, Value::Null).await;
@@ -1984,7 +2011,7 @@ async fn a_player_who_forfeits_the_set_loses_it(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
-    world.open(&bowser).await;
+    world.befriend(&mario, &bowser).await;
     let luigi = world.sign_in("Luigi").await;
     let (_, challenge) = world
         .send(
@@ -2157,8 +2184,8 @@ fn mii(first: u8) -> String {
 async fn players_send_their_miis_and_are_shown_by_them(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
-    world.open(&mario).await;
     let bowser = world.sign_in("Bowser").await;
+    world.befriend(&bowser, &mario).await;
     // Mario plays a US and a European game, Bowser a US one.
     let mario_us = world.wfc_login(1, "R4QEaaaaaaa").await;
     let mario_eu = world.wfc_login(2, "R4QPaaaaaaa").await;
@@ -2800,7 +2827,8 @@ async fn an_imported_profile_goes_into_the_signed_in_one(pool: PgPool) {
     );
     let (status, player) = import(sam.clone(), 7, "R4QEaaaaaaa").await;
     assert_eq!(status, StatusCode::OK, "{player}");
-    // The import wins: its name and friend code, and its friend came along.
+    // The import wins: its name and friend code, and its friend request came
+    // along.
     assert_eq!(player["name"], "Nelly");
     assert_eq!(
         player["friend_code"],
@@ -2809,7 +2837,7 @@ async fn an_imported_profile_goes_into_the_signed_in_one(pool: PgPool) {
     let (_, lists) = world
         .send("GET", "/api/v1/players", &sam, Value::Null)
         .await;
-    assert_eq!(lists["friends"][0]["id"], mario["player"]["id"]);
+    assert_eq!(lists["requests_sent"][0]["id"], mario["player"]["id"]);
     // The save signs in to it now; again changes nothing.
     let (_, back) = world
         .send(
@@ -2839,20 +2867,17 @@ async fn an_imported_profile_goes_into_the_signed_in_one(pool: PgPool) {
     );
 }
 
-/// Do not disturb (off by default) takes challenges from friends only: the
-/// players they keep as friends or by a Mii friend, and Discord friends on
-/// the challenger's word. The lists say it as the challenger sees it; open
-/// to challenges, anybody can (docs/profiles.md, "Do not disturb").
+/// Only friends challenge each other (docs/profiles.md, "Challenges"): the
+/// two keep each other as friends, the challenged keeps a Mii profile of the
+/// challenger's as a Mii friend, or the challenger's Discord says they are
+/// friends there. The lists say it as the challenger sees it
+/// (`do_not_disturb`); being available for random games changes nothing.
 #[sqlx::test]
-async fn do_not_disturb_takes_challenges_from_friends_only(pool: PgPool) {
+async fn only_friends_are_challenged(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
-    let id_of = async |token: &str| {
-        let (_, me) = world.send("GET", "/api/v1/me", token, Value::Null).await;
-        me["id"].as_i64().unwrap()
-    };
-    let (mario_id, bowser_id) = (id_of(&mario).await, id_of(&bowser).await);
+    let (mario_id, bowser_id) = (world.id_of(&mario).await, world.id_of(&bowser).await);
     let challenge = async |discord_friend: bool| {
         let body =
             json!({"opponent_id": bowser_id, "rule_set": 1, "discord_friend": discord_friend});
@@ -2872,44 +2897,53 @@ async fn do_not_disturb_takes_challenges_from_friends_only(pool: PgPool) {
         (status, body)
     };
     let bowser_for_mario = async || {
-        let (_, lists) = world
-            .send("GET", "/api/v1/players", &mario, Value::Null)
+        let (_, found) = world
+            .send(
+                "GET",
+                "/api/v1/players/search?q=bowser",
+                &mario,
+                Value::Null,
+            )
             .await;
-        lists["friends"][0]["do_not_disturb"].clone()
+        found["players"][0]["do_not_disturb"].clone()
+    };
+    let befriend = async |token: &str, id: i64| {
+        let (status, body) = world
+            .send("POST", "/api/v1/friends", token, json!({ "player_id": id }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     };
 
-    // Mario keeps Bowser as a friend; Bowser doesn't: Do not disturb.
-    let (status, _) = world
-        .send(
-            "POST",
-            "/api/v1/friends",
-            &mario,
-            json!({"player_id": bowser_id}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    // Strangers: refused, available for random games or not.
     assert_eq!(bowser_for_mario().await, json!(true));
     let (status, refused) = challenge(false).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert!(
-        refused["error"].as_str().unwrap().contains("disturbed"),
+        refused["error"].as_str().unwrap().contains("only friends"),
         "{refused}"
     );
-    // Discord friends: the server takes Mario's word.
-    assert_eq!(challenge(true).await.0, StatusCode::CREATED);
-
-    // Bowser keeps Mario as a friend, then by his Mii instead.
     let (status, _) = world
         .send(
-            "POST",
-            "/api/v1/friends",
+            "PUT",
+            "/api/v1/me/available",
             &bowser,
-            json!({"player_id": mario_id}),
+            json!({"available": true}),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(challenge(false).await.0, StatusCode::CONFLICT);
+    // Discord friends: the server takes Mario's word.
+    assert_eq!(challenge(true).await.0, StatusCode::CREATED);
+
+    // A request waiting for its answer isn't enough; accepted, it is.
+    befriend(&mario, bowser_id).await;
+    assert_eq!(bowser_for_mario().await, json!(true));
+    assert_eq!(challenge(false).await.0, StatusCode::CONFLICT);
+    befriend(&bowser, mario_id).await;
     assert_eq!(bowser_for_mario().await, json!(false));
     assert_eq!(challenge(false).await.0, StatusCode::CREATED);
+
+    // Bowser removes Mario; then keeps him by his Mii instead.
     let (status, _) = world
         .send(
             "DELETE",
@@ -2943,11 +2977,6 @@ async fn do_not_disturb_takes_challenges_from_friends_only(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bowser_for_mario().await, json!(true));
-
-    // Open to challenges: anybody's.
-    world.open(&bowser).await;
-    assert_eq!(bowser_for_mario().await, json!(false));
-    assert_eq!(challenge(false).await.0, StatusCode::CREATED);
 }
 
 #[sqlx::test]
@@ -2971,8 +3000,8 @@ async fn a_player_is_found_by_name_and_added(pool: PgPool) {
             .await
     };
 
-    // Strangers by part of their name: online or not, and Do not disturb
-    // until they open up.
+    // Strangers by part of their name: online or not, and not to be
+    // challenged.
     let (status, found) = search(&mario, "BOW").await;
     assert_eq!(status, StatusCode::OK, "{found}");
     let players = found["players"].as_array().unwrap();
@@ -2994,12 +3023,9 @@ async fn a_player_is_found_by_name_and_added(pool: PgPool) {
             ("BowserJr", false, false, true)
         ]
     );
-    world.open(&bowser).await;
-    let (_, found) = search(&mario, "bowser").await;
-    assert_eq!(found["players"][0]["do_not_disturb"], json!(false));
 
-    // Added from the search, the answer says it is a friend.
-    let bowser_id = found["players"][0]["id"].as_i64().unwrap();
+    // Asked from the search, a request; accepted, a friend.
+    let bowser_id = players[0]["id"].as_i64().unwrap();
     let (status, _) = world
         .send(
             "POST",
@@ -3010,7 +3036,12 @@ async fn a_player_is_found_by_name_and_added(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK);
     let (_, found) = search(&mario, "bowser").await;
+    assert_eq!(found["players"][0]["friend"], json!(false));
+    assert_eq!(found["players"][0]["request"], "sent");
+    world.befriend(&bowser, &mario).await;
+    let (_, found) = search(&mario, "bowser").await;
     assert_eq!(found["players"][0]["friend"], json!(true));
+    assert_eq!(found["players"][0]["do_not_disturb"], json!(false));
 
     // Never the one who searches; one character finds that name only;
     // nothing or too long is no search, and it needs a session.

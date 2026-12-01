@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request.friend_id AS \"friend_id!\"\n           FROM friends request\n           WHERE request.player_id = $1\n             AND NOT EXISTS (SELECT 1 FROM friends back\n                             WHERE back.player_id = request.friend_id AND back.friend_id = $1)\n           ORDER BY request.added_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "friend_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "friends",
+            "name": "friend_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7f7ae21a2b07754492cf2e1076b8657b6ecacd89112f48f85322849ebf203598"
+}
