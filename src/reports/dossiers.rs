@@ -37,7 +37,8 @@ pub const MAX_BYTES: usize = HEADER
     + MATCH
     + INPUT_STEPS * (INPUT_STEP + MACHINES * MACHINE_INPUT)
     + LOSSES
-    + MAX_LOSSES * LOSS;
+    + MAX_LOSSES * LOSS
+    + FP_CONTROL;
 /// The bytes of a field kept as they are.
 pub const FIELD_BYTES: usize = 16;
 /// The steps whose inputs a version 2 dossier lists, the desync's the last.
@@ -54,6 +55,7 @@ const MAGIC: &[u8; 4] = b"RCDS";
 const VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
 const LOSSES: usize = 8;
 const LOSS: usize = 16;
+const FP_CONTROL: usize = 8;
 /// The losses a version 3 dossier lists at most: the game's first.
 pub const MAX_LOSSES: usize = 8;
 const MATCH: usize = 88;
@@ -177,6 +179,62 @@ pub struct Netplay {
     pub inputs: Vec<InputStep>,
     /// From version 3.
     pub losses: Option<Losses>,
+    /// From version 3, after the losses.
+    pub fp_control: Option<FpControl>,
+}
+
+/// Version 3: the floating-point control register of the thread that ran the
+/// steps (MXCSR on x86-64, FPCR's low word on arm64, 0 elsewhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FpControl {
+    /// As the match found it, before making it standard.
+    pub at_start: u32,
+    /// At the last step that ran.
+    pub at_last_step: u32,
+}
+
+impl FpControl {
+    /// What in `value` is not IEEE rounding to nearest with denormals, on
+    /// `platform`'s CPU; None when the CPU is not known.
+    pub fn unusual(value: u32, platform: &str) -> Option<Vec<&'static str>> {
+        let bit = |n: u32| value >> n & 1 != 0;
+        let mut found = Vec::new();
+        if platform.ends_with("x86_64") {
+            if value >> 13 & 3 != 0 {
+                found.push("rounding not to nearest");
+            }
+            if bit(15) {
+                found.push("flush to zero");
+            }
+            if bit(6) {
+                found.push("denormals are zero");
+            }
+        } else if platform.ends_with("arm64") || platform.ends_with("aarch64") {
+            if value >> 22 & 3 != 0 {
+                found.push("rounding not to nearest");
+            }
+            if bit(24) {
+                found.push("flush to zero");
+            }
+            if bit(0) {
+                found.push("flush inputs to zero");
+            }
+            if bit(1) {
+                found.push("alternate handling");
+            }
+        } else {
+            return None;
+        }
+        Some(found)
+    }
+
+    fn describe(value: u32, platform: &str) -> String {
+        match Self::unusual(value, platform) {
+            None => format!("{value:#x}"),
+            Some(found) if found.is_empty() => format!("{value:#x} (standard)"),
+            Some(found) => format!("{value:#x} ({})", found.join(", ")),
+        }
+    }
 }
 
 /// Version 3: the mispredictions the side's rollback could no longer correct
@@ -436,10 +494,15 @@ impl<'a> Reader<'a> {
         let inputs = (0..INPUT_STEPS as u32)
             .map(|i| self.input_step(first.wrapping_add(i), machines))
             .collect::<Result<_, String>>()?;
-        let losses = if version >= 3 {
-            Some(self.losses()?)
+        let (losses, fp_control) = if version >= 3 {
+            let losses = self.losses()?;
+            let fp_control = FpControl {
+                at_start: self.u32()?,
+                at_last_step: self.u32()?,
+            };
+            (Some(losses), Some(fp_control))
         } else {
-            None
+            (None, None)
         };
         Ok(Netplay {
             local_machine,
@@ -462,6 +525,7 @@ impl<'a> Reader<'a> {
             window_waits,
             inputs,
             losses,
+            fp_control,
         })
     }
 
@@ -809,6 +873,11 @@ impl Dossier {
                     for word in [loss.frame, loss.latest, loss.kind, loss.replay_end] {
                         out.extend_from_slice(&word.to_le_bytes());
                     }
+                }
+            }
+            if let Some(fp) = &n.fp_control {
+                for word in [fp.at_start, fp.at_last_step] {
+                    out.extend_from_slice(&word.to_le_bytes());
                 }
             }
         }
@@ -1267,7 +1336,7 @@ impl InputDivergence {
 
 /// Version 2's game and inputs, for [`describe`]; `marked` the step of the
 /// inputs' divergence.
-fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
+fn describe_netplay(out: &mut String, n: &Netplay, platform: &str, marked: Option<u32>) {
     use std::fmt::Write;
     let changed = match n.delay_changed_at {
         0 => "never".to_owned(),
@@ -1339,6 +1408,14 @@ fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
                 }
             }
         }
+    }
+    if let Some(fp) = &n.fp_control {
+        let _ = writeln!(
+            out,
+            "floating-point control: at the match's start {}, at the last step {}",
+            FpControl::describe(fp.at_start, platform),
+            FpControl::describe(fp.at_last_step, platform)
+        );
     }
     let _ = writeln!(
         out,
@@ -1559,7 +1636,7 @@ pub fn describe(match_id: i64, game: i32, sides: &Teams<Option<Sided>>) -> Strin
         }
         if let Some(netplay) = &d.netplay {
             out.push('\n');
-            describe_netplay(&mut out, netplay, diverged_inputs);
+            describe_netplay(&mut out, netplay, &d.platform, diverged_inputs);
         }
     }
     out
@@ -1819,6 +1896,7 @@ pub(crate) mod tests {
             lockstep_waits: 25,
             window_waits: 0,
             losses: None,
+            fp_control: None,
             inputs: (first..=frame)
                 .map(|frame| InputStep {
                     frame,
@@ -1963,7 +2041,7 @@ pub(crate) mod tests {
         let last = first + 31 * (INPUT_STEP + 2 * MACHINE_INPUT);
         assert_eq!(bytes[last..last + 4], 4812u32.to_le_bytes());
         assert_eq!(bytes[last + INPUT_STEP + 8 + 12], 40); // machine 0's stick
-        assert_eq!(MAX_BYTES, 258_240);
+        assert_eq!(MAX_BYTES, 258_248);
     }
 
     /// `count` losses in the game, the first listed: rollbacks that could not
@@ -1982,15 +2060,28 @@ pub(crate) mod tests {
         }
     }
 
-    /// Version 3 adds the losses after the inputs.
+    /// A version 3 Windows side's floating-point control: flush to zero and
+    /// denormals are zero at the start, standard after.
+    pub const FP: FpControl = FpControl {
+        at_start: 0x9fc0,
+        at_last_step: 0x1f80,
+    };
+
+    /// Version 3 adds the losses and the floating-point control after the
+    /// inputs.
     #[test]
     fn the_losses_read_back() {
         let mut original = dossier(Side::Away);
         original.version = 3;
         original.netplay.as_mut().unwrap().losses = Some(losses(2));
+        original.netplay.as_mut().unwrap().fp_control = Some(FP);
         let bytes = original.encode();
         let v2 = dossier(Side::Away).encode().len();
-        assert_eq!(bytes.len(), v2 + LOSSES + 2 * LOSS);
+        assert_eq!(bytes.len(), v2 + LOSSES + 2 * LOSS + FP_CONTROL);
+        assert_eq!(
+            bytes[bytes.len() - 8..],
+            [0xC0, 0x9F, 0, 0, 0x80, 0x1F, 0, 0]
+        );
         assert_eq!(bytes[v2..v2 + 8], [2, 0, 0, 0, 2, 0, 0, 0]);
         assert_eq!(
             bytes[v2 + 8..v2 + 24],
@@ -2011,6 +2102,7 @@ pub(crate) mod tests {
     fn bad_losses_are_refused() {
         let mut original = dossier(Side::Away);
         original.version = 3;
+        original.netplay.as_mut().unwrap().fp_control = Some(FP);
         let mut bad = losses(2);
         bad.listed[1].kind = 10;
         original.netplay.as_mut().unwrap().losses = Some(bad);
@@ -2029,6 +2121,7 @@ pub(crate) mod tests {
         );
         // A version 2 dossier with losses after its inputs.
         original.version = 2;
+        original.netplay.as_mut().unwrap().fp_control = None;
         original.netplay.as_mut().unwrap().losses = Some(losses(1));
         assert!(
             Dossier::parse(&original.encode())
@@ -2053,6 +2146,7 @@ pub(crate) mod tests {
             step.machines.resize(4, machine_input(0));
         }
         netplay.losses = Some(losses(30));
+        netplay.fp_control = Some(FP);
         let bytes = big.encode();
         assert_eq!(bytes.len(), MAX_BYTES);
         assert!(Dossier::parse(&bytes).is_ok());
@@ -2379,6 +2473,7 @@ pub(crate) mod tests {
         p.away.steps[1] = step(4812, &[1, 9, 3]);
         p.away.version = 3;
         p.away.netplay.as_mut().unwrap().losses = Some(losses(1));
+        p.away.netplay.as_mut().unwrap().fp_control = Some(FP);
         let sides = Teams {
             home: Some(Sided {
                 dossier: p.home,
@@ -2417,6 +2512,8 @@ pub(crate) mod tests {
             "what it could no longer correct, 1 in the game (the first 1):",
             "  frame 4790 (the last run 4793): a rollback could not go back past a disc read that started \
              (correcting a misprediction, replaying through 4793)",
+            "floating-point control: at the match's start 0x9fc0 (flush to zero, denormals are zero), \
+             at the last step 0x1f80 (standard)",
         ] {
             assert!(text.contains(line), "{line:?} in:\n{text}");
         }

@@ -210,7 +210,7 @@ deletes it once the server answered. One not delivered waits for the next
 series of its profile, in this run or a later one.
 
 The body is binary, little-endian (`Content-Type: application/octet-stream`),
-258 240 bytes at most (28 856 for version 1, 258 104 for version 2):
+258 248 bytes at most (28 856 for version 1, 258 104 for version 2):
 
 | Offset | Size | |
 |---|---|---|
@@ -299,6 +299,11 @@ last run or later when it corrected a misprediction:
 
 Kinds 1 to 8 are mispredictions it could no longer correct; after a 9 no
 rollback goes back past that step, so a misprediction in it or before it desyncs.
+
+Two words end version 3: the floating-point control register of the thread
+that ran the steps (MXCSR on x86-64, the low word of FPCR on arm64, 0
+elsewhere), as the match found it before setting IEEE rounding to nearest
+without flushing denormals, and at the last step that ran.
 
 The server reads a dossier's body only from an address some profile is
 logged in from (its GPCM connection's or its NAS login's): from any other it

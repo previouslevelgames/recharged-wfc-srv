@@ -944,7 +944,7 @@ mod tests {
         accounts,
         replays::Games,
         reports::{
-            dossiers::tests::{dossier, losses, machine_input, step},
+            dossiers::tests::{FP, dossier, losses, machine_input, step},
             report::{Side, tests::start},
         },
     };
@@ -1653,6 +1653,7 @@ mod tests {
                 step.machines.resize(4, machine_input(0));
             }
             netplay.losses = Some(losses(8));
+            netplay.fp_control = Some(FP);
         }
         assert_eq!(away.encode().len(), dossiers::MAX_BYTES);
 
