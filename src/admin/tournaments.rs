@@ -22,6 +22,7 @@ use crate::profiles::{
     tournaments::{
         bracket::{Format, MAX_ENTRANTS},
         store::{self, Entrant, NewTournament, PlayedGame, Refusal, Seeding, Set, Tournament},
+        watched,
     },
 };
 
@@ -49,8 +50,15 @@ struct ShownSet {
     set: Set,
     from: Option<serde_json::Value>,
     played: Vec<PlayedGame>,
-    /// Its match's games stream: the Watch button is offered.
+    /// Both its players are known and it is to be played: Watch is offered
+    /// (Recharged waits for their next game).
+    watchable: bool,
+    /// One of its players' matches is played and streams now: the card is
+    /// ringed.
     live: bool,
+    /// Its players' online matches while it had them (the Matches page's),
+    /// the first first: each of its games is one.
+    online: Vec<i64>,
 }
 
 /// An entrant and the player's name.
@@ -61,7 +69,7 @@ struct NamedEntrant {
     name: String,
 }
 
-/// The tournaments; `live` tells the matches whose games stream.
+/// The tournaments; `live` tells the online matches whose games stream.
 pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournaments, sqlx::Error> {
     let mut tournaments = Vec::new();
     for tournament in store::list(pool).await? {
@@ -81,22 +89,35 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
                 entrant,
             })
             .collect();
-        let (sets, mut played) = tokio::try_join!(
+        let (sets, mut played, mut online) = tokio::try_join!(
             store::sets(pool, tournament.id),
             store::played_games(pool, tournament.id),
+            watched::matches_by_set(pool, tournament.id),
         )?;
         let seeded = entrants
             .iter()
             .filter(|entrant| entrant.entrant.seed.is_some())
             .count();
         let mut from = store::sources(&tournament, seeded, &sets).into_iter();
+        let running = tournament.state == "running";
         let sets = sets
             .into_iter()
-            .map(|set| ShownSet {
-                from: from.next(),
-                played: played.remove(&set.id).unwrap_or_default(),
-                live: set.match_id.is_some_and(&live),
-                set,
+            .map(|set| {
+                let matches = online.remove(&set.id).unwrap_or_default();
+                ShownSet {
+                    from: from.next(),
+                    played: played.remove(&set.id).unwrap_or_default(),
+                    watchable: watched::watchable(
+                        running,
+                        set.home.is_some() && set.away.is_some(),
+                        &set.state,
+                    ),
+                    live: matches
+                        .iter()
+                        .any(|&(match_id, in_progress)| in_progress && live(match_id)),
+                    online: matches.into_iter().map(|(match_id, _)| match_id).collect(),
+                    set,
+                }
             })
             .collect();
         tournaments.push(Shown {

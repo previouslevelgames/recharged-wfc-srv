@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.match_id, m.state, hb.player_id AS home_player,\n                  CASE m.forfeited_by WHEN hs.profile_id THEN 'home'\n                                      WHEN aws.profile_id THEN 'away' END AS forfeited_by\n           FROM online_matches m\n           JOIN online_match_sides hs ON hs.match_id = m.match_id AND hs.side = 'home'\n           JOIN player_wfc_profiles hb ON hb.profile_id = hs.profile_id\n           JOIN online_match_sides aws ON aws.match_id = m.match_id AND aws.side = 'away'\n           JOIN player_wfc_profiles ab ON ab.profile_id = aws.profile_id\n           WHERE m.started_at >= $3\n             AND (hb.player_id = $1 AND ab.player_id = $2 OR hb.player_id = $2 AND ab.player_id = $1)\n           ORDER BY m.started_at, m.match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "home_player",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "player_wfc_profiles",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "forfeited_by",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "70ca8eef22855bea6de1cc0a5daa6e04c27566a73523c61f9c1bd515597a55be"
+}

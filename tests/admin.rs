@@ -924,6 +924,118 @@ async fn a_kept_replay_is_listed_downloaded_and_watched_from_its_match(pool: PgP
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[sqlx::test]
+async fn a_tournament_set_with_both_players_is_watched_before_its_first_game(pool: PgPool) {
+    const TOKEN: &str = "diagnostics-0123456789abcdefghijklmnop";
+    let (mut config, _google) = fake_google().await;
+    config.diagnostics_token = Some(TOKEN.into());
+    let players: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO players (display_name) VALUES ('nana_6161'), ('BKXO') RETURNING player_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let tournament: i64 = sqlx::query_scalar(
+        "INSERT INTO tournaments (name, format, state, rule_set, rules, best_of,
+                                  semifinals_best_of, finals_best_of, started_at)
+         SELECT 'Cup', 'single', 'running', name, rules, 3, 3, 3, now()
+         FROM rule_sets WHERE name = 'Competitive'
+         RETURNING tournament_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // The final waits for its players; the semifinal has them.
+    let sets: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO tournament_sets (tournament_id, index, side, round, position, games, state,
+                                      home, away, players_at)
+         VALUES ($1, 0, 'winners', 1, 0, 3, 'ready', $2, $3, now()),
+                ($1, 1, 'winners', 2, 0, 5, 'pending', NULL, NULL, NULL)
+         RETURNING tournament_set_id",
+    )
+    .bind(tournament)
+    .bind(players[0])
+    .bind(players[1])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("wfc-admin-sets-{}", std::process::id()));
+    let replays = recharged_wfc_srv::replays::Config {
+        games: recharged_wfc_srv::replays::Games::All,
+        dir: dir.clone(),
+    };
+    let mut browser = Browser::new(
+        recharged_wfc_srv::App::new(pool.clone())
+            .with_replays(Some(replays))
+            .router(Some(config), None),
+    );
+    let bearer =
+        |uri: &str| Request::get(uri).header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+
+    // The page offers Watch on the set with both players only.
+    let (status, _, body) = browser.send(bearer("/admin/api/tournaments")).await;
+    assert_eq!(status, 200);
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let shown = &data["content"]["tournaments"][0]["sets"];
+    assert_eq!(
+        (&shown[0]["watchable"], &shown[1]["watchable"]),
+        (&serde_json::json!(true), &serde_json::json!(false)),
+        "{body}"
+    );
+    assert_eq!(shown[0]["online"], serde_json::json!([]));
+
+    // Watch: a link that names the set; Watch (file): the same ticket.
+    let base = format!("/admin/api/tournaments/{tournament}/sets");
+    let (status, _, body) = browser
+        .send(bearer(&format!("{base}/{}/watch?as=link", sets[0])))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let link: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let url = link["url"].as_str().unwrap();
+    assert!(
+        url.starts_with(&format!("recharged://watch-set/{}?ticket=", sets[0]))
+            && url.ends_with("&release=R4QE"),
+        "{url}"
+    );
+    let (status, headers, body) = browser
+        .send(bearer(&format!("{base}/{}/watch", sets[0])))
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .contains(&format!("watch-set-{}.msc", sets[0]))
+    );
+    let size = usize::from(u16::from_le_bytes([
+        body.as_bytes()[10],
+        body.as_bytes()[11],
+    ]));
+    let header: serde_json::Value =
+        serde_json::from_slice(&body.as_bytes()[12..12 + size]).unwrap();
+    assert_eq!(header["set"].as_i64(), Some(sets[0]));
+
+    // Not a set without its players, nor one of another tournament, nor
+    // without signing in.
+    for uri in [
+        format!("{base}/{}/watch?as=link", sets[1]),
+        format!(
+            "/admin/api/tournaments/{}/sets/{}/watch?as=link",
+            tournament + 1,
+            sets[0]
+        ),
+    ] {
+        assert_eq!(browser.send(bearer(&uri)).await.0, 404, "{uri}");
+    }
+    assert_eq!(
+        browser
+            .get(&format!("{base}/{}/watch?as=link", sets[0]))
+            .await
+            .0,
+        401
+    );
+}
+
 #[tokio::test]
 async fn admin_is_not_served_without_its_configuration() {
     let mut browser = Browser::new(recharged_wfc_srv::App::new(lazy_pool()).router(None, None));

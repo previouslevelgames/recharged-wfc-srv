@@ -1323,7 +1323,8 @@ async fn refresh(
         ) != (state, home, away, &decided_by, winner);
         if changed {
             // Other players (the organizer decided an earlier set again):
-            // the games won and a game to go on from were the others'.
+            // the games won and a game to go on from were the others'. The
+            // set's games are those its players play from when it has them.
             sqlx::query!(
                 "UPDATE tournament_sets SET state = $2, home = $3, away = $4, decided_by = $5,
                         winner = $6, updated_at = now(),
@@ -1332,7 +1333,11 @@ async fn refresh(
                         away_wins = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)
                                          THEN NULL ELSE away_wins END,
                         resume = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)
-                                      THEN NULL ELSE resume END
+                                      THEN NULL ELSE resume END,
+                        players_at = CASE
+                            WHEN $3::bigint IS NULL OR $4::bigint IS NULL THEN NULL
+                            WHEN (home, away) IS DISTINCT FROM ($3, $4) THEN now()
+                            ELSE players_at END
                  WHERE tournament_set_id = $1",
                 row.tournament_set_id,
                 state,

@@ -456,7 +456,9 @@ first byte; `2` the game's next bytes; `3` its stream is complete; `4` a player
 skipped a part of a cutscene of the game (its number, u16 LE, then `after`, u16
 LE), which the spectator skips too, as far into the part; `0` nothing new
 (every 5 seconds). A spectator who comes in a game gets that game from its start,
-then follows the series' games, until the match is no longer in progress.
+then follows the series' games, until the match is no longer in progress. A
+tournament set is watched the same way across its games' matches
+([tournaments.md](tournaments.md), "Watching a set").
 
 Over the match Recharged shows who plays it and how far the set is (O hides and
 shows it). It asks, with the same ticket,

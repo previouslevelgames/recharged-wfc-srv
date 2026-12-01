@@ -1487,6 +1487,33 @@ function watchButton(match) {
   ];
 }
 
+/** A tournament set's Watch and Watch (file), while both its players are
+ * known and it is to be played: Recharged waits for their next game, then
+ * follows each game of the set, whichever player hosts it, until the set is
+ * won. A ticket lasts four hours. */
+function setWatchButtons(tournamentId, set) {
+  if (!set.watchable) return null;
+  const api = `/admin/api/tournaments/${tournamentId}/sets/${set.id}/watch`;
+  const watch = (event) => openInRecharged(event.currentTarget, `${api}?as=link`, 'Nobody plays this set now.', 'Watch (file)');
+  return [
+    actionButton(
+      'button',
+      { type: 'button', onclick: watch },
+      'watch',
+      'Watch',
+      "the set in Recharged 1.2: it waits for the players' next game, then follows each game of the set until it is won. Without Recharged 1.2 started once on this computer, use Watch (file).",
+      'watch',
+    ),
+    actionButton(
+      'a',
+      { href: api, download: '' },
+      'watchFile',
+      'Watch (file)',
+      'the same as Watch, from a small file: open it with Recharged 1.2, or drop it on its launcher. For when Watch opens nothing; it works for four hours.',
+    ),
+  ];
+}
+
 /** The list's buttons, and the match page's: Watch and Watch (file) while the
  * match is played and its games stream, then Replay from its first kept game
  * (Recharged goes on with the match's later kept games). Between the two,
@@ -3521,6 +3548,23 @@ function renderBracket(tournament) {
       );
     };
     const label = `${cell.caption}: ${names.get(set.home) || 'to be decided'} against ${names.get(set.away) || 'to be decided'}, ${stateText}${set.live ? ', streaming' : ''}`;
+    // Watch, on the card's corner (beside it, not in it: the card is a button).
+    const watch =
+      set.watchable &&
+      h(
+        'button',
+        {
+          class: 'bracket-watch',
+          type: 'button',
+          'data-live': set.live ? 'true' : null,
+          'aria-label': `Watch ${names.get(set.home)} against ${names.get(set.away)}`,
+          title: `Watch ${names.get(set.home)} against ${names.get(set.away)} in Recharged 1.2: it waits for their next game, then follows each game of the set.`,
+          style: { left: `${cell.x + BRACKET.width - 13}px`, top: `${cell.y - 11}px` },
+          onclick: (event) =>
+            openInRecharged(event.currentTarget, `/admin/api/tournaments/${tournament.id}/sets/${set.id}/watch?as=link`, 'Nobody plays this set now.', 'Watch (file) in the set'),
+        },
+        icon('watch'),
+      );
     canvas.append(
       h(
         'button',
@@ -3538,6 +3582,7 @@ function renderBracket(tournament) {
         slot(set.away, set.away_wins, 1),
       ),
     );
+    if (watch) canvas.append(watch);
   }
   const wrap = h('div', { class: 'bracket', onscroll: (event) => bracketScroll.set(tournament.id, event.target.scrollLeft) }, canvas);
   // Back where it was before this poll, once it is on the page.
@@ -3634,11 +3679,11 @@ const tournamentSet = {
         )
       : h('p', { class: 'sub' }, 'No games reported yet.');
     const how = set.decided_by && set.decided_by !== 'match' ? ` · decided by ${set.decided_by}` : '';
-    // Its match while it has one (each game is a match of its own): its page,
-    // and Watch while its games stream.
-    const match =
-      set.match != null &&
-      h('div', { class: 'editor-actions' }, h('a', { class: 'button', href: matchPath({ id: set.match }) }, `Match #${set.match}`), watchButton({ id: set.match, live: set.live }));
+    // Watch the set (it waits for the next game), and its games' matches on
+    // the Matches page: each game is a match of its own.
+    const watch = setWatchButtons(tournament.id, set);
+    const matches = set.online.length > 0 && h('p', { class: 'set-matches' }, h('span', { class: 'sub' }, 'Matches: '), set.online.map((id, n) => [n > 0 && ' · ', h('a', { href: matchPath({ id }) }, `#${id}`)]));
+    const match = (watch || matches) && h('div', { class: 'editor-actions' }, watch, matches);
     this.dialog.replaceChildren(
       h(
         'form',

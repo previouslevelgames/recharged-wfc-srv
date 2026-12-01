@@ -6,14 +6,15 @@
 //! server keeps one buffer per game and takes each byte from whichever side
 //! sends it first. Admins watch from the Matches page: its Watch button hands
 //! Recharged a ticket, and Recharged plays the match from the stream, about
-//! half a second behind the players.
+//! half a second behind the players. A tournament set's Watch follows the
+//! set's games instead, each a match of its own ([`Streams::watch_set`]).
 //!
 //! Nothing here touches the match: the games send from a thread of their own,
 //! at the lowest priority, and the server only keeps the bytes for a while and
 //! passes them on.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -28,6 +29,9 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::watch;
+use tracing::warn;
+
+use crate::profiles::tournaments::watched::{self, SetMatch, WatchedSet};
 
 /// A game's stream at most: an hour of a match of four machines fits.
 pub const MAX_GAME_BYTES: usize = 8 * 1024 * 1024;
@@ -42,13 +46,20 @@ pub const KEEPALIVE: Duration = Duration::from_secs(5);
 const TICKET_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 /// Bytes of the HMAC-SHA256 a ticket keeps.
 const TAG_LEN: usize = 16;
+/// What a ticket lets its holder watch: a match, or a tournament set (its
+/// tag is made with this before it, so neither passes for the other).
+const SET_TICKET: &[u8] = b"tournament set\0";
 
 /// What a spectator's stream is made of: frames of a kind byte, a
 /// little-endian length (u32) and that many bytes.
 pub const FRAME_KEEPALIVE: u8 = 0;
 /// A game of the match starts (its number, u32 LE); its stream follows from
-/// its first byte.
+/// its first byte. In a tournament set's stream the number counts the games
+/// followed (each new game has a new one), then come the set's number for
+/// the game (u32 LE) and a byte of flags: [`GAME_FLIPPED`].
 pub const FRAME_GAME: u8 = 1;
+/// The set's away player plays the game's home side.
+pub const GAME_FLIPPED: u8 = 1;
 /// The game's next bytes.
 pub const FRAME_DATA: u8 = 2;
 /// The game's stream is complete.
@@ -192,6 +203,26 @@ impl Streams {
             .max()
     }
 
+    /// The games of `match_id` the server holds, the first first.
+    fn games_of(&self, match_id: i64) -> Vec<i32> {
+        let mut games: Vec<i32> = self
+            .games
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|&&(id, _)| id == match_id)
+            .map(|&(_, game)| game)
+            .collect();
+        games.sort_unstable();
+        games
+    }
+
+    /// Whether game `game` of `match_id` streams whole: its end came.
+    fn complete(&self, match_id: i64, game: i32) -> bool {
+        self.game(match_id, game)
+            .is_some_and(|live| live.state.lock().unwrap().complete)
+    }
+
     fn game_or_start(&self, match_id: i64, game: i32) -> Arc<LiveGame> {
         let mut games = self.games.lock().unwrap();
         if let Some(live) = games.get(&(match_id, game)) {
@@ -229,32 +260,51 @@ impl Streams {
     /// A ticket to watch `match_id` for [`TICKET_TTL`] from `now` (Unix
     /// seconds): the match, the end of its validity and a tag of both, in hex.
     pub fn ticket(&self, match_id: i64, now: i64) -> String {
-        let expires = now + TICKET_TTL.as_secs() as i64;
-        let mut bytes = Vec::with_capacity(16 + TAG_LEN);
-        bytes.extend_from_slice(&match_id.to_le_bytes());
-        bytes.extend_from_slice(&expires.to_le_bytes());
-        let tag = self.mac(&bytes).finalize().into_bytes();
-        bytes.extend_from_slice(&tag[..TAG_LEN]);
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        self.ticket_of(b"", match_id, now)
     }
 
     /// Whether `ticket` lets its holder watch `match_id` at `now`.
     pub fn ticket_valid(&self, ticket: &str, match_id: i64, now: i64) -> bool {
+        self.valid(b"", ticket, match_id, now)
+    }
+
+    /// A ticket to watch the tournament set `set_id`, as [`Self::ticket`].
+    pub fn set_ticket(&self, set_id: i64, now: i64) -> String {
+        self.ticket_of(SET_TICKET, set_id, now)
+    }
+
+    /// Whether `ticket` lets its holder watch the tournament set `set_id`.
+    pub fn set_ticket_valid(&self, ticket: &str, set_id: i64, now: i64) -> bool {
+        self.valid(SET_TICKET, ticket, set_id, now)
+    }
+
+    fn ticket_of(&self, kind: &[u8], id: i64, now: i64) -> String {
+        let expires = now + TICKET_TTL.as_secs() as i64;
+        let mut bytes = Vec::with_capacity(16 + TAG_LEN);
+        bytes.extend_from_slice(&id.to_le_bytes());
+        bytes.extend_from_slice(&expires.to_le_bytes());
+        let tag = self.mac(kind, &bytes).finalize().into_bytes();
+        bytes.extend_from_slice(&tag[..TAG_LEN]);
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn valid(&self, kind: &[u8], ticket: &str, wanted: i64, now: i64) -> bool {
         let Some(bytes) = unhex(ticket).filter(|bytes| bytes.len() == 16 + TAG_LEN) else {
             return false;
         };
         let id = i64::from_le_bytes(bytes[..8].try_into().unwrap());
         let expires = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        id == match_id
+        id == wanted
             && now <= expires
             && self
-                .mac(&bytes[..16])
+                .mac(kind, &bytes[..16])
                 .verify_truncated_left(&bytes[16..])
                 .is_ok()
     }
 
-    fn mac(&self, payload: &[u8]) -> Hmac<Sha256> {
+    fn mac(&self, kind: &[u8], payload: &[u8]) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("any key length");
+        mac.update(kind);
         mac.update(payload);
         mac
     }
@@ -341,44 +391,19 @@ impl Watching {
                 self.ended = false;
                 return Some(frame(FRAME_GAME, &(game as u32).to_le_bytes()));
             }
-            let live = self.streams.game(self.match_id, game)?;
-            // Subscribed before looking, so that nothing that comes in between
-            // is missed: the game's bytes, or a later game.
-            let mut changed = live.changed.subscribe();
-            let mut started = self.streams.started.subscribe();
-            let (skip, data, complete) = {
-                let state = live.state.lock().unwrap();
-                match state.skips.get(self.skips_sent) {
-                    // A skip first: the spectator may be in that cutscene now.
-                    Some(&skip) => (Some(skip), Vec::new(), false),
-                    None => (
-                        None,
-                        state.bytes.get(self.sent..).unwrap_or_default().to_vec(),
-                        state.complete,
-                    ),
+            match self
+                .streams
+                .step(self.match_id, game, &mut self.sent, &mut self.skips_sent)
+                .await
+            {
+                GameStep::Frame(next) => return Some(next),
+                GameStep::Quiet => return Some(frame(FRAME_KEEPALIVE, &[])),
+                GameStep::Again => {}
+                GameStep::End => {
+                    self.ended = true;
+                    return Some(frame(FRAME_END, &[]));
                 }
-            };
-            if let Some((section, after)) = skip {
-                self.skips_sent += 1;
-                let mut payload = [0; 4];
-                payload[..2].copy_from_slice(&section.to_le_bytes());
-                payload[2..].copy_from_slice(&after.to_le_bytes());
-                return Some(frame(FRAME_SKIP, &payload));
-            }
-            if !data.is_empty() {
-                self.sent += data.len();
-                return Some(frame(FRAME_DATA, &data));
-            }
-            // Complete, or a later game began: no side sends more of this one
-            // (one that gave up its stream leaves it unfinished).
-            if complete || self.streams.game(self.match_id, game + 1).is_some() {
-                self.ended = true;
-                return Some(frame(FRAME_END, &[]));
-            }
-            tokio::select! {
-                _ = changed.changed() => {}
-                _ = started.changed() => {}
-                () = tokio::time::sleep(KEEPALIVE) => return Some(frame(FRAME_KEEPALIVE, &[])),
+                GameStep::Gone => return None,
             }
         }
     }
@@ -397,6 +422,246 @@ impl Watching {
         .fetch_optional(&self.pool)
         .await;
         !matches!(state, Ok(Some(state)) if state == "in_progress")
+    }
+}
+
+/// What a game a spectator follows gives next.
+enum GameStep {
+    /// A frame of it, to send.
+    Frame(Bytes),
+    /// Nothing new for [`KEEPALIVE`]: a keepalive goes.
+    Quiet,
+    /// Something changed: look again.
+    Again,
+    /// Its end: it is complete, or a later game of its match began (no side
+    /// sends more of this one; one that gave up its stream leaves it
+    /// unfinished).
+    End,
+    /// The server no longer holds it.
+    Gone,
+}
+
+impl Streams {
+    /// The next of game `game` of `match_id` for a spectator who has had
+    /// `sent` of its bytes and `skips_sent` of its skips.
+    async fn step(
+        &self,
+        match_id: i64,
+        game: i32,
+        sent: &mut usize,
+        skips_sent: &mut usize,
+    ) -> GameStep {
+        let Some(live) = self.game(match_id, game) else {
+            return GameStep::Gone;
+        };
+        // Subscribed before looking, so that nothing that comes in between
+        // is missed: the game's bytes, or a later game.
+        let mut changed = live.changed.subscribe();
+        let mut started = self.started.subscribe();
+        let (skip, data, complete) = {
+            let state = live.state.lock().unwrap();
+            match state.skips.get(*skips_sent) {
+                // A skip first: the spectator may be in that cutscene now.
+                Some(&skip) => (Some(skip), Vec::new(), false),
+                None => (
+                    None,
+                    state.bytes.get(*sent..).unwrap_or_default().to_vec(),
+                    state.complete,
+                ),
+            }
+        };
+        if let Some((section, after)) = skip {
+            *skips_sent += 1;
+            let mut payload = [0; 4];
+            payload[..2].copy_from_slice(&section.to_le_bytes());
+            payload[2..].copy_from_slice(&after.to_le_bytes());
+            return GameStep::Frame(frame(FRAME_SKIP, &payload));
+        }
+        if !data.is_empty() {
+            *sent += data.len();
+            return GameStep::Frame(frame(FRAME_DATA, &data));
+        }
+        if complete || self.game(match_id, game + 1).is_some() {
+            return GameStep::End;
+        }
+        tokio::select! {
+            _ = changed.changed() => GameStep::Again,
+            _ = started.changed() => GameStep::Again,
+            () = tokio::time::sleep(KEEPALIVE) => GameStep::Quiet,
+        }
+    }
+
+    /// What a spectator of the tournament set `set_id` gets (docs/tournaments.md,
+    /// "Watching a set"): the games of its players' matches one after the
+    /// other, as [`Self::watch`] gives a match's, until the set is over. It
+    /// begins with the game being played, or waits for the next.
+    pub fn watch_set(
+        self: Arc<Self>,
+        set_id: i64,
+        pool: PgPool,
+    ) -> impl Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
+        let watching = WatchingSet {
+            streams: self,
+            pool,
+            set_id,
+            game: None,
+            sent: 0,
+            skips_sent: 0,
+            followed: 0,
+            seen: HashSet::new(),
+            looked: None,
+            set: None,
+            gone: false,
+            matches: Vec::new(),
+            passing_over: true,
+        };
+        stream::unfold(Some(watching), |watching| async move {
+            let mut watching = watching?;
+            let next = watching.next().await;
+            next.map(|next| (Ok(next), Some(watching)))
+        })
+    }
+}
+
+/// One spectator's place in a tournament set.
+struct WatchingSet {
+    streams: Arc<Streams>,
+    pool: PgPool,
+    set_id: i64,
+    /// The game followed (match, game) until its end was sent.
+    game: Option<(i64, i32)>,
+    sent: usize,
+    skips_sent: usize,
+    /// The games followed so far: the stream's number for the next.
+    followed: u32,
+    /// The games followed, or passed over.
+    seen: HashSet<(i64, i32)>,
+    /// The set and its players' matches as last looked up, and when.
+    looked: Option<Instant>,
+    set: Option<WatchedSet>,
+    /// The server has no such set (any more).
+    gone: bool,
+    matches: Vec<SetMatch>,
+    /// Until the first look: the games already over when the spectator came
+    /// are passed over (the set's standing tells of them).
+    passing_over: bool,
+}
+
+impl WatchingSet {
+    /// The next frame; none once the set is over.
+    async fn next(&mut self) -> Option<Bytes> {
+        loop {
+            if let Some((match_id, game)) = self.game {
+                match self
+                    .streams
+                    .step(match_id, game, &mut self.sent, &mut self.skips_sent)
+                    .await
+                {
+                    GameStep::Frame(next) => return Some(next),
+                    GameStep::Quiet => return Some(frame(FRAME_KEEPALIVE, &[])),
+                    GameStep::Again => continue,
+                    GameStep::End | GameStep::Gone => {
+                        self.game = None;
+                        return Some(frame(FRAME_END, &[]));
+                    }
+                }
+            }
+            // Between games. Subscribed before looking: a game that starts
+            // in between is not missed.
+            let mut started = self.streams.started.subscribe();
+            if self
+                .looked
+                .is_none_or(|looked| looked.elapsed() >= KEEPALIVE)
+            {
+                self.look().await;
+            }
+            if let Some((match_id, game, flipped)) = self.unseen() {
+                self.seen.insert((match_id, game));
+                self.game = Some((match_id, game));
+                self.sent = 0;
+                self.skips_sent = 0;
+                self.followed += 1;
+                let number = watched::number_of(&self.matches, match_id, game);
+                let mut payload = Vec::with_capacity(9);
+                payload.extend_from_slice(&self.followed.to_le_bytes());
+                payload.extend_from_slice(&(number as u32).to_le_bytes());
+                payload.push(if flipped { GAME_FLIPPED } else { 0 });
+                return Some(frame(FRAME_GAME, &payload));
+            }
+            if self.over() {
+                return None;
+            }
+            match tokio::time::timeout(KEEPALIVE, started.changed()).await {
+                // A game started somewhere: the set's, maybe.
+                Ok(_) => self.looked = None,
+                Err(_) => return Some(frame(FRAME_KEEPALIVE, &[])),
+            }
+        }
+    }
+
+    /// The set and its players' matches, again. A database that fails keeps
+    /// what was known.
+    async fn look(&mut self) {
+        let looked = async {
+            let Some(set) = watched::set(&self.pool, self.set_id).await? else {
+                return Ok((None, Vec::new()));
+            };
+            let matches = watched::matches(&self.pool, &set).await?;
+            Ok::<_, sqlx::Error>((Some(set), matches))
+        };
+        match looked.await {
+            Ok((set, matches)) => {
+                self.gone = set.is_none();
+                self.set = set;
+                self.matches = matches;
+                if self.passing_over {
+                    self.passing_over = false;
+                    for set_match in &self.matches {
+                        let games = self.streams.games_of(set_match.match_id);
+                        for &game in &games {
+                            // Over already: its end came, or a later game began.
+                            if self.streams.complete(set_match.match_id, game)
+                                || games.last() != Some(&game)
+                            {
+                                self.seen.insert((set_match.match_id, game));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => warn!(target: "streams", %error, set_id = self.set_id, "database error"),
+        }
+        self.looked = Some(Instant::now());
+    }
+
+    /// The first game of the set's matches the server holds that was not
+    /// followed yet: its match, its number there, and whether the set's
+    /// away player has its home side.
+    fn unseen(&self) -> Option<(i64, i32, bool)> {
+        self.matches.iter().find_map(|set_match| {
+            self.streams
+                .games_of(set_match.match_id)
+                .into_iter()
+                .find(|&game| !self.seen.contains(&(set_match.match_id, game)))
+                .map(|game| (set_match.match_id, game, set_match.flipped))
+        })
+    }
+
+    /// Nothing more comes: the set is gone or over, and none of its
+    /// players' matches is still played.
+    fn over(&self) -> bool {
+        if self.gone {
+            return true;
+        }
+        // Not known yet (the database failed): waits.
+        let Some(set) = &self.set else {
+            return false;
+        };
+        watched::over(set, &self.matches)
+            && !self
+                .matches
+                .iter()
+                .any(|set_match| set_match.in_progress && self.streams.live(set_match.match_id))
     }
 }
 
@@ -446,6 +711,17 @@ fn ticket_with(header: serde_json::Value) -> Vec<u8> {
 /// which Recharged registers itself for (opening it starts the watching).
 pub fn watch_link(match_id: i64, ticket: &str, release: &str) -> String {
     format!("recharged://watch/{match_id}?ticket={ticket}&release={release}")
+}
+
+/// A ticket to watch a tournament set: the same file, its header naming the
+/// set.
+pub fn set_ticket_file(set_id: i64, ticket: &str, release: &str) -> Vec<u8> {
+    ticket_with(serde_json::json!({ "set": set_id, "ticket": ticket, "release": release }))
+}
+
+/// The set's ticket as a link: `recharged://watch-set/<set>?ticket=...&release=R4QE`.
+pub fn watch_set_link(set_id: i64, ticket: &str, release: &str) -> String {
+    format!("recharged://watch-set/{set_id}?ticket={ticket}&release={release}")
 }
 
 /// The replay ticket as a link: `recharged://replay/<match>?game=2&ticket=...&release=R4QE`.
@@ -524,6 +800,33 @@ mod tests {
         assert_eq!(
             streams.game(1, 1).unwrap().state.lock().unwrap().bytes,
             b"abcd"
+        );
+    }
+
+    #[test]
+    fn a_set_ticket_holds_for_its_set_and_passes_for_no_match() {
+        let streams = Streams::default();
+        let ticket = streams.set_ticket(12, 1_800_000_000);
+        assert!(streams.set_ticket_valid(&ticket, 12, 1_800_000_000));
+        assert!(!streams.set_ticket_valid(&ticket, 13, 1_800_000_000));
+        assert!(!streams.set_ticket_valid(&ticket, 12, 1_800_000_000 + 4 * 3600 + 1));
+        assert!(!streams.ticket_valid(&ticket, 12, 1_800_000_000));
+        let match_ticket = streams.ticket(12, 1_800_000_000);
+        assert!(!streams.set_ticket_valid(&match_ticket, 12, 1_800_000_000));
+    }
+
+    #[test]
+    fn a_set_is_watched_by_a_link_or_a_file_that_names_it() {
+        assert_eq!(
+            watch_set_link(7, "00ff", "R4QP"),
+            "recharged://watch-set/7?ticket=00ff&release=R4QP"
+        );
+        let file = set_ticket_file(7, "00ff", "R4QP");
+        let size = usize::from(u16::from_le_bytes([file[10], file[11]]));
+        let header: serde_json::Value = serde_json::from_slice(&file[12..12 + size]).unwrap();
+        assert_eq!(
+            header,
+            serde_json::json!({"set": 7, "ticket": "00ff", "release": "R4QP"})
         );
     }
 
