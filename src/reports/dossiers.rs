@@ -53,7 +53,7 @@ const MAGIC: &[u8; 4] = b"RCDS";
 /// version 3 its [`Losses`].
 const VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
 const LOSSES: usize = 8;
-const LOSS: usize = 12;
+const LOSS: usize = 16;
 /// The losses a version 3 dossier lists at most: the game's first.
 pub const MAX_LOSSES: usize = 8;
 const MATCH: usize = 88;
@@ -199,6 +199,10 @@ pub struct Loss {
     pub latest: u32,
     /// The game's `DesyncDossierLossKind`, 1 to 9 ([`Loss::meaning`]).
     pub kind: u32,
+    /// A refused rollback's (kinds 1 to 4) last step to run again: `frame`
+    /// when it undid a step that predicted, `latest` or more when it
+    /// corrected a misprediction. 0 for the other kinds.
+    pub replay_end: u32,
 }
 
 impl Loss {
@@ -216,6 +220,20 @@ impl Loss {
 
     pub fn meaning(&self) -> &'static str {
         Self::MEANINGS[self.kind as usize - 1]
+    }
+
+    /// What a refused rollback was for; None for the other kinds.
+    pub fn purpose(&self) -> Option<String> {
+        if !(1..=4).contains(&self.kind) {
+            None
+        } else if self.replay_end == self.frame {
+            Some(format!("undoing step {}, which predicted", self.frame + 1))
+        } else {
+            Some(format!(
+                "correcting a misprediction, replaying through {}",
+                self.replay_end
+            ))
+        }
     }
 }
 
@@ -459,6 +477,7 @@ impl<'a> Reader<'a> {
                     frame: self.u32()?,
                     latest: self.u32()?,
                     kind: self.u32()?,
+                    replay_end: self.u32()?,
                 };
                 if !(1..=Loss::MEANINGS.len() as u32).contains(&loss.kind) {
                     return Err(format!("loss kind {}", loss.kind));
@@ -787,7 +806,7 @@ impl Dossier {
                     out.extend_from_slice(&word.to_le_bytes());
                 }
                 for loss in &losses.listed {
-                    for word in [loss.frame, loss.latest, loss.kind] {
+                    for word in [loss.frame, loss.latest, loss.kind, loss.replay_end] {
                         out.extend_from_slice(&word.to_le_bytes());
                     }
                 }
@@ -1303,13 +1322,21 @@ fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
                 losses.listed.len()
             );
             for loss in &losses.listed {
-                let _ = writeln!(
+                let _ = write!(
                     out,
                     "  frame {} (the last run {}): {}",
                     loss.frame,
                     loss.latest,
                     loss.meaning()
                 );
+                match loss.purpose() {
+                    Some(purpose) => {
+                        let _ = writeln!(out, " ({purpose})");
+                    }
+                    None => {
+                        let _ = writeln!(out);
+                    }
+                }
             }
         }
     }
@@ -1936,7 +1963,7 @@ pub(crate) mod tests {
         let last = first + 31 * (INPUT_STEP + 2 * MACHINE_INPUT);
         assert_eq!(bytes[last..last + 4], 4812u32.to_le_bytes());
         assert_eq!(bytes[last + INPUT_STEP + 8 + 12], 40); // machine 0's stick
-        assert_eq!(MAX_BYTES, 258_208);
+        assert_eq!(MAX_BYTES, 258_240);
     }
 
     /// `count` losses in the game, the first listed: rollbacks that could not
@@ -1949,6 +1976,7 @@ pub(crate) mod tests {
                     frame: 4790 + i,
                     latest: 4793 + i,
                     kind: 3,
+                    replay_end: 4793 + i,
                 })
                 .collect(),
         }
@@ -1965,8 +1993,10 @@ pub(crate) mod tests {
         assert_eq!(bytes.len(), v2 + LOSSES + 2 * LOSS);
         assert_eq!(bytes[v2..v2 + 8], [2, 0, 0, 0, 2, 0, 0, 0]);
         assert_eq!(
-            bytes[v2 + 8..v2 + 20],
-            [0xB6, 0x12, 0, 0, 0xB9, 0x12, 0, 0, 3, 0, 0, 0]
+            bytes[v2 + 8..v2 + 24],
+            [
+                0xB6, 0x12, 0, 0, 0xB9, 0x12, 0, 0, 3, 0, 0, 0, 0xB9, 0x12, 0, 0
+            ]
         );
         assert_eq!(Dossier::parse(&bytes), Ok(original.clone()));
         // None in the game.
@@ -2385,7 +2415,8 @@ pub(crate) mod tests {
              nunchuk 0 0 0 pointer 00 0000 stick 40 0 c-stick 0 0",
             "    machine 1 P  remap 0000",
             "what it could no longer correct, 1 in the game (the first 1):",
-            "  frame 4790 (the last run 4793): a rollback could not go back past a disc read that started",
+            "  frame 4790 (the last run 4793): a rollback could not go back past a disc read that started \
+             (correcting a misprediction, replaying through 4793)",
         ] {
             assert!(text.contains(line), "{line:?} in:\n{text}");
         }

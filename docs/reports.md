@@ -210,7 +210,7 @@ deletes it once the server answered. One not delivered waits for the next
 series of its profile, in this run or a later one.
 
 The body is binary, little-endian (`Content-Type: application/octet-stream`),
-258 208 bytes at most (28 856 for version 1, 258 104 for version 2):
+258 240 bytes at most (28 856 for version 1, 258 104 for version 2):
 
 | Offset | Size | |
 |---|---|---|
@@ -278,9 +278,12 @@ bytes), each player's `PackedDetInput` (four of 16 bytes) and its events (four
 
 Version 3 goes on after the input steps with the losses in the game, through
 the desync's finding: their count and the losses listed (the first ones, 8 at
-most), two words, then each listed, three words: its step (the one a rollback
+most), two words, then each listed, four words: its step (the one a rollback
 went back to, the one kept, or the first still predicted), the last step that
-had run, and its kind:
+had run, its kind, and for a refused rollback (kinds 1 to 4) the last step it
+was to run again, else 0. That step is the loss's own when the rollback undid a
+step that ran on predicted inputs and changed the match's phase (a goal), the
+last run or later when it corrected a misprediction:
 
 | Kind | |
 |---|---|
