@@ -351,6 +351,10 @@ Only a game that says it can send one is asked: its reports carry `"replays":
 true` (Recharged 1.2). Older games are never asked, and their answers are the
 same as before.
 
+A game of a tournament set's two players that ended `normal` is asked whatever
+`REPLAYS` says (but `off`): the set's recording plays it again
+([tournaments.md](tournaments.md), "Watching a set").
+
 It asks for a game's replay in its answer to a side's `game` report: `{"match_id":
 12, "replay": true}`, until one copy came. The first side's report decides; the
 other side's, or the same report sent again, gets the same answer. With `top`, the
@@ -391,8 +395,9 @@ their steps as each becomes final, so admins can watch the match about half a
 second behind the players. The start report's answer says it: `{"match_id": 12,
 "stream": true}`, for a game whose reports carry `"replays": true`, when `REPLAYS`
 takes the series as it begins (`all`; a ranked series for `ranked`; a ranked one
-with a top player for `top`). It holds for every game of the series. Older games
-are never asked.
+with a top player for `top`), or the side's player has a tournament set to play
+(its spectators watch it: [tournaments.md](tournaments.md), "Watching a set"). It
+holds for every game of the series. Older games are never asked.
 
 Each game of the series is one request that lasts the game:
 
@@ -456,7 +461,15 @@ first byte; `2` the game's next bytes; `3` its stream is complete; `4` a player
 skipped a part of a cutscene of the game (its number, u16 LE, then `after`, u16
 LE), which the spectator skips too, as far into the part; `0` nothing new
 (every 5 seconds). A spectator who comes in a game gets that game from its start,
-then follows the series' games, until the match is no longer in progress.
+then follows the series' games, until the match is no longer in progress. A
+tournament set is watched the same way across its games' matches
+([tournaments.md](tournaments.md), "Watching a set").
+
+A spectator whose connection broke asks again with `?from=<game>`, the game it
+had last: that game comes again from its start while the server holds it (it
+takes the bytes it had not, and skips each part once), then the games after
+it; without it, the latest. Recharged comes back by itself, with the same
+ticket, for as long as the ticket lasts.
 
 Over the match Recharged shows who plays it and how far the set is (O hides and
 shows it). It asks, with the same ticket,

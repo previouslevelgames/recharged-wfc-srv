@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM tournament_set_games g USING tournament_sets s\n         WHERE g.tournament_set_id = s.tournament_set_id AND s.tournament_set_id = $1\n           AND s.recorded_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b63b3552b90abc304520670e1e64fa97f12d465a0d83e892e091dc2ed1037736"
+}

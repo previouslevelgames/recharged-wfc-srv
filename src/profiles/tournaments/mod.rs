@@ -7,3 +7,4 @@ pub mod routes;
 #[cfg(test)]
 mod samples;
 pub mod store;
+pub(crate) mod watched;

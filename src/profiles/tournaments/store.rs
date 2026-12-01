@@ -885,13 +885,15 @@ pub async fn decide(
     sqlx::query!(
         "UPDATE tournament_sets SET result = $2, state = 'ready',
                 decided_by = CASE WHEN $2::smallint IS NULL THEN NULL ELSE 'organizer' END,
-                home_wins = NULL, away_wins = NULL, resume = NULL, updated_at = now()
+                home_wins = NULL, away_wins = NULL, resume = NULL, updated_at = now(),
+                recorded_at = NULL
          WHERE tournament_set_id = $1",
         set_id,
         result,
     )
     .execute(&mut *transaction)
     .await?;
+    forget_unrecorded(&mut transaction, set_id).await?;
     called_off.extend(refresh(&mut transaction, id, format).await?);
     transaction.commit().await?;
     Ok(Ok(called_off))
@@ -1323,7 +1325,8 @@ async fn refresh(
         ) != (state, home, away, &decided_by, winner);
         if changed {
             // Other players (the organizer decided an earlier set again):
-            // the games won and a game to go on from were the others'.
+            // the games won and a game to go on from were the others'. The
+            // set's games are those its players play from when it has them.
             sqlx::query!(
                 "UPDATE tournament_sets SET state = $2, home = $3, away = $4, decided_by = $5,
                         winner = $6, updated_at = now(),
@@ -1332,7 +1335,14 @@ async fn refresh(
                         away_wins = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)
                                          THEN NULL ELSE away_wins END,
                         resume = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)
-                                      THEN NULL ELSE resume END
+                                      THEN NULL ELSE resume END,
+                        players_at = CASE
+                            WHEN $3::bigint IS NULL OR $4::bigint IS NULL THEN NULL
+                            WHEN (home, away) IS DISTINCT FROM ($3, $4) THEN now()
+                            ELSE players_at END,
+                        recorded_at = CASE
+                            WHEN $2 IN ('finished', 'void') AND (home, away) IS NOT DISTINCT FROM ($3, $4)
+                            THEN recorded_at END
                  WHERE tournament_set_id = $1",
                 row.tournament_set_id,
                 state,
@@ -1343,6 +1353,7 @@ async fn refresh(
             )
             .execute(&mut **transaction)
             .await?;
+            forget_unrecorded(transaction, row.tournament_set_id).await?;
         }
     }
     if bracket::finished(&resolved) {
@@ -1367,6 +1378,24 @@ async fn refresh(
         tracing::info!(target: "profiles", tournament_id = id, "tournament finished");
     }
     Ok(called_off)
+}
+
+/// Drops the recording of set `set_id` once it is no longer recorded (it was
+/// opened again, or has other players): the server records it again when it
+/// is over (docs/tournaments.md, "Watching a set").
+async fn forget_unrecorded(
+    transaction: &mut Transaction<'_, Postgres>,
+    set_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "DELETE FROM tournament_set_games g USING tournament_sets s
+         WHERE g.tournament_set_id = s.tournament_set_id AND s.tournament_set_id = $1
+           AND s.recorded_at IS NULL",
+        set_id,
+    )
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

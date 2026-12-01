@@ -235,6 +235,10 @@ pub(crate) fn router(
             "/admin/api/tournaments/{id}/sets/{set}/decide",
             post(tournaments::decide),
         )
+        .route(
+            "/admin/api/tournaments/{id}/sets/{set}/watch",
+            get(watch_set_ticket),
+        )
         .route("/admin/api/logs", get(api_logs))
         .route("/admin/api/logs/{day}", get(log_file))
         .route("/admin/api/desyncs/{match_id}/{game}", get(dossier_text))
@@ -687,6 +691,82 @@ async fn watch_ticket(
             ),
         ],
         file,
+    )
+        .into_response()
+}
+
+/// A ticket to watch a tournament set as it is played (docs/tournaments.md,
+/// "Watching a set"), as a file or a link like a match's: for an admin or
+/// the diagnostics token, while both players are known and the set is to be
+/// played. It may come before their first game: Recharged waits for it.
+async fn watch_set_ticket(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path((tournament_id, set_id)): Path<(i64, i64)>,
+    Query(WatchAs { format, .. }): Query<WatchAs>,
+) -> Response {
+    let Some(viewer) = state.reader(&jar, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(streams) = &state.streams else {
+        return (StatusCode::NOT_FOUND, "The server keeps no replays.").into_response();
+    };
+    use crate::profiles::tournaments::watched;
+    let set = match watched::set(&state.pool, set_id).await {
+        Ok(Some(set)) if set.tournament_id == tournament_id => set,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            warn!(target: "admin", %error, "database error");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    // A set over: Watch plays its recording again (recorded now if the
+    // server has not yet; it does every half minute), if a game of it does.
+    if !set.watchable() {
+        let replayable = async {
+            if !set.recorded && !watched::record(&state.pool, set_id).await? {
+                return Ok(0);
+            }
+            watched::replayable(&state.pool, set_id).await
+        };
+        match replayable.await {
+            Ok(0) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "Nobody plays this set now, and it has no recording.",
+                )
+                    .into_response();
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(target: "admin", %error, "database error");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+    }
+    let release = match watched::release(&state.pool, &set).await {
+        Ok(release) => release,
+        Err(error) => {
+            warn!(target: "admin", %error, "database error");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    info!(target: "admin", admin = %viewer.email, set_id, "set watch ticket");
+    let ticket = streams.set_ticket(set_id, crate::streams::now());
+    if format.as_deref() == Some("link") {
+        let url = crate::streams::watch_set_link(set_id, &ticket, &release);
+        return Json(serde_json::json!({ "url": url })).into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(r#"attachment; filename="watch-set-{set_id}.msc""#),
+            ),
+        ],
+        crate::streams::set_ticket_file(set_id, &ticket, &release),
     )
         .into_response()
 }

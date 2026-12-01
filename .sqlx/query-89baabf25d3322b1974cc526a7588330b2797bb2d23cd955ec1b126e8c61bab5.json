@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tournament_sets SET result = $2, state = 'ready',\n                decided_by = CASE WHEN $2::smallint IS NULL THEN NULL ELSE 'organizer' END,\n                home_wins = NULL, away_wins = NULL, resume = NULL, updated_at = now(),\n                recorded_at = NULL\n         WHERE tournament_set_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89baabf25d3322b1974cc526a7588330b2797bb2d23cd955ec1b126e8c61bab5"
+}

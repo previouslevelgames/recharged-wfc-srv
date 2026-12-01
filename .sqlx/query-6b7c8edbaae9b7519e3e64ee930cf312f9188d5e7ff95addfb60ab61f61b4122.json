@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(r.file) AS \"replays!\" FROM tournament_set_games g\n           JOIN replays r ON r.match_id = g.match_id AND r.game = g.game\n           WHERE g.tournament_set_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "replays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6b7c8edbaae9b7519e3e64ee930cf312f9188d5e7ff95addfb60ab61f61b4122"
+}

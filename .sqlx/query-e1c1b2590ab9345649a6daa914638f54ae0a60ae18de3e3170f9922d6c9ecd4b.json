@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT number, match_id, game, flipped, home_goals, away_goals, winner, forfeit\n         FROM tournament_set_games WHERE tournament_set_id = $1 ORDER BY number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "flipped",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "flipped"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "home_goals",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "home_goals"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "away_goals",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "away_goals"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "winner",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "winner"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "forfeit",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tournament_set_games",
+            "name": "forfeit"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e1c1b2590ab9345649a6daa914638f54ae0a60ae18de3e3170f9922d6c9ecd4b"
+}

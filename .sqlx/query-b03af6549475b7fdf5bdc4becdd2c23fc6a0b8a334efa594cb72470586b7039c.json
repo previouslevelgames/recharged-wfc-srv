@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.tournament_set_id, count(r.file) AS \"replays!\"\n           FROM tournament_sets s\n           JOIN tournament_set_games g USING (tournament_set_id)\n           LEFT JOIN replays r ON r.match_id = g.match_id AND r.game = g.game AND r.file IS NOT NULL\n           WHERE s.tournament_id = $1 AND s.recorded_at IS NOT NULL\n           GROUP BY s.tournament_set_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tournament_set_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_sets",
+            "name": "tournament_set_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "replays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "b03af6549475b7fdf5bdc4becdd2c23fc6a0b8a334efa594cb72470586b7039c"
+}

@@ -123,7 +123,14 @@ one's entrants and sets (each with its `from` and `played`, as on the
 tournament's page). The sets are drawn as the bracket, laid out as the
 game's own: the rounds in columns, the losers' or the ash bracket below, a
 line from each set to the one its winner goes to. A set opened shows its
-players, its games and the organizer's decisions; while its match's games stream (the card is ringed) it has the Matches page's **Watch** and **Watch (file)**, for the game being played. An admin makes one (`POST /admin/api/tournaments`
+players, its games, its players' matches on the Matches page (`online`) and
+the organizer's decisions. A set whose two players are known and that is to
+be played (`watchable`) has an eye on its card's corner and **Watch** and
+**Watch (file)** in it: they watch the whole set, from before its first game
+on (see "Watching a set"); the card and the eye are red while one of its
+games streams (`live`). Once the set is over and recorded, a green replay
+button takes the eye's place, and **Replay** and **Replay (file)** the
+buttons': they play its games again (`recorded`: how many). An admin makes one (`POST /admin/api/tournaments`
 with `name`, `format`, `rule_set` (an id), `best_of`, `semifinals_best_of`,
 `finals_best_of`, `max_entrants`, `registration_ends_at`, `starts_at`), starts it (`POST …/<id>/start` with `{"seeding":
 "joined"}`, `"shuffled"` or the players' ids in seed order), calls it off
@@ -145,3 +152,80 @@ nor merged with a player in the same one: take them out of it first. Merged,
 `from`'s places in tournaments become `into`'s; deleted, the entrant stays
 without its player (`player_id` null), so the seeds and the bracket stay as
 they were.
+
+## Watching a set
+
+Each game of a set is a match of its own, and players also play a set as
+best-of-one matches they start themselves, so a match's Watch ends with its
+one game. A set is watched as one stream instead: from the moment it has its
+two players (`players_at`), its games are the online matches
+([reports.md](reports.md)) those two play each other, in either order and
+whatever each match's best of, both games having reported, until the set is
+finished or void. The set counts them by player against its own best of: a
+game that ended normally with a winner counts for that player; one that broke
+off or fell out of sync, or a draw, is played again under the same number; a
+match given up counts one game for the other player. While a player has a set
+to play, their games stream, and the replays of the set's games are kept,
+whatever `REPLAYS` says (but `off`: [reports.md](reports.md), "Replays").
+
+**Watch** opens `recharged://watch-set/<set>?ticket=...&release=R4QE`
+(`GET /admin/api/tournaments/<id>/sets/<set>/watch?as=link`); **Watch
+(file)** downloads the same ticket as `watch-set-<set>.msc` (without
+`as=link`), a replay file of version 2 whose header is `{"set": 6, "ticket":
+"...", "release": "R4QE"}`. Both for an admin or the diagnostics token, while
+the set is watchable, or once it is over while its recording has a game to
+play again (else `404`); the release is the one the set's players last played
+online with. The ticket is good for four hours, for that set only (a match's
+ticket does not open a set, nor the other way round). Recharged then plays
+
+`GET /api/v1/wfc/streams/sets/<set>` with `Authorization: Bearer <ticket>`
+
+the frames of a match's stream (reports.md, "Watching"), one game after
+another: the game being played when the spectator comes, from its start, or
+the next one, then each game after it, whichever player's game hosts it,
+until a player has won the set (or it is decided otherwise, or the
+tournament is over). Games over before the spectator came are not sent.
+Between games only `0` comes, every 5 seconds. A game's frame `1` says the
+game's number in this stream (u32 LE, one more for each game, a game played
+again too), its number in the set (u32 LE), a byte of flags (bit 0: the
+set's away player plays the game's home side; bit 1: a game of the set's
+recording), then the online match (i64 LE) and its game there (u32 LE). A
+spectator whose connection broke asks again with `?from=<match>.<game>`, the
+game it had last: that game comes again from its start while the server holds
+it, then the games after it, those over in between too.
+
+### The recording
+
+Once a set is finished or void (or its tournament is over), the server records
+it: the games it counted, in order, until a player won it, each with its
+match, its game, its goals and its winner (`tournament_set_games`,
+`recorded_at`). It looks for sets to record every half minute, and records
+one at once when its Watch is asked for. A set the organizer opens again, or
+that gets other players, loses its recording and is recorded again once it is
+over.
+
+The Watch of a recorded set plays the recording: each game whose replay the
+server keeps comes as frame `1` with bit 1 set, then frame `5`, the replay
+file as the game sent it (its stream and the parts of cutscenes skipped are
+in it), then `3`; after the last, the stream ends. A game won because the
+other player gave the match up, or one whose replay the server does not keep,
+is passed over (the set's standing tells of it). With `from`, the recording
+plays from that game. The bracket shows a replay button on a recorded set's
+card (`recorded` in the page's sets: the games of its recording that play
+again).
+
+`GET /api/v1/wfc/streams/sets/<set>/info`, with the same ticket, tells what
+Recharged shows over it:
+
+```json
+{"set": 6, "tournament": {"id": 4, "name": "Winter Cup", "format": "double"},
+ "side": "grand_final", "round": 1, "last_round": 1, "best_of": 3,
+ "state": "ready", "over": false,
+ "home": {"name": "BKXO", "country": "CH"}, "away": {"name": "nana_6161", "country": null},
+ "games": [{"number": 1, "score": {"home": 10, "away": 8}, "winner": "home"}]}
+```
+
+`home` and `away` are the set's places, also in `games` (the goals and
+winner of each game it counts, whichever side each player had; a recorded
+set's, its recording's); `over` once no game comes. `401`/`403` as the
+stream, `404` for a set there is not.

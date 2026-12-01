@@ -2132,3 +2132,60 @@ dialog.set-dialog {
 .bracket-set[data-live="true"] {
   box-shadow: 0 0 0 2px var(--critical);
 }
+
+/* Watch on a set's card corner, while its players are known: it waits for
+   their next game. Red while one streams. */
+.bracket-watch {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.bracket-watch svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bracket-watch:hover {
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.bracket-watch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.bracket-watch[data-live="true"] {
+  border-color: var(--critical);
+  color: var(--critical);
+}
+
+.bracket-watch[data-live="true"]:hover {
+  background: var(--critical);
+  color: var(--surface);
+}
+
+/* A set over and recorded: Replay plays it again (green, as Replay on the
+   Matches page). */
+.bracket-watch[data-recorded="true"] {
+  border-color: color-mix(in srgb, var(--good) 82%, #000);
+  color: color-mix(in srgb, var(--good) 82%, #000);
+}
+
+.bracket-watch[data-recorded="true"]:hover {
+  background: color-mix(in srgb, var(--good) 82%, #000);
+  color: #fff;
+}
+
+.set-dialog .set-matches {
+  margin: 0;
+}

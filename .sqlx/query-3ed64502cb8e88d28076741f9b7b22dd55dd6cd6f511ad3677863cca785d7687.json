@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tournament_set_games\n                 (tournament_set_id, number, match_id, game, flipped, home_goals, away_goals, winner, forfeit)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int4",
+        "Bool",
+        "Int4",
+        "Int4",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3ed64502cb8e88d28076741f9b7b22dd55dd6cd6f511ad3677863cca785d7687"
+}
