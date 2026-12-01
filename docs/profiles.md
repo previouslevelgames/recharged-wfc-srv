@@ -364,24 +364,13 @@ A player can make themselves available for random games
 (`players.available`, off by default). `PUT /api/v1/me/available` with
 `{"available": true}` (or `false`) switches it and answers the same;
 `GET /api/v1/me` has it as `available`. A search may ask an available
-player (see "Random opponents"), and anybody may challenge them. Nobody
-sees who is available: `available_count` in `GET /api/v1/players` only
-says how many others with Recharged open are available or searching (from
-1.3.3; up to 1.3.2 `available` listed them to the players available too).
-The game calls being unavailable **Do not disturb**.
-
-### Do not disturb
-
-A player who is neither available nor searching takes challenges from
-friends only: players they keep as friends (see "Friends"), players one of
-whose WFC profiles they keep as a Mii friend (see "Mii profiles"), and
-Discord friends. The server keeps no Discord friends (see "Discord
-friends"), so for those it takes the challenger's word: `"discord_friend":
-true` in the challenge. Anybody else's challenge is refused (409). Each
-player in the lists says it as the player who asks sees it:
-`do_not_disturb` is `true` when they would refuse that player's challenge
-now. A rematch of a set that ended, a search's challenge and a tournament's
-sets don't ask (from 1.3.3).
+player (see "Random opponents"). Nobody sees who is available:
+`available_count` in `GET /api/v1/players` only says how many others with
+Recharged open are available or searching (from 1.3.3; up to 1.3.2
+`available` listed them to the players available too). Up to 1.3.11 an
+available player took anybody's challenge, and the game called being
+unavailable **Do not disturb**; from 1.3.12 only friends challenge each
+other (see "Challenges"), and the game no longer switches it.
 
 ## Random opponents
 
@@ -441,27 +430,43 @@ for random games, `game_online` listed the other profiles logged in too.
 
 ## Friends
 
-Each player keeps a list of friends on the server, so it follows them to
-every computer they sign in on. It is their own list, without requests: the
-player adds and removes players by hand in the launcher. Playing someone does
-not make them a friend: they show among the players last played with
-(`recent` in `GET /api/v1/players`) until the player adds them. Up to 1.2.0 a
-challenge added its opponent and an accept the challenger, and the players of
-earlier sets came in when the list began; those stay friends until removed. A
-list holds at most 200 friends. The launcher shows them online first, by name,
-then the others by when they were last online.
+Friends are kept on the server, so they follow the player to every computer
+they sign in on. Two players become friends by a friend request: one sends
+it, the other accepts or declines it. Accepted, each is the other's friend;
+removed by either, by neither. Playing someone does not make them a friend:
+they show among the players last played with (`recent` in `GET
+/api/v1/players`) until a request makes them one.
+
+A friendship is two rows of `friends`, one each way; a row alone is a request
+from its `player_id`, waiting for the other's answer. Accepting adds the
+second row, declining or taking back removes the first. A request nobody
+answers ends after 30 days. A player has at most 200 friends and requests sent
+together, and at most 30 requests sent waiting for their answer.
+
+Up to 1.3.11 each player kept a list of their own, without requests (up to
+1.2.0 a challenge added its opponent and an accept the challenger, and the
+players of earlier sets came in when the list began). From 1.3.12 those kept
+both ways are friends, and those kept one way are requests from the player
+who kept them, with their 30 days from then.
+
+`GET /api/v1/players` has the player's `friends` (online first by name, then
+the others by when they were last online), `requests` (sent to them, the
+latest first) and `requests_sent` (sent by them, the latest first). Every
+listed player has `friend` (the two are friends) and `request` (`sent` by the
+player who asks, `received` by them, `null` for none), from 1.3.12.
 
 | Route | |
 |---|---|
-| `POST /api/v1/friends` | `{"player_id": <id>}`, or `{"name": "<Discord username>"}` instead (a Mii player only by id): adds them, and answers `{"friends": [...]}` as in `GET /api/v1/players`. One already there changes nothing. 400 for yourself, 404 for nobody of that name, 409 with the list full. |
-| `DELETE /api/v1/friends/<id>` | Removes them (one not there is no error) and answers the list the same way |
+| `POST /api/v1/friends` | `{"player_id": <id>}`, or `{"name": "<Discord username>"}` instead (a Mii player only by id): accepts their request, or sends them one, and answers `{"friends": [...], "requests": [...], "requests_sent": [...]}` as in `GET /api/v1/players`. A friend or a request sent already changes nothing. 400 for yourself, 404 for nobody of that name, 409 with 200 friends and requests or 30 requests waiting. Up to 1.3.11 it added them, and the answer had `friends` only. |
+| `DELETE /api/v1/friends/<id>` | Ends what is between the two: the friendship (for both), the request sent (taken back) or the one received (declined). Nothing is no error. The answer as above. |
 
 ### Finding a player
 
 A player can find anyone who has signed in to Recharged, to add them as a
 friend or challenge them: `GET /api/v1/players/search?q=<what they typed>`
 answers `{"players": [...]}`, at most 20, as in `GET /api/v1/players`
-(whether online, a friend, Do not disturb); never the player who asks. 400
+(whether online, a friend, a request, whether they take the player's
+challenge); never the player who asks. 400
 for nothing (spaces only) or more than a name has (32 characters). From
 1.3.8.
 
@@ -485,6 +490,21 @@ as typed. The search reads every player's names: a part of a name or a typo
 has no index to look it up by, which is fine for some ten thousand players.
 A search names players the player didn't know yet, with whether they are
 online; nobody is listed without one.
+
+### Challenges
+
+Only friends challenge each other: the two are friends (see "Friends"), the
+challenged keeps one of the challenger's WFC profiles as a Mii friend (see
+"Mii profiles"), or they are Discord friends. The server keeps no Discord
+friends (see "Discord friends"), so for those it takes the challenger's word:
+`"discord_friend": true` in the challenge. Anybody else's challenge is refused
+(409); a friend request waiting for its answer is no friendship yet. Each
+player in the lists says it as the player who asks sees it: `do_not_disturb`
+is `true` when they would refuse that player's challenge now (named for Do not
+disturb, see "Available for random games"). A rematch of a set that ended, a
+search's challenge and a tournament's sets don't ask. From 1.3.12; from 1.3.3
+up to 1.3.11 a player available for random games or searching took anybody's
+challenge, and the others only their own friends'.
 
 ## Chat
 
@@ -827,9 +847,9 @@ by other rules" for a game left out so.
 
 | Route | |
 |---|---|
-| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the player keeps them as one), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Do not disturb"). |
+| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
-| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Do not disturb"). |
+| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null`; the player's search (see "Random opponents"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise) |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
 | `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns" |

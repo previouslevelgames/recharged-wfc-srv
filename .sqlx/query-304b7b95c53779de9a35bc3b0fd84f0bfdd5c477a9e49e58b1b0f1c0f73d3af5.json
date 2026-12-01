@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM friends WHERE player_id = $1 AND friend_id = $2) AS \"keeps!\",\n                  EXISTS (SELECT 1 FROM friends WHERE player_id = $2 AND friend_id = $1) AS \"asked!\",\n                  (SELECT count(*) FROM friends WHERE player_id = $1) AS \"kept!\",\n                  (SELECT count(*) FROM friends mine\n                   WHERE mine.player_id = $1\n                     AND NOT EXISTS (SELECT 1 FROM friends back\n                                     WHERE back.player_id = mine.friend_id AND back.friend_id = $1))\n                      AS \"sent!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "keeps!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "asked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "kept!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "sent!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "304b7b95c53779de9a35bc3b0fd84f0bfdd5c477a9e49e58b1b0f1c0f73d3af5"
+}

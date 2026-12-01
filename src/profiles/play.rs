@@ -109,9 +109,9 @@ pub(super) struct Challenge {
     rules: Option<Rules>,
     #[serde(default)]
     name: Option<String>,
-    /// The challenger's Discord says the two are friends there: Do not
-    /// disturb lets them through. The server keeps no Discord friends, so it
-    /// takes the challenger's word (docs/profiles.md, "Do not disturb").
+    /// The challenger's Discord says the two are friends there, which lets
+    /// them challenge. The server keeps no Discord friends, so it takes the
+    /// challenger's word (docs/profiles.md, "Challenges").
     #[serde(default)]
     discord_friend: bool,
 }
@@ -297,13 +297,13 @@ pub(super) async fn challenge(
         Ok(rule_set) => rule_set,
         Err(response) => return response,
     };
-    // Do not disturb: friends only (docs/profiles.md, "Do not disturb").
+    // Friends only (docs/profiles.md, "Challenges").
     if !request.discord_friend {
-        match players::do_not_disturb(&state.pool, opponent, player.id).await {
+        match players::refuses_challenge(&state.pool, opponent, player.id).await {
             Ok(true) => {
                 return json_error(
                     StatusCode::CONFLICT,
-                    "that player doesn't want to be disturbed right now",
+                    "only friends can be challenged: send a friend request",
                 );
             }
             Ok(false) => {}
@@ -369,10 +369,11 @@ pub(super) async fn current(
     }
 }
 
-/// The players last played with, the player's friends and Mii friends, and
-/// how many others are available for random games. Nobody else: who else has
-/// Recharged open, or is available, stays private; a search finds an
-/// opponent on the server (docs/profiles.md, "Random opponents").
+/// The players last played with, the player's friends, friend requests and
+/// Mii friends, and how many others are available for random games. Nobody
+/// else: who else has Recharged open, or is available, stays private; a
+/// search finds an opponent on the server (docs/profiles.md, "Random
+/// opponents").
 pub(super) async fn players(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -400,10 +401,15 @@ pub(super) async fn players(
         Ok(mii_friends) => mii_friends,
         Err(error) => return database_error(error),
     };
-    match friends::list(&state.pool, player.id).await {
-        Ok(friends) => Json(json!({
+    if let Err(error) = friends::expire(&state.pool).await {
+        return database_error(error);
+    }
+    match friends::lists(&state.pool, player.id).await {
+        Ok(lists) => Json(json!({
             "recent": recent,
-            "friends": friends,
+            "friends": lists.friends,
+            "requests": lists.requests,
+            "requests_sent": lists.requests_sent,
             "mii_friends": mii_friends,
             "available_count": available_count,
         }))
@@ -560,7 +566,8 @@ pub(super) struct Friend {
     name: Option<String>,
 }
 
-/// Adds a player to the friends of the one who asks; the answer is the list.
+/// Befriends a player: accepts their friend request, or sends them one
+/// (docs/profiles.md, "Friends"); the answer is the lists.
 pub(super) async fn add_friend(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -591,32 +598,43 @@ pub(super) async fn add_friend(
     if friend == player.id {
         return json_error(StatusCode::BAD_REQUEST, "you can't add yourself");
     }
-    match friends::add(&state.pool, player.id, friend).await {
-        Ok(true) => {
-            info!(target: "profiles", player_id = player.id, friend_id = friend, "friend added")
+    if let Err(error) = friends::expire(&state.pool).await {
+        return database_error(error);
+    }
+    match friends::befriend(&state.pool, player.id, friend).await {
+        Ok(friends::Befriended::Requested) => {
+            info!(target: "profiles", player_id = player.id, friend_id = friend, "friend request sent")
         }
-        Ok(false) => {
-            // Already a friend, or the list is full.
-            match friends::list(&state.pool, player.id).await {
-                Ok(list) if !list.iter().any(|listed| listed.player.id == friend) => {
-                    return json_error(
-                        StatusCode::CONFLICT,
-                        &format!(
-                            "you have {} friends already: remove one first",
-                            friends::MAX_FRIENDS
-                        ),
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => return database_error(error),
-            }
+        Ok(friends::Befriended::Accepted) => {
+            info!(target: "profiles", player_id = player.id, friend_id = friend, "friend request accepted")
+        }
+        Ok(friends::Befriended::Already) => {}
+        Ok(friends::Befriended::ListFull) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                &format!(
+                    "you have {} friends and requests already: remove one first",
+                    friends::MAX_FRIENDS
+                ),
+            );
+        }
+        Ok(friends::Befriended::TooManyRequests) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                &format!(
+                    "{} of your friend requests wait for an answer: take one back first",
+                    friends::MAX_REQUESTS
+                ),
+            );
         }
         Err(error) => return database_error(error),
     }
     friends_answer(&state, player.id).await
 }
 
-/// Takes a player off the friends of the one who asks; the answer is the list.
+/// Ends what is between the one who asks and a player: their friendship (for
+/// both), the request they sent, or the one they received (docs/profiles.md,
+/// "Friends"); the answer is the lists.
 pub(super) async fn remove_friend(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -626,19 +644,25 @@ pub(super) async fn remove_friend(
         Ok(player) => player,
         Err(response) => return response,
     };
-    match friends::remove(&state.pool, player.id, id).await {
-        Ok(true) => {
-            info!(target: "profiles", player_id = player.id, friend_id = id, "friend removed")
-        }
-        Ok(false) => {}
+    let ended = match friends::unfriend(&state.pool, player.id, id).await {
+        Ok(ended) => ended,
         Err(error) => return database_error(error),
+    };
+    let what = match ended {
+        friends::Ended::Friends => "friend removed",
+        friends::Ended::Withdrawn => "friend request withdrawn",
+        friends::Ended::Declined => "friend request declined",
+        friends::Ended::Nothing => "",
+    };
+    if !what.is_empty() {
+        info!(target: "profiles", player_id = player.id, friend_id = id, "{what}");
     }
     friends_answer(&state, player.id).await
 }
 
 async fn friends_answer(state: &ProfilesState, player_id: i64) -> Response {
-    match friends::list(&state.pool, player_id).await {
-        Ok(list) => Json(json!({ "friends": list })).into_response(),
+    match friends::lists(&state.pool, player_id).await {
+        Ok(lists) => Json(lists).into_response(),
         Err(error) => database_error(error),
     }
 }

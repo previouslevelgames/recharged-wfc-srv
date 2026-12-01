@@ -604,7 +604,7 @@ async fn a_mii_player_links_discord_to_its_profile(pool: PgPool) {
     assert_eq!(linked["player"]["name"], "Nelly");
     assert_eq!(linked["discord"]["access_token"], ACCESS_TOKEN);
 
-    // Her old session goes on, with Discord and her friend.
+    // Her old session goes on, with Discord and her friend request.
     let (_, _, body) = send(&app, Request::get("/api/v1/me"), Some(token)).await;
     let me: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
@@ -617,7 +617,7 @@ async fn a_mii_player_links_discord_to_its_profile(pool: PgPool) {
     );
     let (_, _, body) = send(&app, Request::get("/api/v1/players"), Some(token)).await;
     let lists: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(lists["friends"][0]["id"], mario["player"]["id"]);
+    assert_eq!(lists["requests_sent"][0]["id"], mario["player"]["id"]);
 
     // Discord signs her in from now on; her session no longer links.
     let again = discord_sign_in(&app, &discord, "80351110224678912", "nelly").await;
@@ -689,7 +689,7 @@ async fn a_played_profile_asks_before_it_goes_into_its_discords(pool: PgPool) {
     let sams: Value = serde_json::from_str(&body).unwrap();
     let kiki = mii_sign_in(&app, "Kiki").await;
     let token = kiki["token"].as_str().unwrap();
-    // Kiki has played: a friend.
+    // Kiki has played: a friend request.
     let mario = mii_sign_in(&app, "Mario").await;
     let (status, _, _) = send(
         &app,
@@ -741,12 +741,12 @@ async fn a_played_profile_asks_before_it_goes_into_its_discords(pool: PgPool) {
     assert_eq!(status, 200, "{kept}");
     assert_eq!(kept["status"], "signed_in");
     assert_eq!(kept["player"]["id"], sams["id"]);
-    // Kiki's name wins, and her friend came along; Discord signs in to it.
+    // Kiki's name wins, and her friend request came along; Discord signs in to it.
     assert_eq!(kept["player"]["name"], "Kiki");
     assert_eq!(kept["player"]["discord"], "sam");
     let (_, _, body) = send(&app, Request::get("/api/v1/players"), Some(&sam)).await;
     let lists: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(lists["friends"][0]["id"], mario["player"]["id"]);
+    assert_eq!(lists["requests_sent"][0]["id"], mario["player"]["id"]);
     assert_eq!(take_over(token, takeover).await.0, 404);
 }
 

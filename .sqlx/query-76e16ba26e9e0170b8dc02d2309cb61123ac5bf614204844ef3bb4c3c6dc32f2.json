@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM friends request\n         WHERE request.added_at < now() - make_interval(days => $1)\n           AND NOT EXISTS (SELECT 1 FROM friends back\n                           WHERE back.player_id = request.friend_id\n                             AND back.friend_id = request.player_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76e16ba26e9e0170b8dc02d2309cb61123ac5bf614204844ef3bb4c3c6dc32f2"
+}
