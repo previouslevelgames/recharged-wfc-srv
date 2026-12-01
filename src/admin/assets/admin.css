@@ -2174,15 +2174,16 @@ dialog.set-dialog {
   color: var(--surface);
 }
 
-/* A set over and recorded: Watch plays it again. */
+/* A set over and recorded: Replay plays it again (green, as Replay on the
+   Matches page). */
 .bracket-watch[data-recorded="true"] {
-  border-color: var(--border);
-  color: var(--muted);
+  border-color: color-mix(in srgb, var(--good) 82%, #000);
+  color: color-mix(in srgb, var(--good) 82%, #000);
 }
 
 .bracket-watch[data-recorded="true"]:hover {
-  background: var(--muted);
-  color: var(--surface);
+  background: color-mix(in srgb, var(--good) 82%, #000);
+  color: #fff;
 }
 
 .set-dialog .set-matches {

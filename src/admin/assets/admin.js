@@ -1490,30 +1490,33 @@ function watchButton(match) {
 /** A tournament set's Watch and Watch (file), while both its players are
  * known and it is to be played: Recharged waits for their next game, then
  * follows each game of the set, whichever player hosts it, until the set is
- * won. Once the set is over and recorded, Recharged plays its games again, one
- * after the other. A ticket lasts four hours. */
+ * won. Once the set is over and recorded, Replay and Replay (file) instead:
+ * Recharged plays its games again, one after the other, with the results
+ * between them. A ticket lasts four hours. */
 function setWatchButtons(tournamentId, set) {
   const recorded = !set.watchable && set.recorded > 0;
   if (!set.watchable && !recorded) return null;
   const api = `/admin/api/tournaments/${tournamentId}/sets/${set.id}/watch`;
-  const watch = (event) => openInRecharged(event.currentTarget, `${api}?as=link`, 'Nobody plays this set now, and it has no recording.', 'Watch (file)');
+  const label = recorded ? 'Replay' : 'Watch';
+  const watch = (event) =>
+    openInRecharged(event.currentTarget, `${api}?as=link`, 'Nobody plays this set now, and it has no recording.', `${label} (file)`);
   return [
     actionButton(
       'button',
       { type: 'button', onclick: watch },
-      'watch',
-      'Watch',
+      recorded ? 'replay' : 'watch',
+      label,
       recorded
-        ? 'the set again in Recharged 1.2: its games one after the other, from their replays, with the results between them. Without Recharged 1.2 started once on this computer, use Watch (file).'
+        ? 'the set again in Recharged 1.2: its games one after the other, from their replays, with the results between them. Without Recharged 1.2 started once on this computer, use Replay (file).'
         : "the set in Recharged 1.2: it waits for the players' next game, then follows each game of the set until it is won. Without Recharged 1.2 started once on this computer, use Watch (file).",
-      'watch',
+      recorded ? 'replay' : 'watch',
     ),
     actionButton(
       'a',
       { href: api, download: '' },
       'watchFile',
-      'Watch (file)',
-      'the same as Watch, from a small file: open it with Recharged 1.2, or drop it on its launcher. For when Watch opens nothing; it works for four hours.',
+      `${label} (file)`,
+      `the same as ${label}, from a small file: open it with Recharged 1.2, or drop it on its launcher. For when ${label} opens nothing; it works for four hours.`,
     ),
   ];
 }
@@ -3553,7 +3556,7 @@ function renderBracket(tournament) {
     };
     const label = `${cell.caption}: ${names.get(set.home) || 'to be decided'} against ${names.get(set.away) || 'to be decided'}, ${stateText}${set.live ? ', streaming' : ''}`;
     // Watch, on the card's corner (beside it, not in it: the card is a button).
-    // A set over and recorded: Watch plays its games again.
+    // A set over and recorded: Replay plays its games again.
     const recorded = !set.watchable && set.recorded > 0;
     const pair = `${names.get(set.home)} against ${names.get(set.away)}`;
     const watch =
@@ -3565,9 +3568,9 @@ function renderBracket(tournament) {
           type: 'button',
           'data-live': set.live ? 'true' : null,
           'data-recorded': recorded ? 'true' : null,
-          'aria-label': recorded ? `Watch ${pair} again` : `Watch ${pair}`,
+          'aria-label': recorded ? `Replay ${pair}` : `Watch ${pair}`,
           title: recorded
-            ? `Watch ${pair} again in Recharged 1.2: the set's games one after the other, from their replays.`
+            ? `Replay ${pair} in Recharged 1.2: the set's games one after the other, from their replays, with the results between them.`
             : `Watch ${pair} in Recharged 1.2: it waits for their next game, then follows each game of the set.`,
           style: { left: `${cell.x + BRACKET.width - 13}px`, top: `${cell.y - 11}px` },
           onclick: (event) =>
@@ -3575,10 +3578,10 @@ function renderBracket(tournament) {
               event.currentTarget,
               `/admin/api/tournaments/${tournament.id}/sets/${set.id}/watch?as=link`,
               'Nobody plays this set now, and it has no recording.',
-              'Watch (file) in the set',
+              recorded ? 'Replay (file) in the set' : 'Watch (file) in the set',
             ),
         },
-        icon('watch'),
+        icon(recorded ? 'replay' : 'watch'),
       );
     canvas.append(
       h(

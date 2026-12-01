@@ -147,6 +147,73 @@ async fn seed(pool: &PgPool) {
     tournament(pool, "Ash Open", Format::SingleAsh, 12, Some(7)).await;
     // One still taking entries, for the seeds the admin gives.
     tournament(pool, "Spring Open", Format::Single, 6, None).await;
+    // Finished sets recorded, for their Replay.
+    recordings(pool, "Winter Cup").await;
+    recordings(pool, "Ash Open").await;
+}
+
+/// The finished sets of tournament `name` with both players, recorded as if
+/// their games had been played online (best-of-one matches, the hosts taking
+/// turns) and their replays kept: a 2-1 for the home player. The last such
+/// set's replays were not kept: it has no Replay.
+async fn recordings(pool: &PgPool, name: &str) {
+    let sets: Vec<i64> = sqlx::query_scalar(
+        "SELECT s.tournament_set_id FROM tournament_sets s JOIN tournaments t USING (tournament_id)
+         WHERE t.name = $1 AND s.state = 'finished' AND s.home IS NOT NULL AND s.away IS NOT NULL
+         ORDER BY s.round, s.position",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    for (n, &set_id) in sets.iter().enumerate() {
+        let kept = n + 1 < sets.len();
+        for (number, (home, away, winner)) in [(10, 7, "home"), (8, 10, "away"), (10, 9, "home")]
+            .into_iter()
+            .enumerate()
+        {
+            let match_id: i64 = sqlx::query_scalar(
+                "INSERT INTO online_matches (release, mode, best_of, state, home_mii, away_mii,
+                                             home_captain, away_captain, winner, ended_at)
+                 VALUES ('R4QE', 'friends', 1, 'finished', 'Anosch', 'Sam', 'wario', 'peach', 'home', now())
+                 RETURNING match_id",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if kept {
+                sqlx::query(
+                    "INSERT INTO replays (match_id, game, side, file) VALUES ($1, 1, 'home', $2)",
+                )
+                .bind(match_id)
+                .bind(format!("preview/{match_id}-1.msc"))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO tournament_set_games
+                     (tournament_set_id, number, match_id, game, flipped, home_goals, away_goals,
+                      winner, forfeit)
+                 VALUES ($1, $2, $3, 1, $4, $5, $6, $7, false)",
+            )
+            .bind(set_id)
+            .bind(number as i32 + 1)
+            .bind(match_id)
+            .bind(number % 2 == 1)
+            .bind(home)
+            .bind(away)
+            .bind(winner)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE tournament_sets SET recorded_at = now() WHERE tournament_set_id = $1")
+            .bind(set_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
 }
 
 /// A tournament of `entrants` made-up players: started, its first `decided`

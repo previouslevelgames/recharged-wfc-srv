@@ -128,8 +128,9 @@ the organizer's decisions. A set whose two players are known and that is to
 be played (`watchable`) has an eye on its card's corner and **Watch** and
 **Watch (file)** in it: they watch the whole set, from before its first game
 on (see "Watching a set"); the card and the eye are red while one of its
-games streams (`live`). Once the set is over and recorded, the eye (grey) and
-the buttons play its games again (`recorded`: how many). An admin makes one (`POST /admin/api/tournaments`
+games streams (`live`). Once the set is over and recorded, a green replay
+button takes the eye's place, and **Replay** and **Replay (file)** the
+buttons': they play its games again (`recorded`: how many). An admin makes one (`POST /admin/api/tournaments`
 with `name`, `format`, `rule_set` (an id), `best_of`, `semifinals_best_of`,
 `finals_best_of`, `max_entrants`, `registration_ends_at`, `starts_at`), starts it (`POST …/<id>/start` with `{"seeding":
 "joined"}`, `"shuffled"` or the players' ids in seed order), calls it off
@@ -209,8 +210,9 @@ file as the game sent it (its stream and the parts of cutscenes skipped are
 in it), then `3`; after the last, the stream ends. A game won because the
 other player gave the match up, or one whose replay the server does not keep,
 is passed over (the set's standing tells of it). With `from`, the recording
-plays from that game. The bracket shows the eye on a recorded set's card
-(`recorded` in the page's sets: the games of its recording that play again).
+plays from that game. The bracket shows a replay button on a recorded set's
+card (`recorded` in the page's sets: the games of its recording that play
+again).
 
 `GET /api/v1/wfc/streams/sets/<set>/info`, with the same ticket, tells what
 Recharged shows over it:
