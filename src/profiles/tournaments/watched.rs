@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
+use tracing::{info, warn};
 
 use crate::reports::{
     self, outcome,
@@ -38,6 +39,12 @@ pub struct WatchedSet {
     pub players: Option<(i64, i64)>,
     /// When it got them: its games are the matches they play from then.
     pub since: Option<OffsetDateTime>,
+    /// When it was finished or made void: its games are the matches played
+    /// until then.
+    pub ended: Option<OffsetDateTime>,
+    /// The server recorded its games ([`record`]): it is over, and its
+    /// Watch plays them again.
+    pub recorded: bool,
 }
 
 impl WatchedSet {
@@ -57,7 +64,8 @@ pub fn watchable(running: bool, players: bool, state: &str) -> bool {
 pub async fn set(pool: &PgPool, set_id: i64) -> Result<Option<WatchedSet>, sqlx::Error> {
     let row = sqlx::query!(
         r#"SELECT s.tournament_id, t.name, t.format, t.state AS tournament_state, s.side, s.round,
-                  s.games, s.state, s.home, s.away, s.players_at,
+                  s.games, s.state, s.home, s.away, s.players_at, s.updated_at,
+                  s.recorded_at IS NOT NULL AS "recorded!",
                   (SELECT max(o.round) FROM tournament_sets o
                    WHERE o.tournament_id = s.tournament_id AND o.side = s.side) AS "last_round!"
            FROM tournament_sets s JOIN tournaments t USING (tournament_id)
@@ -76,9 +84,11 @@ pub async fn set(pool: &PgPool, set_id: i64) -> Result<Option<WatchedSet>, sqlx:
         round: row.round,
         last_round: row.last_round,
         best_of: i32::from(row.games),
-        state: row.state,
         players: row.home.zip(row.away),
         since: row.players_at,
+        ended: matches!(row.state.as_str(), "finished" | "void").then_some(row.updated_at),
+        state: row.state,
+        recorded: row.recorded,
     }))
 }
 
@@ -105,9 +115,9 @@ pub struct MatchGame {
     pub normal: bool,
 }
 
-/// The online matches of `set`'s players since it has them, the first
-/// first. Only matches both games reported: a tournament's players play
-/// Recharged, whose games report.
+/// The online matches of `set`'s players since it has them (until it was
+/// finished or made void), the first first. Only matches both games
+/// reported: a tournament's players play Recharged, whose games report.
 pub async fn matches(pool: &PgPool, set: &WatchedSet) -> Result<Vec<SetMatch>, sqlx::Error> {
     let (Some((home, away)), Some(since)) = (set.players, set.since) else {
         return Ok(Vec::new());
@@ -122,12 +132,13 @@ pub async fn matches(pool: &PgPool, set: &WatchedSet) -> Result<Vec<SetMatch>, s
            JOIN player_wfc_profiles hb ON hb.profile_id = hs.profile_id
            JOIN online_match_sides aws ON aws.match_id = m.match_id AND aws.side = 'away'
            JOIN player_wfc_profiles ab ON ab.profile_id = aws.profile_id
-           WHERE m.started_at >= $3
+           WHERE m.started_at >= $3 AND ($4::timestamptz IS NULL OR m.started_at <= $4)
              AND (hb.player_id = $1 AND ab.player_id = $2 OR hb.player_id = $2 AND ab.player_id = $1)
            ORDER BY m.started_at, m.match_id"#,
         home,
         away,
         since,
+        set.ended,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -208,6 +219,8 @@ struct Played {
     match_index: usize,
     game: i32,
     counted: Option<(Teams<i32>, Side)>,
+    /// Counted for the other player because the match was given up.
+    forfeit: bool,
 }
 
 /// The games of `matches` as the set counts them: a game that ended as
@@ -248,6 +261,7 @@ fn played(matches: &[SetMatch]) -> Vec<Played> {
                 match_index,
                 game: game.number,
                 counted,
+                forfeit: false,
             });
         }
         if let Some(gave_up) = set_match.forfeited_by {
@@ -264,6 +278,7 @@ fn played(matches: &[SetMatch]) -> Vec<Played> {
                 match_index,
                 game: last.map_or(1, |game| game.number + i32::from(counted_last)),
                 counted: Some((to_set(score), place(gave_up.other()))),
+                forfeit: true,
             });
         }
     }
@@ -329,6 +344,246 @@ pub fn number_of(matches: &[SetMatch], match_id: i64, game: i32) -> i32 {
     before as i32 + 1
 }
 
+/// A game of a set's recording (docs/tournaments.md, "Watching a set"): a
+/// game it counted, with the match and game that played it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordedGame {
+    pub number: i32,
+    /// The online match; none once it is gone.
+    pub match_id: Option<i64>,
+    /// Its game there; none for one won because the other player gave the
+    /// match up (nothing to play again).
+    pub game: Option<i32>,
+    /// The set's home player played the match's away side.
+    pub flipped: bool,
+    /// The goals in the set's places, and the place that won it.
+    pub score: Teams<i32>,
+    pub winner: Side,
+    pub forfeit: bool,
+}
+
+impl RecordedGame {
+    fn counted(&self) -> CountedGame {
+        CountedGame {
+            number: self.number,
+            score: self.score,
+            winner: self.winner,
+        }
+    }
+}
+
+/// The games of `matches` a set of `best_of` keeps in its recording: those
+/// it counts, until a player has won it.
+pub fn recording(matches: &[SetMatch], best_of: i32) -> Vec<RecordedGame> {
+    let mut out: Vec<RecordedGame> = Vec::new();
+    let mut wins = Teams { home: 0, away: 0 };
+    for played in played(matches) {
+        let Some((score, winner)) = played.counted else {
+            continue;
+        };
+        let set_match = &matches[played.match_index];
+        out.push(RecordedGame {
+            number: out.len() as i32 + 1,
+            match_id: Some(set_match.match_id),
+            game: (!played.forfeit).then_some(played.game),
+            flipped: set_match.flipped,
+            score,
+            winner,
+            forfeit: played.forfeit,
+        });
+        match winner {
+            Side::Home => wins.home += 1,
+            Side::Away => wins.away += 1,
+        }
+        if wins.home.max(wins.away) > best_of / 2 {
+            break;
+        }
+    }
+    out
+}
+
+/// Records the games of set `set_id` once it is finished or void, or its
+/// tournament is over (docs/tournaments.md, "Watching a set"): whether it
+/// did now. A set recorded before, or without its two players, is left as
+/// it is.
+pub async fn record(pool: &PgPool, set_id: i64) -> Result<bool, sqlx::Error> {
+    let Some(set) = set(pool, set_id).await? else {
+        return Ok(false);
+    };
+    if set.recorded || set.players.is_none() || set.running && set.ended.is_none() {
+        return Ok(false);
+    }
+    let matches = matches(pool, &set).await?;
+    let games = recording(&matches, set.best_of);
+    let mut transaction = pool.begin().await?;
+    // Only the set as it was looked at: not opened again, its players the same.
+    let claimed = sqlx::query!(
+        "UPDATE tournament_sets SET recorded_at = now()
+         WHERE tournament_set_id = $1 AND recorded_at IS NULL AND state = $2
+           AND players_at IS NOT DISTINCT FROM $3",
+        set_id,
+        set.state,
+        set.since,
+    )
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected()
+        == 1;
+    if !claimed {
+        return Ok(false);
+    }
+    for game in &games {
+        sqlx::query!(
+            "INSERT INTO tournament_set_games
+                 (tournament_set_id, number, match_id, game, flipped, home_goals, away_goals, winner, forfeit)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            set_id,
+            game.number,
+            game.match_id,
+            game.game,
+            game.flipped,
+            game.score.home,
+            game.score.away,
+            game.winner.as_str(),
+            game.forfeit,
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+    info!(target: "tournaments", set_id, games = games.len(), "set recorded");
+    Ok(true)
+}
+
+/// The recording of set `set_id`, the first game first; empty without one.
+pub async fn recorded_games(pool: &PgPool, set_id: i64) -> Result<Vec<RecordedGame>, sqlx::Error> {
+    Ok(sqlx::query!(
+        "SELECT number, match_id, game, flipped, home_goals, away_goals, winner, forfeit
+         FROM tournament_set_games WHERE tournament_set_id = $1 ORDER BY number",
+        set_id,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .filter_map(|row| {
+        Some(RecordedGame {
+            number: row.number,
+            match_id: row.match_id,
+            game: row.game,
+            flipped: row.flipped,
+            score: Teams {
+                home: row.home_goals,
+                away: row.away_goals,
+            },
+            winner: Side::parse(&row.winner)?,
+            forfeit: row.forfeit,
+        })
+    })
+    .collect())
+}
+
+/// Whether the player of WFC profile `profile_id` has a tournament set to
+/// play now: their games stream, for its spectators.
+pub async fn playing_a_set(pool: &PgPool, profile_id: i32) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM player_wfc_profiles b
+               JOIN tournament_sets s ON b.player_id IN (s.home, s.away)
+               JOIN tournaments t USING (tournament_id)
+               WHERE b.profile_id = $1 AND t.state = 'running'
+                 AND s.players_at IS NOT NULL AND s.state IN ('ready', 'playing', 'disputed')
+           ) AS "playing!""#,
+        profile_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// Whether online match `match_id` is one of a tournament set's: its two
+/// players are a set's, it started once the set had them, and before the set
+/// was recorded.
+pub async fn set_match(pool: &PgPool, match_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM online_matches m
+               JOIN online_match_sides hs ON hs.match_id = m.match_id AND hs.side = 'home'
+               JOIN player_wfc_profiles hb ON hb.profile_id = hs.profile_id
+               JOIN online_match_sides aws ON aws.match_id = m.match_id AND aws.side = 'away'
+               JOIN player_wfc_profiles ab ON ab.profile_id = aws.profile_id
+               JOIN tournament_sets s
+                 ON s.home = hb.player_id AND s.away = ab.player_id
+                 OR s.home = ab.player_id AND s.away = hb.player_id
+               WHERE m.match_id = $1 AND m.started_at >= s.players_at
+                 AND (s.recorded_at IS NULL OR s.recorded_at >= m.started_at)
+           ) AS "set!""#,
+        match_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The recorded sets of tournament `id`: how many games of each recording
+/// play again (those whose replay the server keeps).
+pub async fn recordings(pool: &PgPool, id: i64) -> Result<HashMap<i64, i64>, sqlx::Error> {
+    Ok(sqlx::query!(
+        r#"SELECT s.tournament_set_id, count(r.file) AS "replays!"
+           FROM tournament_sets s
+           JOIN tournament_set_games g USING (tournament_set_id)
+           LEFT JOIN replays r ON r.match_id = g.match_id AND r.game = g.game AND r.file IS NOT NULL
+           WHERE s.tournament_id = $1 AND s.recorded_at IS NOT NULL
+           GROUP BY s.tournament_set_id"#,
+        id,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| (row.tournament_set_id, row.replays))
+    .collect())
+}
+
+/// How many games of set `set_id`'s recording play again: those whose
+/// replay the server keeps.
+pub async fn replayable(pool: &PgPool, set_id: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT count(r.file) AS "replays!" FROM tournament_set_games g
+           JOIN replays r ON r.match_id = g.match_id AND r.game = g.game
+           WHERE g.tournament_set_id = $1"#,
+        set_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// How often the server looks for sets to record.
+const RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Records the sets that are over ([`record`]), every [`RECORD_EVERY`], for
+/// good: a set is recorded soon after its last game, before its players play
+/// each other again.
+pub async fn run_recorder(pool: PgPool) -> std::io::Result<()> {
+    loop {
+        match sqlx::query_scalar!(
+            "SELECT s.tournament_set_id FROM tournament_sets s JOIN tournaments t USING (tournament_id)
+             WHERE s.players_at IS NOT NULL AND s.recorded_at IS NULL
+               AND (s.state IN ('finished', 'void') OR t.state <> 'running')
+             ORDER BY s.tournament_set_id"
+        )
+        .fetch_all(&pool)
+        .await
+        {
+            Ok(sets) => {
+                for set_id in sets {
+                    if let Err(error) = record(&pool, set_id).await {
+                        warn!(target: "tournaments", %error, set_id, "set not recorded");
+                    }
+                }
+            }
+            Err(error) => warn!(target: "tournaments", %error, "sets to record not looked up"),
+        }
+        tokio::time::sleep(RECORD_EVERY).await;
+    }
+}
+
 /// What a spectator of a set shows over it (docs/tournaments.md, "Watching
 /// a set"), in the shape of a watched match's (docs/reports.md, "Watching")
 /// with the tournament's part.
@@ -378,7 +633,14 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
     let Some(set) = set(pool, set_id).await? else {
         return Ok(None);
     };
-    let matches = matches(pool, &set).await?;
+    // A recorded set tells its recording; one still played, its matches.
+    let (over, games) = if set.recorded {
+        let games = recorded_games(pool, set_id).await?;
+        (true, games.iter().map(RecordedGame::counted).collect())
+    } else {
+        let matches = matches(pool, &set).await?;
+        (over(&set, &matches), counted(&matches))
+    };
     let ids: Vec<i64> = set
         .players
         .map(|(home, away)| vec![home, away])
@@ -408,7 +670,7 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
     });
     Ok(Some(SetView {
         set: set.id,
-        over: over(&set, &matches),
+        over,
         tournament: TournamentPart {
             id: set.tournament_id,
             name: set.tournament,
@@ -421,7 +683,7 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
         state: set.state,
         home,
         away,
-        games: counted(&matches),
+        games,
     }))
 }
 

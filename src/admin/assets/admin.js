@@ -1490,18 +1490,22 @@ function watchButton(match) {
 /** A tournament set's Watch and Watch (file), while both its players are
  * known and it is to be played: Recharged waits for their next game, then
  * follows each game of the set, whichever player hosts it, until the set is
- * won. A ticket lasts four hours. */
+ * won. Once the set is over and recorded, Recharged plays its games again, one
+ * after the other. A ticket lasts four hours. */
 function setWatchButtons(tournamentId, set) {
-  if (!set.watchable) return null;
+  const recorded = !set.watchable && set.recorded > 0;
+  if (!set.watchable && !recorded) return null;
   const api = `/admin/api/tournaments/${tournamentId}/sets/${set.id}/watch`;
-  const watch = (event) => openInRecharged(event.currentTarget, `${api}?as=link`, 'Nobody plays this set now.', 'Watch (file)');
+  const watch = (event) => openInRecharged(event.currentTarget, `${api}?as=link`, 'Nobody plays this set now, and it has no recording.', 'Watch (file)');
   return [
     actionButton(
       'button',
       { type: 'button', onclick: watch },
       'watch',
       'Watch',
-      "the set in Recharged 1.2: it waits for the players' next game, then follows each game of the set until it is won. Without Recharged 1.2 started once on this computer, use Watch (file).",
+      recorded
+        ? 'the set again in Recharged 1.2: its games one after the other, from their replays, with the results between them. Without Recharged 1.2 started once on this computer, use Watch (file).'
+        : "the set in Recharged 1.2: it waits for the players' next game, then follows each game of the set until it is won. Without Recharged 1.2 started once on this computer, use Watch (file).",
       'watch',
     ),
     actionButton(
@@ -3549,19 +3553,30 @@ function renderBracket(tournament) {
     };
     const label = `${cell.caption}: ${names.get(set.home) || 'to be decided'} against ${names.get(set.away) || 'to be decided'}, ${stateText}${set.live ? ', streaming' : ''}`;
     // Watch, on the card's corner (beside it, not in it: the card is a button).
+    // A set over and recorded: Watch plays its games again.
+    const recorded = !set.watchable && set.recorded > 0;
+    const pair = `${names.get(set.home)} against ${names.get(set.away)}`;
     const watch =
-      set.watchable &&
+      (set.watchable || recorded) &&
       h(
         'button',
         {
           class: 'bracket-watch',
           type: 'button',
           'data-live': set.live ? 'true' : null,
-          'aria-label': `Watch ${names.get(set.home)} against ${names.get(set.away)}`,
-          title: `Watch ${names.get(set.home)} against ${names.get(set.away)} in Recharged 1.2: it waits for their next game, then follows each game of the set.`,
+          'data-recorded': recorded ? 'true' : null,
+          'aria-label': recorded ? `Watch ${pair} again` : `Watch ${pair}`,
+          title: recorded
+            ? `Watch ${pair} again in Recharged 1.2: the set's games one after the other, from their replays.`
+            : `Watch ${pair} in Recharged 1.2: it waits for their next game, then follows each game of the set.`,
           style: { left: `${cell.x + BRACKET.width - 13}px`, top: `${cell.y - 11}px` },
           onclick: (event) =>
-            openInRecharged(event.currentTarget, `/admin/api/tournaments/${tournament.id}/sets/${set.id}/watch?as=link`, 'Nobody plays this set now.', 'Watch (file) in the set'),
+            openInRecharged(
+              event.currentTarget,
+              `/admin/api/tournaments/${tournament.id}/sets/${set.id}/watch?as=link`,
+              'Nobody plays this set now, and it has no recording.',
+              'Watch (file) in the set',
+            ),
         },
         icon('watch'),
       );

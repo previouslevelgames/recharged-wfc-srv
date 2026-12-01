@@ -183,6 +183,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         result = app.serve_natneg(natneg, relay) => result?,
         result = app.sample_online() => result?,
         result = app.find_replay_players() => result?,
+        result = app.record_sets() => result?,
     }
     Ok(())
 }

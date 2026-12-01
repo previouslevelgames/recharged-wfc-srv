@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.tournament_id, t.name, t.format, t.state AS tournament_state, s.side, s.round,\n                  s.games, s.state, s.home, s.away, s.players_at,\n                  (SELECT max(o.round) FROM tournament_sets o\n                   WHERE o.tournament_id = s.tournament_id AND o.side = s.side) AS \"last_round!\"\n           FROM tournament_sets s JOIN tournaments t USING (tournament_id)\n           WHERE s.tournament_set_id = $1",
+  "query": "SELECT s.tournament_id, t.name, t.format, t.state AS tournament_state, s.side, s.round,\n                  s.games, s.state, s.home, s.away, s.players_at, s.updated_at,\n                  s.recorded_at IS NOT NULL AS \"recorded!\",\n                  (SELECT max(o.round) FROM tournament_sets o\n                   WHERE o.tournament_id = s.tournament_id AND o.side = s.side) AS \"last_round!\"\n           FROM tournament_sets s JOIN tournaments t USING (tournament_id)\n           WHERE s.tournament_set_id = $1",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,23 @@
       },
       {
         "ordinal": 11,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tournament_sets",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "recorded!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
         "name": "last_round!",
         "type_info": "Int4",
         "origin": "Expression"
@@ -148,8 +165,10 @@
       true,
       true,
       true,
+      false,
+      null,
       null
     ]
   },
-  "hash": "ae6588095f73f54b9c7ff2eef90b44c45b47eec0dedaa8de1a87ff8551aa59cd"
+  "hash": "dda86a4e5eab96321aea39f0aa0b03d6d6d29c762166a41d62306d976b73cc5e"
 }

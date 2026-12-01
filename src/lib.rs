@@ -223,6 +223,12 @@ impl App {
         online::run(self.pool.clone(), self.gpcm.clone()).await
     }
 
+    /// Records the tournament sets that are over, every half minute, so that
+    /// their Watch plays them again (docs/tournaments.md, "Watching a set").
+    pub async fn record_sets(&self) -> std::io::Result<()> {
+        profiles::tournaments::watched::run_recorder(self.pool.clone()).await
+    }
+
     /// Works out the top players whose ranked games are kept as replays,
     /// once a minute; without replays, waits for good.
     pub async fn find_replay_players(&self) -> std::io::Result<()> {

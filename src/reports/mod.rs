@@ -562,6 +562,27 @@ async fn receive_skip(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Where a spectator who lost the connection was: `from`, the game it had
+/// last (`<game>` of a match, `<match>.<game>` of a tournament set).
+#[derive(Deserialize)]
+struct WatchQuery {
+    from: Option<String>,
+}
+
+impl WatchQuery {
+    fn game(&self) -> Option<i32> {
+        self.from.as_deref()?.parse().ok().filter(|&game| game >= 1)
+    }
+
+    fn set_game(&self) -> Option<(i64, i32)> {
+        let (match_id, game) = self.from.as_deref()?.split_once('.')?;
+        Some((
+            match_id.parse().ok()?,
+            game.parse().ok().filter(|&game| game >= 1)?,
+        ))
+    }
+}
+
 /// A match as it is played, for a spectator (docs/reports.md, "Live
 /// streams"): frames of its games' streams, one game after another. The
 /// ticket the Matches page of `/admin` handed out comes as `Authorization:
@@ -569,6 +590,7 @@ async fn receive_skip(
 async fn watch_stream(
     State(state): State<ReportsState>,
     Path(match_id): Path<i64>,
+    query: Result<Query<WatchQuery>, QueryRejection>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(streams) = &state.streams else {
@@ -577,8 +599,9 @@ async fn watch_stream(
     if let Some(refused) = refuse_ticket(streams, &headers, match_id) {
         return refused;
     }
-    info!(target: "streams", match_id, "spectator joins");
-    let frames = streams.clone().watch(match_id, state.pool.clone());
+    let from = query.ok().and_then(|Query(query)| query.game());
+    info!(target: "streams", match_id, ?from, "spectator joins");
+    let frames = streams.clone().watch(match_id, state.pool.clone(), from);
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -627,6 +650,7 @@ async fn watch_info(
 async fn watch_set_stream(
     State(state): State<ReportsState>,
     Path(set_id): Path<i64>,
+    query: Result<Query<WatchQuery>, QueryRejection>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(streams) = &state.streams else {
@@ -635,8 +659,11 @@ async fn watch_set_stream(
     if let Some(refused) = refuse_set_ticket(streams, &headers, set_id) {
         return refused;
     }
-    info!(target: "streams", set_id, "spectator joins a tournament set");
-    let frames = streams.clone().watch_set(set_id, state.pool.clone());
+    let from = query.ok().and_then(|Query(query)| query.set_game());
+    info!(target: "streams", set_id, ?from, "spectator joins a tournament set");
+    let frames = streams
+        .clone()
+        .watch_set(set_id, state.pool.clone(), state.replays.clone(), from);
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -854,7 +881,12 @@ impl ReportsState {
             return false;
         }
         match replays
-            .streamed(&self.pool, match_id, report.mode == "ranked")
+            .streamed(
+                &self.pool,
+                match_id,
+                report.profile_id,
+                report.mode == "ranked",
+            )
             .await
         {
             Ok(streamed) => streamed,
@@ -2147,6 +2179,31 @@ mod tests {
                 (streams::FRAME_DATA, b"third".to_vec()),
             ]
         );
+
+        // One who lost the connection in game 2 gets it again from its start
+        // (Recharged takes what it had not), then game 3; one back from a game
+        // the server no longer holds, the latest.
+        let (status, mut back) = server
+            .watch_path(&format!("/api/v1/wfc/streams/{match_id}?from=2"), &ticket)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            frames(&mut back, 5).await,
+            [
+                (streams::FRAME_GAME, 2u32.to_le_bytes().to_vec()),
+                (streams::FRAME_DATA, game2.to_vec()),
+                (streams::FRAME_END, Vec::new()),
+                (streams::FRAME_GAME, 3u32.to_le_bytes().to_vec()),
+                (streams::FRAME_DATA, b"third".to_vec()),
+            ]
+        );
+        let (_, mut gone) = server
+            .watch_path(&format!("/api/v1/wfc/streams/{match_id}?from=9"), &ticket)
+            .await;
+        assert_eq!(
+            frames(&mut gone, 1).await,
+            [(streams::FRAME_GAME, 3u32.to_le_bytes().to_vec())]
+        );
     }
 
     #[sqlx::test]
@@ -2535,6 +2592,26 @@ mod tests {
 
         /// A spectator of tournament set `set_id` with `ticket`.
         async fn watch_set(&self, set_id: i64, ticket: &str) -> (StatusCode, Body) {
+            self.watch_path(&format!("/api/v1/wfc/streams/sets/{set_id}"), ticket)
+                .await
+        }
+
+        /// One who comes back after losing the connection in game `from`
+        /// (`<match>.<game>`).
+        async fn watch_set_from(
+            &self,
+            set_id: i64,
+            ticket: &str,
+            from: &str,
+        ) -> (StatusCode, Body) {
+            self.watch_path(
+                &format!("/api/v1/wfc/streams/sets/{set_id}?from={from}"),
+                ticket,
+            )
+            .await
+        }
+
+        async fn watch_path(&self, path: &str, ticket: &str) -> (StatusCode, Body) {
             let app = router(
                 self.pool.clone(),
                 self.gpcm.clone(),
@@ -2542,7 +2619,7 @@ mod tests {
                 self.streams.clone(),
             )
             .layer(MockConnectInfo(SocketAddr::from(([192, 0, 2, 1], 51000))));
-            let request = Request::get(format!("/api/v1/wfc/streams/sets/{set_id}"))
+            let request = Request::get(path)
                 .header(header::AUTHORIZATION, format!("Bearer {ticket}"))
                 .body(Body::empty())
                 .unwrap();
@@ -2573,12 +2650,42 @@ mod tests {
     }
 
     /// A set stream's game frame: the game's number in the stream, its
-    /// number in the set, and whether the set's away player is at home.
-    fn set_game(followed: u32, number: u32, flipped: bool) -> (u8, Vec<u8>) {
+    /// number in the set, whether the set's away player is at home, and the
+    /// online match and its game.
+    fn set_game(followed: u32, number: u32, flipped: bool, match_id: i64) -> (u8, Vec<u8>) {
+        set_frame(followed, number, u8::from(flipped), match_id)
+    }
+
+    /// The same for a game of the set's recording.
+    fn recorded_game(followed: u32, number: u32, flipped: bool, match_id: i64) -> (u8, Vec<u8>) {
+        set_frame(
+            followed,
+            number,
+            streams::GAME_RECORDED | u8::from(flipped),
+            match_id,
+        )
+    }
+
+    fn set_frame(followed: u32, number: u32, flags: u8, match_id: i64) -> (u8, Vec<u8>) {
         let mut payload = followed.to_le_bytes().to_vec();
         payload.extend_from_slice(&number.to_le_bytes());
-        payload.push(u8::from(flipped));
+        payload.push(flags);
+        payload.extend_from_slice(&match_id.to_le_bytes());
+        payload.extend_from_slice(&1u32.to_le_bytes());
         (streams::FRAME_GAME, payload)
+    }
+
+    /// Reads the rest of a stream: it ends (keepalives only before).
+    async fn ends(body: Body) {
+        let mut chunks = body.into_data_stream();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
+                let chunk = chunk.unwrap();
+                assert_eq!(chunk[0], streams::FRAME_KEEPALIVE);
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream ends");
     }
 
     #[sqlx::test]
@@ -2643,7 +2750,10 @@ mod tests {
         streams.feed(first, 1, 0, b"one").unwrap();
         assert_eq!(
             frames(&mut body, 2).await,
-            [set_game(1, 1, true), (streams::FRAME_DATA, b"one".to_vec())]
+            [
+                set_game(1, 1, true, first),
+                (streams::FRAME_DATA, b"one".to_vec())
+            ]
         );
         streams.end(first, 1);
         server
@@ -2660,7 +2770,7 @@ mod tests {
         assert_eq!(
             frames(&mut body, 2).await,
             [
-                set_game(2, 2, false),
+                set_game(2, 2, false, second),
                 (streams::FRAME_DATA, b"two".to_vec())
             ]
         );
@@ -2685,6 +2795,23 @@ mod tests {
 
         // A spectator who comes now waits for game 3, without the games over.
         let (_, mut late) = server.watch_set(set_id, &ticket).await;
+        // One who lost the connection in game 1 gets it again (Recharged
+        // takes what it had not), and game 2, which it missed.
+        let (status, mut back) = server
+            .watch_set_from(set_id, &ticket, &format!("{first}.1"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            frames(&mut back, 6).await,
+            [
+                set_game(1, 1, true, first),
+                (streams::FRAME_DATA, b"one".to_vec()),
+                (streams::FRAME_END, Vec::new()),
+                set_game(2, 2, false, second),
+                (streams::FRAME_DATA, b"two".to_vec()),
+                (streams::FRAME_END, Vec::new()),
+            ]
+        );
 
         // Game 3 decides it; then the stream is over.
         let third = server.best_of_one(anosch, sam, 1_792_000_300, true).await;
@@ -2692,14 +2819,21 @@ mod tests {
         assert_eq!(
             frames(&mut body, 2).await,
             [
-                set_game(3, 3, true),
+                set_game(3, 3, true, third),
                 (streams::FRAME_DATA, b"three".to_vec())
             ]
         );
         assert_eq!(
             frames(&mut late, 2).await,
             [
-                set_game(1, 3, true),
+                set_game(1, 3, true, third),
+                (streams::FRAME_DATA, b"three".to_vec())
+            ]
+        );
+        assert_eq!(
+            frames(&mut back, 2).await,
+            [
+                set_game(3, 3, true, third),
                 (streams::FRAME_DATA, b"three".to_vec())
             ]
         );
@@ -2725,5 +2859,153 @@ mod tests {
             (&info["over"], info["games"].as_array().unwrap().len()),
             (&json!(true), 3)
         );
+    }
+
+    #[sqlx::test]
+    async fn a_set_over_is_recorded_and_its_watch_plays_its_games_again(pool: PgPool) {
+        // Only ranked games are kept, but a tournament set's games stream and
+        // are kept all the same.
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::Ranked, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let (set_id, _mario, _luigi) = tournament_set(&pool, anosch, sam).await;
+        let mut matches = Vec::new();
+        let mut files = Vec::new();
+        // Luigi (the set's away player) wins game 1 at home, Mario game 2,
+        // Luigi game 3 at home again: 1-2.
+        for (n, (series, sam_home, home, away)) in [
+            (1_792_000_100, true, 3, 1),
+            (1_792_000_200, false, 2, 0),
+            (1_792_000_300, true, 4, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let match_id = server.best_of_one(anosch, sam, series, sam_home).await;
+            let bytes = format!("game {}", n + 1).into_bytes();
+            assert_eq!(
+                server
+                    .stream(ANOSCH_HOME, anosch, series, 1, 0, &bytes)
+                    .await
+                    .0,
+                StatusCode::OK,
+                "a tournament game streams"
+            );
+            server
+                .finish_best_of_one(anosch, sam, series, sam_home, home, away)
+                .await;
+            let file =
+                crate::replays::tests::replay("1.2.0 (abc1234)", 9000 + n as u32, &[n as u8; 64]);
+            assert_eq!(
+                server
+                    .replay(ANOSCH_HOME, anosch, series, 1, file.clone())
+                    .await
+                    .0,
+                StatusCode::OK,
+                "a tournament game's replay is kept"
+            );
+            matches.push(match_id);
+            files.push(file);
+        }
+
+        // Not while the set is still to be finished.
+        use crate::profiles::tournaments::watched;
+        assert!(!watched::record(&pool, set_id).await.unwrap());
+        sqlx::query!(
+            "UPDATE tournament_sets SET state = 'finished', updated_at = now() WHERE tournament_set_id = $1",
+            set_id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // A friendly of the two after the set: not one of its games.
+        let after = server.best_of_one(anosch, sam, 1_792_000_400, false).await;
+        sqlx::query!(
+            "UPDATE online_matches SET started_at = now() + interval '1 minute' WHERE match_id = $1",
+            after
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        server
+            .finish_best_of_one(anosch, sam, 1_792_000_400, false, 9, 0)
+            .await;
+
+        // Its Watch records it (the server would within half a minute), once.
+        let streams = server.streams.clone().unwrap();
+        let ticket = streams.set_ticket(set_id, streams::now());
+        let (status, mut body) = server.watch_set(set_id, &ticket).await;
+        assert_eq!(status, StatusCode::OK);
+        let first = frames(&mut body, 3).await;
+        assert!(!watched::record(&pool, set_id).await.unwrap());
+        let recorded = watched::recorded_games(&pool, set_id).await.unwrap();
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|game| (
+                    game.number,
+                    game.match_id,
+                    game.game,
+                    game.flipped,
+                    game.winner
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (1, Some(matches[0]), Some(1), true, Side::Away),
+                (2, Some(matches[1]), Some(1), false, Side::Home),
+                (3, Some(matches[2]), Some(1), true, Side::Away),
+            ]
+        );
+
+        // Its games again, each whole from its kept replay, then the end.
+        let mut wanted = Vec::new();
+        for (n, (&match_id, file)) in matches.iter().zip(&files).enumerate() {
+            wanted.push(recorded_game(n as u32 + 1, n as u32 + 1, n != 1, match_id));
+            wanted.push((streams::FRAME_REPLAY, file.clone()));
+            wanted.push((streams::FRAME_END, Vec::new()));
+        }
+        let mut seen = first;
+        seen.extend(frames(&mut body, 6).await);
+        assert_eq!(seen, wanted);
+        ends(body).await;
+
+        // Back after a lost connection in game 2: from there.
+        let (_, mut back) = server
+            .watch_set_from(set_id, &ticket, &format!("{}.1", matches[1]))
+            .await;
+        assert_eq!(
+            frames(&mut back, 3).await,
+            [
+                recorded_game(1, 2, false, matches[1]),
+                (streams::FRAME_REPLAY, files[1].clone()),
+                (streams::FRAME_END, Vec::new()),
+            ]
+        );
+
+        // Its info tells the recording: over, three games.
+        let info = server.watch_set_info(set_id, &ticket).await.1;
+        assert_eq!(
+            (&info["over"], &info["state"], &info["games"]),
+            (
+                &json!(true),
+                &json!("finished"),
+                &json!([
+                    {"number": 1, "score": {"home": 1, "away": 3}, "winner": "away"},
+                    {"number": 2, "score": {"home": 2, "away": 0}, "winner": "home"},
+                    {"number": 3, "score": {"home": 0, "away": 4}, "winner": "away"},
+                ])
+            )
+        );
+
+        // Opened again by the organizer: the recording goes.
+        sqlx::query!(
+            "UPDATE tournament_sets SET state = 'ready', recorded_at = NULL WHERE tournament_set_id = $1",
+            set_id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!watched::set(&pool, set_id).await.unwrap().unwrap().recorded);
     }
 }

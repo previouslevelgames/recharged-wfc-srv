@@ -59,6 +59,9 @@ struct ShownSet {
     /// Its players' online matches while it had them (the Matches page's),
     /// the first first: each of its games is one.
     online: Vec<i64>,
+    /// It is over and recorded: the games of its recording that Watch plays
+    /// again (those whose replay the server keeps).
+    recorded: i64,
 }
 
 /// An entrant and the player's name.
@@ -89,10 +92,11 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
                 entrant,
             })
             .collect();
-        let (sets, mut played, mut online) = tokio::try_join!(
+        let (sets, mut played, mut online, recorded) = tokio::try_join!(
             store::sets(pool, tournament.id),
             store::played_games(pool, tournament.id),
             watched::matches_by_set(pool, tournament.id),
+            watched::recordings(pool, tournament.id),
         )?;
         let seeded = entrants
             .iter()
@@ -116,6 +120,7 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
                         .iter()
                         .any(|&(match_id, in_progress)| in_progress && live(match_id)),
                     online: matches.into_iter().map(|(match_id, _)| match_id).collect(),
+                    recorded: recorded.get(&set.id).copied().unwrap_or(0),
                     set,
                 }
             })

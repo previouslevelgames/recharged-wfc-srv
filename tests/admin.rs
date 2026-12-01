@@ -1034,6 +1034,54 @@ async fn a_tournament_set_with_both_players_is_watched_before_its_first_game(poo
             .0,
         401
     );
+
+    // Finished: no Watch until its recording has a game the server keeps the
+    // replay of; then Watch plays it again.
+    sqlx::query("UPDATE tournament_sets SET state = 'finished', updated_at = now() WHERE tournament_set_id = $1")
+        .bind(sets[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let link = format!("{base}/{}/watch?as=link", sets[0]);
+    assert_eq!(browser.send(bearer(&link)).await.0, 404);
+    let played: i64 = sqlx::query_scalar(
+        "INSERT INTO online_matches (release, mode, best_of, state, home_mii, away_mii,
+                                     home_captain, away_captain)
+         VALUES ('R4QP', 'friends', 1, 'finished', 'BKXO', 'nana', 'diddy_kong', 'waluigi')
+         RETURNING match_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO replays (match_id, game, side, file) VALUES ($1, 1, 'home', '2026/12/game.msc');
+         ",
+    )
+    .bind(played)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tournament_set_games
+             (tournament_set_id, number, match_id, game, flipped, home_goals, away_goals, winner, forfeit)
+         VALUES ($1, 1, $2, 1, true, 9, 10, 'away', false)",
+    )
+    .bind(sets[0])
+    .bind(played)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, _, body) = browser.send(bearer("/admin/api/tournaments")).await;
+    assert_eq!(status, 200);
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let shown = &data["content"]["tournaments"][0]["sets"][0];
+    assert_eq!(
+        (&shown["watchable"], &shown["recorded"]),
+        (&serde_json::json!(false), &serde_json::json!(1)),
+        "{body}"
+    );
+    let (status, _, body) = browser.send(bearer(&link)).await;
+    assert_eq!(status, 200, "{body}");
 }
 
 #[tokio::test]

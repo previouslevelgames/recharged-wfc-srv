@@ -2174,6 +2174,17 @@ dialog.set-dialog {
   color: var(--surface);
 }
 
+/* A set over and recorded: Watch plays it again. */
+.bracket-watch[data-recorded="true"] {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.bracket-watch[data-recorded="true"]:hover {
+  background: var(--muted);
+  color: var(--surface);
+}
+
 .set-dialog .set-matches {
   margin: 0;
 }

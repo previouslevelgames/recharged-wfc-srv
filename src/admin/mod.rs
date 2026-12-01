@@ -721,8 +721,29 @@ async fn watch_set_ticket(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    // A set over: Watch plays its recording again (recorded now if the
+    // server has not yet; it does every half minute), if a game of it does.
     if !set.watchable() {
-        return (StatusCode::NOT_FOUND, "Nobody plays this set now.").into_response();
+        let replayable = async {
+            if !set.recorded && !watched::record(&state.pool, set_id).await? {
+                return Ok(0);
+            }
+            watched::replayable(&state.pool, set_id).await
+        };
+        match replayable.await {
+            Ok(0) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "Nobody plays this set now, and it has no recording.",
+                )
+                    .into_response();
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(target: "admin", %error, "database error");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
     }
     let release = match watched::release(&state.pool, &set).await {
         Ok(release) => release,

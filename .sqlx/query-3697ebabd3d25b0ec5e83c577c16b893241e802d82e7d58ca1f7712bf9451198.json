@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_matches SET started_at = now() + interval '1 minute' WHERE match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3697ebabd3d25b0ec5e83c577c16b893241e802d82e7d58ca1f7712bf9451198"
+}

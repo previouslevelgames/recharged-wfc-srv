@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tournament_sets SET state = $2, home = $3, away = $4, decided_by = $5,\n                        winner = $6, updated_at = now(),\n                        home_wins = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)\n                                         THEN NULL ELSE home_wins END,\n                        away_wins = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)\n                                         THEN NULL ELSE away_wins END,\n                        resume = CASE WHEN (home, away) IS DISTINCT FROM ($3, $4)\n                                      THEN NULL ELSE resume END,\n                        players_at = CASE\n                            WHEN $3::bigint IS NULL OR $4::bigint IS NULL THEN NULL\n                            WHEN (home, away) IS DISTINCT FROM ($3, $4) THEN now()\n                            ELSE players_at END,\n                        recorded_at = CASE\n                            WHEN $2 IN ('finished', 'void') AND (home, away) IS NOT DISTINCT FROM ($3, $4)\n                            THEN recorded_at END\n                 WHERE tournament_set_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c110a435bef3da2b4c420bc65bff270a5a1f25a31bdd486ea7908d7a61f8799a"
+}
