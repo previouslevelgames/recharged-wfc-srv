@@ -737,7 +737,11 @@ pub async fn cancel(
 
 /// `player_id` presses (or takes back) Ready to play! in the launcher. Once
 /// both are ready the set goes (`go_at`); taking it back before the games
-/// met sets it back.
+/// met sets it back. So does taking it back after the games met, as long as
+/// no game of the set began (neither player's game reported a match since
+/// they met, and no series was reported): a game that stopped on its way to
+/// the match (a popup during the search or the draft) lets the other game
+/// leave its search at once.
 pub async fn ready_to_play(
     pool: &PgPool,
     match_id: i64,
@@ -757,9 +761,19 @@ pub async fn ready_to_play(
              go_at = CASE WHEN (CASE WHEN home = $2 THEN $3 ELSE home_ready_at IS NOT NULL END)
                            AND (CASE WHEN away = $2 THEN $3 ELSE away_ready_at IS NOT NULL END)
                           THEN coalesce(go_at, now()) END,
+             playing_at = NULL,
              updated_at = now()
          WHERE match_id = $1 AND (home = $2 OR away = $2)
-           AND state = 'accepted' AND playing_at IS NULL",
+           AND state = 'accepted'
+           AND (playing_at IS NULL
+                OR NOT $3
+                   AND NOT EXISTS (
+                       SELECT 1 FROM match_reports WHERE match_reports.match_id = matches.match_id)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM online_match_sides s
+                       JOIN player_wfc_profiles bound ON bound.profile_id = s.profile_id
+                       WHERE bound.player_id IN (matches.home, matches.away)
+                         AND s.opened_at >= matches.playing_at))",
         match_id,
         player_id,
         ready,
@@ -1654,7 +1668,96 @@ mod tests {
             get(&pool, found.id, mario).await.unwrap().unwrap().stage(),
             "playing"
         );
-        // Playing: Ready to play! no longer changes anything.
+        // Playing: pressing Ready to play! again changes nothing (taking it
+        // back: a_game_that_stops_on_its_way_to_the_match_sets_the_set_back).
+        assert_eq!(
+            ready_to_play(&pool, found.id, bowser, true).await.unwrap(),
+            Err(Refusal::State("playing".into()))
+        );
+    }
+
+    /// The WFC profile `player_id`'s game logs in as (user `user_id`'s).
+    async fn game_profile(pool: &PgPool, player_id: i64, user_id: i64) -> i32 {
+        crate::accounts::log_in(pool, user_id).await.unwrap();
+        let profile =
+            crate::accounts::profile_login(pool, user_id, "R4QEaaaaaaa", Some("Mii"), "10.0.0.1")
+                .await
+                .unwrap()
+                .profile_id;
+        players::bind_wfc(pool, player_id, profile).await.unwrap();
+        profile
+    }
+
+    /// `profile`'s game reported the start of a match `seconds` ago.
+    async fn match_started(pool: &PgPool, profile: i32, seconds: f64) {
+        let id = sqlx::query_scalar!(
+            "INSERT INTO online_matches (release, mode, best_of, home_mii, away_mii, home_captain,
+                                         away_captain, started_at)
+             VALUES ('R4QE', 'ranked', 1, 'A', 'B', 'mario', 'bowser', now() - make_interval(secs => $1))
+             RETURNING match_id",
+            seconds,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,
+                                             home_captain, away_captain, release, opened_at)
+             VALUES ($1, 'home', $2, $1, 'A', 'B', 'mario', 'bowser', 'R4QE',
+                     now() - make_interval(secs => $3))",
+            id,
+            profile,
+            seconds,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_game_that_stops_on_its_way_to_the_match_sets_the_set_back(pool: PgPool) {
+        let (found, mario, bowser) = playing_set(&pool).await;
+        // Mario's game played a match an hour ago, long before this set's
+        // games met: no game of the set began.
+        let profile = game_profile(&pool, mario, 1).await;
+        match_started(&pool, profile, 3600.0).await;
+        // Bowser's game stopped on its way to the match (a popup in the
+        // search or the draft): its Ready to play! is taken back and the set
+        // is open again, so Mario's game leaves its search.
+        let back = ready_to_play(&pool, found.id, bowser, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.stage(), "open");
+        assert_eq!((back.go_at, back.playing_at), (None, None));
+        assert!(back.ready_at[0].is_some() && back.ready_at[1].is_none());
+        // Ready again: the games meet again.
+        let again = ready_to_play(&pool, found.id, bowser, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.stage(), "go");
+        game_ready(&pool, found.id, 1, true).await.unwrap();
+        assert_eq!(
+            get(&pool, found.id, mario).await.unwrap().unwrap().stage(),
+            "playing"
+        );
+        // A game of the set began (Mario's game reported its match): the
+        // reports and the sweep end the set, not Ready to play!.
+        match_started(&pool, profile, 0.0).await;
+        assert_eq!(
+            ready_to_play(&pool, found.id, bowser, false).await.unwrap(),
+            Err(Refusal::State("playing".into()))
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_reported_set_keeps_playing(pool: PgPool) {
+        let (found, mario, bowser) = playing_set(&pool).await;
+        report(&pool, found.id, mario, &[game(1, 0)])
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             ready_to_play(&pool, found.id, bowser, false).await.unwrap(),
             Err(Refusal::State("playing".into()))
