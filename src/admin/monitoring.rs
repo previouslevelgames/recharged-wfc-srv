@@ -1074,14 +1074,18 @@ mod tests {
         away.steps[1] = step(4812, &[1, 9, 3]);
 
         let body = home.encode();
-        dossiers::store(&pool, &home, &body).await.unwrap();
+        dossiers::store(&pool, &home, &body, "203.0.113.4")
+            .await
+            .unwrap();
         let monitoring = read(&pool, &gpcm(&pool)).await.unwrap();
         let desync = &monitoring.desyncs[0];
         assert!(desync.home.is_some() && desync.away.is_none());
         assert_eq!(desync.kind, None);
         assert!(monitoring.divergences.is_empty());
 
-        dossiers::store(&pool, &away, &away.encode()).await.unwrap();
+        dossiers::store(&pool, &away, &away.encode(), "198.51.100.7")
+            .await
+            .unwrap();
         let monitoring = read(&pool, &gpcm(&pool)).await.unwrap();
         assert_eq!(monitoring.desyncs.len(), 1);
         let desync = &monitoring.desyncs[0];

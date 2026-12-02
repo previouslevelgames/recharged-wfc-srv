@@ -1327,7 +1327,7 @@ mod tests {
         for (side, (profile_id, series)) in Side::BOTH.into_iter().zip(profiles) {
             let mut dossier = crate::reports::dossiers::tests::dossier(side);
             (dossier.profile_id, dossier.series) = (profile_id, series);
-            crate::reports::dossiers::store(&pool, &dossier, &dossier.encode())
+            crate::reports::dossiers::store(&pool, &dossier, &dossier.encode(), "203.0.113.4")
                 .await
                 .unwrap();
         }

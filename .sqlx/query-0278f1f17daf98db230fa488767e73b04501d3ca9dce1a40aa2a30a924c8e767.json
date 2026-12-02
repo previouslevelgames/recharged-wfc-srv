@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                   count(*) FILTER (WHERE profile_id = $1) AS \"profile!\",\n                   coalesce(sum(octet_length(body)) FILTER (WHERE profile_id = $1), 0)::bigint\n                       AS \"profile_bytes!\",\n                   count(*) FILTER (WHERE address = $2) AS \"address!\",\n                   coalesce(sum(octet_length(body)) FILTER (WHERE address = $2), 0)::bigint\n                       AS \"address_bytes!\",\n                   coalesce(sum(octet_length(body)), 0)::bigint AS \"bytes!\"\n               FROM desync_dossiers\n               WHERE received_at > now() - interval '1 day'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "profile_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "address!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "address_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0278f1f17daf98db230fa488767e73b04501d3ca9dce1a40aa2a30a924c8e767"
+}

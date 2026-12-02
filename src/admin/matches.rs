@@ -989,10 +989,12 @@ pub(crate) mod tests {
 
         let mut home = dossier(Side::Home);
         (home.profile_id, home.series) = (games.anosch, 1);
-        dossiers::store(&pool, &home, &home.encode()).await.unwrap();
+        dossiers::store(&pool, &home, &home.encode(), "203.0.113.4")
+            .await
+            .unwrap();
         let mut elsewhere = dossier(Side::Home);
         (elsewhere.profile_id, elsewhere.series) = (games.anosch, 3);
-        dossiers::store(&pool, &elsewhere, &elsewhere.encode())
+        dossiers::store(&pool, &elsewhere, &elsewhere.encode(), "203.0.113.4")
             .await
             .unwrap();
 

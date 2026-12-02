@@ -312,7 +312,10 @@ bytes in memory. A dossier counts only from its profile's login ([Trust](#trust)
 a series the profile reported, on the side it played: the server keeps it
 with that match, one per game and side, 20 per profile a day and 2 MiB of
 them (about 20 of a usual size, 8 of the largest), for 14 days
-(`desync_dossiers`). Once both sides' of a game are in, it compares them at the
+(`desync_dossiers`). As profiles cost nothing to make, an address sends at
+most twice that a day whatever its profiles (two players of one home), and
+the server takes 64 MiB of dossiers a day from all of them: 896 MiB at most
+over the 14 days. Once both sides' of a game are in, it compares them at the
 steps both list, from the earliest, and keeps the first field that differs
 (`desync_divergences`).
 
@@ -363,7 +366,7 @@ side's module of its build:
 | 403 | `{"error": "profile not logged in from this address"}` | the game sends it again with its next series |
 | 413 | `{"error": "..."}` | too big: the game deletes it |
 | 422 | `{"error": "no such series"}` | not a series the profile played, or not on that side: the game deletes it |
-| 429 | `{"error": "too many dossiers from this profile"}` | the game sends it again later |
+| 429 | `{"error": "too many dossiers from this profile"}`, `"... from this address"` or `"... today"` | the game sends it again later |
 
 A server from before answers 404: the game keeps its dossiers and sends none
 for the rest of the run.

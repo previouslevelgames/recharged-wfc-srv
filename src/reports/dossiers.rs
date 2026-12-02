@@ -1651,6 +1651,14 @@ pub const PER_DAY: i64 = 20;
 /// about 300 fields, 45 to 80 KB), or 8 of the largest. A profile holds 28
 /// MiB at most over [`KEPT_DAYS`], not 72.
 pub const BYTES_PER_DAY: i64 = 2 * 1024 * 1024;
+/// An address's dossiers at most a day, whatever profiles sent them: profiles
+/// cost nothing to make. Two players of one home, both sides of a desync.
+pub const ADDRESS_PER_DAY: i64 = 2 * PER_DAY;
+/// And their bytes.
+pub const ADDRESS_BYTES_PER_DAY: i64 = 2 * BYTES_PER_DAY;
+/// All dossiers' bytes at most a day, whatever their addresses: the server
+/// holds 896 MiB of them at most over [`KEPT_DAYS`].
+pub const SERVER_BYTES_PER_DAY: i64 = 64 * 1024 * 1024;
 
 /// What became of a dossier.
 pub enum Stored {
@@ -1663,13 +1671,39 @@ pub enum Stored {
     NoSeries,
     /// Its profile played the series on the other side.
     WrongSide,
-    /// Its profile sent [`PER_DAY`] already, or [`BYTES_PER_DAY`] with it.
-    TooMany,
+    /// A day's share of dossiers is used up.
+    TooMany(Quota),
 }
 
-/// Keeps `dossier` (whose bytes are `body`) with its series' match and, when
-/// the other side's of the game is in, where they diverge.
-pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stored, sqlx::Error> {
+/// Whose day's share of dossiers a refused one would go over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quota {
+    /// Its profile's: [`PER_DAY`] dossiers, or [`BYTES_PER_DAY`].
+    Profile,
+    /// Its address's: [`ADDRESS_PER_DAY`], or [`ADDRESS_BYTES_PER_DAY`].
+    Address,
+    /// The server's: [`SERVER_BYTES_PER_DAY`].
+    Server,
+}
+
+impl Quota {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "too many dossiers from this profile",
+            Self::Address => "too many dossiers from this address",
+            Self::Server => "too many dossiers today",
+        }
+    }
+}
+
+/// Keeps `dossier` (whose bytes are `body`, from `address`) with its series'
+/// match and, when the other side's of the game is in, where they diverge.
+pub async fn store(
+    pool: &PgPool,
+    dossier: &Dossier,
+    body: &[u8],
+    address: &str,
+) -> Result<Stored, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query!(
         "DELETE FROM desync_dossiers WHERE received_at < now() - make_interval(days => $1)",
@@ -1704,8 +1738,9 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
 
     let inserted = sqlx::query!(
         "INSERT INTO desync_dossiers
-             (match_id, side, game, profile_id, release, build, platform, frame, written_at, body)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10)
+             (match_id, side, game, profile_id, release, build, platform, frame, written_at, body,
+              address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10, $11)
          ON CONFLICT DO NOTHING",
         match_id,
         dossier.side.as_str(),
@@ -1717,6 +1752,7 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
         dossier.frame as i32,
         dossier.written_at as f64,
         body,
+        address,
     )
     .execute(&mut *tx)
     .await?
@@ -1725,16 +1761,33 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
     // A dossier sent again (its answer was lost) is not counted twice.
     if inserted {
         let today = sqlx::query!(
-            r#"SELECT count(*) AS "count!", coalesce(sum(octet_length(body)), 0)::bigint AS "bytes!"
+            r#"SELECT
+                   count(*) FILTER (WHERE profile_id = $1) AS "profile!",
+                   coalesce(sum(octet_length(body)) FILTER (WHERE profile_id = $1), 0)::bigint
+                       AS "profile_bytes!",
+                   count(*) FILTER (WHERE address = $2) AS "address!",
+                   coalesce(sum(octet_length(body)) FILTER (WHERE address = $2), 0)::bigint
+                       AS "address_bytes!",
+                   coalesce(sum(octet_length(body)), 0)::bigint AS "bytes!"
                FROM desync_dossiers
-               WHERE profile_id = $1 AND received_at > now() - interval '1 day'"#,
+               WHERE received_at > now() - interval '1 day'"#,
             dossier.profile_id,
+            address,
         )
         .fetch_one(&mut *tx)
         .await?;
         // This one included: dropping the transaction takes it back.
-        if today.count > PER_DAY || today.bytes > BYTES_PER_DAY {
-            return Ok(Stored::TooMany);
+        let over = if today.profile > PER_DAY || today.profile_bytes > BYTES_PER_DAY {
+            Some(Quota::Profile)
+        } else if today.address > ADDRESS_PER_DAY || today.address_bytes > ADDRESS_BYTES_PER_DAY {
+            Some(Quota::Address)
+        } else if today.bytes > SERVER_BYTES_PER_DAY {
+            Some(Quota::Server)
+        } else {
+            None
+        };
+        if let Some(quota) = over {
+            return Ok(Stored::TooMany(quota));
         }
     }
 
