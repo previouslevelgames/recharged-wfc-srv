@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.external_id AS \"id!\", i.username AS \"name!\" FROM player_identities i\n           WHERE i.provider = 'discord' AND lower(i.username) = lower($1)\n           UNION ALL\n           SELECT i.external_id, p.display_name FROM players p\n           JOIN player_identities i ON i.player_id = p.player_id AND i.provider = 'discord'\n           WHERE lower(p.display_name) = lower($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "1ac888222623df2eee2c5a6e2376c0df6e329823fb6764e5153bbc889d538cec"
+}

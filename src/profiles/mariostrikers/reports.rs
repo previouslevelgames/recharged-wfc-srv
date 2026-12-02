@@ -652,6 +652,40 @@ mod tests {
         assert_eq!(sent.lock().unwrap().len(), 3);
     }
 
+    /// The loop itself for a few seconds (its first tick is at once): how
+    /// many reports the site was sent, how many rows were made.
+    async fn run_a_while(pool: &PgPool) -> (usize, usize) {
+        let (site, sent) = site(vec![taken(true)]).await;
+        let running = tokio::spawn(run(site, pool.clone()));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        running.abort();
+        let sent = sent.lock().unwrap().len();
+        (sent, rows(pool).await.len())
+    }
+
+    #[sqlx::test]
+    async fn switched_off_nothing_goes(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        played(&pool, (birnen, kiki), "ranked", "finished", (2, 1), 5.0).await;
+
+        // Never switched on.
+        assert_eq!(run_a_while(&pool).await, (0, 0));
+        // Switched on, then off again.
+        switched_on(&pool, 60.0).await;
+        switches::set(
+            &pool,
+            switches::MARIOSTRIKERS_REPORTS,
+            false,
+            "owner@example.com",
+        )
+        .await
+        .unwrap();
+        assert_eq!(run_a_while(&pool).await, (0, 0));
+        // On, the same match goes: the loop had the time to send it.
+        switched_on(&pool, 60.0).await;
+        assert_eq!(run_a_while(&pool).await, (1, 1));
+    }
+
     #[test]
     fn a_report_is_what_the_site_takes() {
         let started = time::macros::datetime!(2026-11-27 23:59:30.5 +01:00);

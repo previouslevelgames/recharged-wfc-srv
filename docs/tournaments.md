@@ -17,6 +17,19 @@ for tests on one machine. Anybody else is answered 403
 READY, and the tournament's page says `"eligible": false, "reason":
 "discord_required"`.
 
+## Entering players
+
+An admin may enter players too, while it takes entries (even once
+`registration_ends_at` passed), by their Discord accounts: for those who
+signed up elsewhere, as on a Discord server. Each is given as a Discord id
+or mention (`<@id>`), a Discord username or a name a player has here, or a
+name on mariostrikers.gg's ladder (whose rows say their Discord account).
+A Discord account whose player is here joins at once; one nobody signed in
+with yet waits (`tournament_invites`) and its player joins the first time
+they are seen (any request about matches or tournaments), in the order the
+admin entered them. Waiting places count toward `max_entrants`. Those who
+haven't come when it starts don't play, and are forgotten.
+
 ## A tournament
 
 | Field | |
@@ -137,7 +150,12 @@ with `name`, `format`, `rule_set` (an id), `best_of`, `semifinals_best_of`,
 (`POST …/<id>/cancel`), disqualifies an entrant (`POST
 …/<id>/entrants/<player>/drop`), and decides a set (`POST
 …/<id>/sets/<set>/decide` with `{"winner": <player id>}`, or `null` to have
-it played again). A finished set can be changed until a set after it has a
+it played again), enters players (`POST …/<id>/entrants` with `{"players":
+[...]}`, see "Entering players": each line answers `{"line", "outcome",
+"name", "message"}`, `outcome` being `joined`, `invited` (waits for their
+first sign-in), `already`, `unknown`, `ambiguous` (more than one has the
+name: give the id) or `refused` (it is full)) and takes back one still
+waiting (`DELETE …/<id>/invites/<discord id>`). A finished set can be changed until a set after it has a
 result; calling off a tournament ends its open matches, and nobody plays its
 sets not played yet.
 
@@ -145,7 +163,9 @@ While it takes entries the page lists its entrants in the seeds the admin
 gives them: each row's arrows move a player a seed up or down (the order
 stays while the page is open; players who join later go last), **Start in
 this order** starts it with those seeds, **Start** in the order they joined
-and **Start shuffled** at random.
+and **Start shuffled** at random. **Add players** enters players by their
+Discord accounts, one per line; those still waiting for their first sign-in
+are listed under the entrants, each with Remove.
 
 A player still in a tournament open or running (not left) can't be deleted,
 nor merged with a player in the same one: take them out of it first. Merged,

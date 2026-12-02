@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH seated AS (\n             DELETE FROM tournament_invites i USING player_identities p\n             WHERE i.tournament_id = $1 AND p.provider = 'discord' AND p.external_id = i.discord_id\n             RETURNING p.player_id, i.invited_at)\n         INSERT INTO tournament_entrants (tournament_id, player_id, joined_at)\n         SELECT $1, player_id, invited_at FROM seated\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f1c44f07d57f62a99e47a9c0051ac5c2e9df3b60360c94b31cd152dedc5d278"
+}

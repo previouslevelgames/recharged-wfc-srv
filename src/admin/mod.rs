@@ -228,6 +228,14 @@ pub(crate) fn router(
             post(tournaments::cancel),
         )
         .route(
+            "/admin/api/tournaments/{id}/entrants",
+            post(tournaments::enter),
+        )
+        .route(
+            "/admin/api/tournaments/{id}/invites/{discord_id}",
+            delete(tournaments::uninvite),
+        )
+        .route(
             "/admin/api/tournaments/{id}/entrants/{player}/drop",
             post(tournaments::drop_entrant),
         )

@@ -97,6 +97,29 @@ pub struct Entrant {
     pub place: Option<i32>,
 }
 
+/// A Discord account an admin entered in a tournament open for entries
+/// whose player hasn't come yet: they take their place among the entrants
+/// the first time a player with it is seen ([`seat_invited`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Invite {
+    pub discord_id: String,
+    /// What the admin knew them by.
+    pub name: String,
+    #[serde(with = "time::serde::timestamp")]
+    pub invited_at: OffsetDateTime,
+}
+
+/// What became of a Discord account an admin entered ([`enter`]).
+#[derive(Debug, PartialEq)]
+pub enum Entered {
+    /// Its player is an entrant now.
+    Joined(i64),
+    /// Nobody signed in with it yet: they will be one when they do.
+    Invited,
+    /// It was in already, or waits already.
+    Already,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Set {
     pub id: i64,
@@ -620,6 +643,7 @@ pub async fn join(
     if state != "registration" {
         return Ok(Err(Refusal::State(state)));
     }
+    seat(&mut transaction, id).await?;
     let closed = sqlx::query_scalar!(
         r#"SELECT coalesce(registration_ends_at <= now(), false) AS "closed!"
            FROM tournaments WHERE tournament_id = $1"#,
@@ -630,14 +654,7 @@ pub async fn join(
     if closed {
         return Ok(Err(Refusal::Closed));
     }
-    let count = sqlx::query_scalar!(
-        "SELECT count(*) AS \"count!\" FROM tournament_entrants WHERE tournament_id = $1",
-        id,
-    )
-    .fetch_one(&mut *transaction)
-    .await?;
-    let most = max.map_or(bracket::MAX_ENTRANTS as i64, i64::from);
-    if count >= most {
+    if full(&mut transaction, id, max).await? {
         return Ok(Err(Refusal::Full));
     }
     let joined = sqlx::query!(
@@ -654,6 +671,173 @@ pub async fn join(
     }
     transaction.commit().await?;
     Ok(Ok(()))
+}
+
+/// Whether a tournament takes no more entrants: its entrants and the
+/// Discord accounts waiting for their place fill it.
+async fn full(
+    transaction: &mut Transaction<'_, Postgres>,
+    id: i64,
+    max: Option<i32>,
+) -> Result<bool, sqlx::Error> {
+    let taken = sqlx::query_scalar!(
+        r#"SELECT (SELECT count(*) FROM tournament_entrants WHERE tournament_id = $1)
+                + (SELECT count(*) FROM tournament_invites WHERE tournament_id = $1) AS "taken!""#,
+        id,
+    )
+    .fetch_one(&mut **transaction)
+    .await?;
+    Ok(taken >= max.map_or(bracket::MAX_ENTRANTS as i64, i64::from))
+}
+
+/// An admin enters the Discord account `discord_id` (known to them as
+/// `name`) in a tournament open for entries, even after its entries closed:
+/// its player joins, or takes their place the first time they are seen.
+pub async fn enter(
+    pool: &PgPool,
+    id: i64,
+    discord_id: &str,
+    name: &str,
+) -> Result<Result<Entered, Refusal>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some((state, _, max)) = lock(&mut transaction, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if state != "registration" {
+        return Ok(Err(Refusal::State(state)));
+    }
+    let player_id = sqlx::query_scalar!(
+        "SELECT player_id FROM player_identities WHERE provider = 'discord' AND external_id = $1",
+        discord_id,
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let already = match player_id {
+        Some(player_id) => {
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM tournament_entrants
+                                  WHERE tournament_id = $1 AND player_id = $2) AS "in!""#,
+                id,
+                player_id,
+            )
+            .fetch_one(&mut *transaction)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM tournament_invites
+                                  WHERE tournament_id = $1 AND discord_id = $2) AS "in!""#,
+                id,
+                discord_id,
+            )
+            .fetch_one(&mut *transaction)
+            .await?
+        }
+    };
+    if already {
+        return Ok(Ok(Entered::Already));
+    }
+    if full(&mut transaction, id, max).await? {
+        return Ok(Err(Refusal::Full));
+    }
+    let entered = match player_id {
+        Some(player_id) => {
+            sqlx::query!(
+                "INSERT INTO tournament_entrants (tournament_id, player_id) VALUES ($1, $2)",
+                id,
+                player_id,
+            )
+            .execute(&mut *transaction)
+            .await?;
+            Entered::Joined(player_id)
+        }
+        None => {
+            sqlx::query!(
+                "INSERT INTO tournament_invites (tournament_id, discord_id, name) VALUES ($1, $2, $3)",
+                id,
+                discord_id,
+                name,
+            )
+            .execute(&mut *transaction)
+            .await?;
+            Entered::Invited
+        }
+    };
+    transaction.commit().await?;
+    Ok(Ok(entered))
+}
+
+/// The Discord accounts waiting for their place in a tournament, in the
+/// order they were entered.
+pub async fn invites(pool: &PgPool, id: i64) -> Result<Vec<Invite>, sqlx::Error> {
+    sqlx::query_as!(
+        Invite,
+        "SELECT discord_id, name, invited_at FROM tournament_invites
+         WHERE tournament_id = $1 ORDER BY invited_at, discord_id",
+        id,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// An admin takes back a Discord account still waiting for its place.
+pub async fn uninvite(
+    pool: &PgPool,
+    id: i64,
+    discord_id: &str,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let gone = sqlx::query!(
+        "DELETE FROM tournament_invites WHERE tournament_id = $1 AND discord_id = $2",
+        id,
+        discord_id,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(if gone == 0 {
+        Err(Refusal::NotIn)
+    } else {
+        Ok(())
+    })
+}
+
+/// The Discord accounts entered by an admin whose player is here now take
+/// their places, in the tournaments still open for entries.
+pub async fn seat_invited(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let waiting = sqlx::query_scalar!(
+        "SELECT DISTINCT i.tournament_id FROM tournament_invites i
+         JOIN player_identities p ON p.provider = 'discord' AND p.external_id = i.discord_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for id in waiting {
+        let mut transaction = pool.begin().await?;
+        if let Some((state, _, _)) = lock(&mut transaction, id).await?
+            && state == "registration"
+        {
+            seat(&mut transaction, id).await?;
+        }
+        transaction.commit().await?;
+    }
+    Ok(())
+}
+
+/// [`seat_invited`] for one tournament, locked and open for entries: each
+/// joins when they were entered.
+async fn seat(transaction: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "WITH seated AS (
+             DELETE FROM tournament_invites i USING player_identities p
+             WHERE i.tournament_id = $1 AND p.provider = 'discord' AND p.external_id = i.discord_id
+             RETURNING p.player_id, i.invited_at)
+         INSERT INTO tournament_entrants (tournament_id, player_id, joined_at)
+         SELECT $1, player_id, invited_at FROM seated
+         ON CONFLICT DO NOTHING",
+        id,
+    )
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 /// Whether `player_id` is in a tournament open for entries or running (and
@@ -731,6 +915,14 @@ pub async fn start(
     if state != "registration" {
         return Ok(Err(Refusal::State(state)));
     }
+    // Whoever is here by now plays; who never came doesn't.
+    seat(&mut transaction, id).await?;
+    sqlx::query!(
+        "DELETE FROM tournament_invites WHERE tournament_id = $1",
+        id
+    )
+    .execute(&mut *transaction)
+    .await?;
     let mut players = sqlx::query_scalar!(
         r#"SELECT player_id AS "player_id!" FROM tournament_entrants
            WHERE tournament_id = $1 AND player_id IS NOT NULL
@@ -1733,6 +1925,79 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(join(&pool, other, peach).await.unwrap(), Err(Refusal::Full));
+    }
+
+    async fn discord_player(pool: &PgPool, name: &str, discord_id: &str) -> i64 {
+        players::sign_in(
+            pool,
+            &Identity {
+                provider: "discord",
+                external_id: discord_id,
+                username: &name.to_lowercase(),
+                display_name: name,
+                avatar_url: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn an_admin_enters_discord_accounts(pool: PgPool) {
+        let (id, p) = tournament(&pool, Format::Single, &["Mario"]).await;
+        let luigi = discord_player(&pool, "Luigi", "111").await;
+        let entered = |discord_id: &'static str| enter(&pool, id, discord_id, discord_id);
+        assert_eq!(entered("111").await.unwrap(), Ok(Entered::Joined(luigi)));
+        assert_eq!(entered("111").await.unwrap(), Ok(Entered::Already));
+        // Nobody signed in with it yet: it waits for them.
+        assert_eq!(entered("222").await.unwrap(), Ok(Entered::Invited));
+        assert_eq!(entered("222").await.unwrap(), Ok(Entered::Already));
+        assert_eq!(entrants(&pool, id).await.unwrap().len(), 2);
+        // A place waiting is taken.
+        sqlx::query!(
+            "UPDATE tournaments SET max_entrants = 3 WHERE tournament_id = $1",
+            id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(entered("333").await.unwrap(), Err(Refusal::Full));
+        let yoshi = player(&pool, "Yoshi").await;
+        assert_eq!(join(&pool, id, yoshi).await.unwrap(), Err(Refusal::Full));
+        assert_eq!(uninvite(&pool, id, "222").await.unwrap(), Ok(()));
+        assert_eq!(
+            uninvite(&pool, id, "222").await.unwrap(),
+            Err(Refusal::NotIn)
+        );
+        assert_eq!(entered("222").await.unwrap(), Ok(Entered::Invited));
+        let waiting = invites(&pool, id).await.unwrap();
+        assert_eq!(waiting.len(), 1);
+        // Once seen, they join in the order they were entered.
+        let peach = discord_player(&pool, "Peach", "222").await;
+        seat_invited(&pool).await.unwrap();
+        assert!(invites(&pool, id).await.unwrap().is_empty());
+        let joined = entrants(&pool, id).await.unwrap();
+        assert_eq!(
+            joined.iter().map(|e| e.player_id).collect::<Vec<_>>(),
+            [Some(p[0]), Some(luigi), Some(peach)]
+        );
+        assert_eq!(joined[2].joined_at, waiting[0].invited_at);
+        // Who never came doesn't play.
+        sqlx::query!(
+            "UPDATE tournaments SET max_entrants = NULL WHERE tournament_id = $1",
+            id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(entered("444").await.unwrap(), Ok(Entered::Invited));
+        start(&pool, id, Seeding::Joined).await.unwrap().unwrap();
+        assert!(invites(&pool, id).await.unwrap().is_empty());
+        assert_eq!(entrants(&pool, id).await.unwrap().len(), 3);
+        assert_eq!(
+            entered("555").await.unwrap(),
+            Err(Refusal::State("running".into()))
+        );
     }
 
     #[sqlx::test]

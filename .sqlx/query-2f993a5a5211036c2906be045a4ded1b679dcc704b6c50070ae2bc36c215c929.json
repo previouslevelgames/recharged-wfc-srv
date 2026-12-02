@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM tournament_invites WHERE tournament_id = $1 AND discord_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f993a5a5211036c2906be045a4ded1b679dcc704b6c50070ae2bc36c215c929"
+}

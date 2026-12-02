@@ -147,6 +147,21 @@ async fn seed(pool: &PgPool) {
     tournament(pool, "Ash Open", Format::SingleAsh, 12, Some(7)).await;
     // One still taking entries, for the seeds the admin gives.
     tournament(pool, "Spring Open", Format::Single, 6, None).await;
+    // Two entered by their Discord accounts who never signed in here.
+    let spring: i64 =
+        sqlx::query_scalar("SELECT tournament_id FROM tournaments WHERE name = 'Spring Open'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    for (discord_id, name) in [
+        ("402081736271085570", "kirbo_fan"),
+        ("551209847316217856", "Tekko"),
+    ] {
+        store::enter(pool, spring, discord_id, name)
+            .await
+            .unwrap()
+            .unwrap();
+    }
     // Finished sets recorded, for their Replay.
     recordings(pool, "Winter Cup").await;
     recordings(pool, "Ash Open").await;

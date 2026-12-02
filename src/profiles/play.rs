@@ -1044,6 +1044,11 @@ impl ProfilesState {
                 .await
                 .map_err(database_error)?,
         );
+        // Players an admin entered in a tournament take their places once
+        // they are here.
+        super::tournaments::store::seat_invited(&self.pool)
+            .await
+            .map_err(database_error)?;
         // Searches ask their next player.
         search::advance(&self.pool, &self.busy_profiles())
             .await
