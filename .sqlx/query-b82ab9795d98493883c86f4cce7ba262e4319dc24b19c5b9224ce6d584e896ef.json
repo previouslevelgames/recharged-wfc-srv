@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,\n                                             home_captain, away_captain, release, opened_at)\n             VALUES ($1, 'home', $2, $1, 'A', 'B', 'mario', 'bowser', 'R4QE',\n                     now() - make_interval(secs => $3))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b82ab9795d98493883c86f4cce7ba262e4319dc24b19c5b9224ce6d584e896ef"
+}

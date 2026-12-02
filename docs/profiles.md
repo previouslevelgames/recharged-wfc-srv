@@ -919,6 +919,12 @@ still work:
   challenger's, the set goes at once. Either may take theirs back before
   the games met (`open`) and press it again; their game, if it said it is
   ready, then counts as not ready until it says so again.
+- From 1.3.15 taking it back after the games met sets the set back too, as
+  long as no game of it began (neither player's game reported a match since
+  they met, and no series was reported): a game that stopped on its way to
+  the match (a popup in the search or the draft) lets the other game leave
+  its search at once, instead of searching until the set is broken off.
+  Once a game began, the reports and the rules below end the set.
 - A set whose games haven't met 5 minutes after the go waits for Ready to
   play! again.
 - A set that stopped before its games met (`open`: a player took Ready to
