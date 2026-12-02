@@ -321,7 +321,9 @@ async fn series(games: &Games, series: i64, systems: [System; 2]) -> (Dossier, D
 async fn send(pool: &PgPool, dossiers: &[Dossier]) {
     for dossier in dossiers {
         let body = dossier.encode();
-        dossiers::store(pool, dossier, &body).await.unwrap();
+        dossiers::store(pool, dossier, &body, "preview")
+            .await
+            .unwrap();
     }
 }
 

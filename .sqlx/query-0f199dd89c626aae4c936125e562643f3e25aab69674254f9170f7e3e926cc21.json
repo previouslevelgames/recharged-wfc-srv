@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH m AS (\n                 INSERT INTO online_matches (release, mode, best_of, home_mii, away_mii,\n                                             home_captain, away_captain)\n                 SELECT 'R4QE', 'ranked', 3, 'Sam', 'Sam', 'mario', 'luigi'\n                 FROM generate_series(1, $1)\n                 RETURNING match_id)\n             INSERT INTO desync_dossiers\n                 (match_id, side, game, profile_id, release, build, platform, frame,\n                  written_at, body, address)\n             SELECT m.match_id, side, 1, 999, 'R4QE', '1.2.0', '', 1, now(),\n                    convert_to(repeat('x', $2), 'UTF8'), coalesce($3, 'seed-' || m.match_id)\n             FROM m, unnest(ARRAY['home', 'away']) AS side",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f199dd89c626aae4c936125e562643f3e25aab69674254f9170f7e3e926cc21"
+}

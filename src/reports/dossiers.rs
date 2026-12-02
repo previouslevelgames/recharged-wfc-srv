@@ -18,6 +18,8 @@
 //! the 32 steps through the desync's, once all had arrived. The two sides'
 //! inputs should be the same: where they differ ([`diverge_inputs`]) the
 //! network or the rollback lost one, and the checksums only showed it later.
+//! Version 3 adds what the side's rollback could no longer correct in the
+//! game ([`Losses`]): each with its step and why.
 //!
 //! A caller is an offset in a game module: the same code has the same
 //! callers only in the same binary (release, build and platform, the game
@@ -33,7 +35,10 @@ use sqlx::{PgConnection, PgPool};
 pub const MAX_BYTES: usize = HEADER
     + MAX_STEPS * (STEP + MAX_FIELDS * FIELD)
     + MATCH
-    + INPUT_STEPS * (INPUT_STEP + MACHINES * MACHINE_INPUT);
+    + INPUT_STEPS * (INPUT_STEP + MACHINES * MACHINE_INPUT)
+    + LOSSES
+    + MAX_LOSSES * LOSS
+    + FP_CONTROL;
 /// The bytes of a field kept as they are.
 pub const FIELD_BYTES: usize = 16;
 /// The steps whose inputs a version 2 dossier lists, the desync's the last.
@@ -45,8 +50,14 @@ pub const MACHINES: usize = 4;
 pub const MAX_STEPS: usize = 16;
 
 const MAGIC: &[u8; 4] = b"RCDS";
-/// Version 1 (1.1.6): the header and the fields; version 2 adds [`Netplay`].
-const VERSIONS: std::ops::RangeInclusive<u32> = 1..=2;
+/// Version 1 (1.1.6): the header and the fields; version 2 adds [`Netplay`],
+/// version 3 its [`Losses`].
+const VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
+const LOSSES: usize = 8;
+const LOSS: usize = 16;
+const FP_CONTROL: usize = 8;
+/// The losses a version 3 dossier lists at most: the game's first.
+pub const MAX_LOSSES: usize = 8;
 const MATCH: usize = 88;
 const INPUT_STEP: usize = 20;
 const MACHINE_INPUT: usize = 216;
@@ -166,6 +177,122 @@ pub struct Netplay {
     pub window_waits: u32,
     /// [`INPUT_STEPS`] steps, the oldest first, the desync's the last.
     pub inputs: Vec<InputStep>,
+    /// From version 3.
+    pub losses: Option<Losses>,
+    /// From version 3, after the losses.
+    pub fp_control: Option<FpControl>,
+}
+
+/// Version 3: the floating-point control register of the thread that ran the
+/// steps (MXCSR on x86-64, FPCR's low word on arm64, 0 elsewhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FpControl {
+    /// As the match found it, before making it standard.
+    pub at_start: u32,
+    /// At the last step that ran.
+    pub at_last_step: u32,
+}
+
+impl FpControl {
+    /// What in `value` is not IEEE rounding to nearest with denormals, on
+    /// `platform`'s CPU; None when the CPU is not known.
+    pub fn unusual(value: u32, platform: &str) -> Option<Vec<&'static str>> {
+        let bit = |n: u32| value >> n & 1 != 0;
+        let mut found = Vec::new();
+        if platform.ends_with("x86_64") {
+            if value >> 13 & 3 != 0 {
+                found.push("rounding not to nearest");
+            }
+            if bit(15) {
+                found.push("flush to zero");
+            }
+            if bit(6) {
+                found.push("denormals are zero");
+            }
+        } else if platform.ends_with("arm64") || platform.ends_with("aarch64") {
+            if value >> 22 & 3 != 0 {
+                found.push("rounding not to nearest");
+            }
+            if bit(24) {
+                found.push("flush to zero");
+            }
+            if bit(0) {
+                found.push("flush inputs to zero");
+            }
+            if bit(1) {
+                found.push("alternate handling");
+            }
+        } else {
+            return None;
+        }
+        Some(found)
+    }
+
+    fn describe(value: u32, platform: &str) -> String {
+        match Self::unusual(value, platform) {
+            None => format!("{value:#x}"),
+            Some(found) if found.is_empty() => format!("{value:#x} (standard)"),
+            Some(found) => format!("{value:#x} ({})", found.join(", ")),
+        }
+    }
+}
+
+/// Version 3: the mispredictions the side's rollback could no longer correct
+/// in the game, through the desync's finding, and the disc reads that started
+/// on predicted inputs (which made the next ones so).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Losses {
+    /// In the game.
+    pub count: u32,
+    /// The first, at most [`MAX_LOSSES`].
+    pub listed: Vec<Loss>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    /// The step a rollback went back to, the one kept, or the first still
+    /// predicted.
+    pub frame: u32,
+    /// The last step that had run.
+    pub latest: u32,
+    /// The game's `DesyncDossierLossKind`, 1 to 9 ([`Loss::meaning`]).
+    pub kind: u32,
+    /// A refused rollback's (kinds 1 to 4) last step to run again: `frame`
+    /// when it undid a step that predicted, `latest` or more when it
+    /// corrected a misprediction. 0 for the other kinds.
+    pub replay_end: u32,
+}
+
+impl Loss {
+    const MEANINGS: [&'static str; 9] = [
+        "a rollback could not go back: its save was gone",
+        "a rollback could not go back: a disc read in flight",
+        "a rollback could not go back past a disc read that started",
+        "a rollback could not go back: more events than a step keeps",
+        "a predicted step kept: a disc read in flight",
+        "a predicted step kept: a disc read started",
+        "a predicted step not undone: the save before it was gone",
+        "tracking stopped with inputs still predicted",
+        "a disc read started in a step that ran on predicted inputs",
+    ];
+
+    pub fn meaning(&self) -> &'static str {
+        Self::MEANINGS[self.kind as usize - 1]
+    }
+
+    /// What a refused rollback was for; None for the other kinds.
+    pub fn purpose(&self) -> Option<String> {
+        if !(1..=4).contains(&self.kind) {
+            None
+        } else if self.replay_end == self.frame {
+            Some(format!("undoing step {}, which predicted", self.frame + 1))
+        } else {
+            Some(format!(
+                "correcting a misprediction, replaying through {}",
+                self.replay_end
+            ))
+        }
+    }
 }
 
 /// A step's inputs once all had arrived.
@@ -319,8 +446,9 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes(self.array()?))
     }
 
-    /// Version 2's game and inputs, of the steps through `frame`.
-    fn netplay(&mut self, frame: u32) -> Result<Netplay, String> {
+    /// Version 2's game and inputs, of the steps through `frame`, and from
+    /// version 3 its losses.
+    fn netplay(&mut self, frame: u32, version: u32) -> Result<Netplay, String> {
         let local_machine = self.i32()?;
         let machines = self.u32()?;
         if machines == 0 || machines as usize > MACHINES {
@@ -366,6 +494,16 @@ impl<'a> Reader<'a> {
         let inputs = (0..INPUT_STEPS as u32)
             .map(|i| self.input_step(first.wrapping_add(i), machines))
             .collect::<Result<_, String>>()?;
+        let (losses, fp_control) = if version >= 3 {
+            let losses = self.losses()?;
+            let fp_control = FpControl {
+                at_start: self.u32()?,
+                at_last_step: self.u32()?,
+            };
+            (Some(losses), Some(fp_control))
+        } else {
+            (None, None)
+        };
         Ok(Netplay {
             local_machine,
             machines,
@@ -386,7 +524,32 @@ impl<'a> Reader<'a> {
             lockstep_waits,
             window_waits,
             inputs,
+            losses,
+            fp_control,
         })
+    }
+
+    fn losses(&mut self) -> Result<Losses, String> {
+        let count = self.u32()?;
+        let listed = self.u32()?;
+        if listed as usize != (count as usize).min(MAX_LOSSES) {
+            return Err(format!("{listed} losses listed of {count}"));
+        }
+        let listed = (0..listed)
+            .map(|_| {
+                let loss = Loss {
+                    frame: self.u32()?,
+                    latest: self.u32()?,
+                    kind: self.u32()?,
+                    replay_end: self.u32()?,
+                };
+                if !(1..=Loss::MEANINGS.len() as u32).contains(&loss.kind) {
+                    return Err(format!("loss kind {}", loss.kind));
+                }
+                Ok(loss)
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Losses { count, listed })
     }
 
     fn step(&mut self) -> Result<Step, String> {
@@ -581,7 +744,7 @@ impl Dossier {
             }
         }
         let netplay = if version >= 2 {
-            Some(r.netplay(frame)?)
+            Some(r.netplay(frame, version)?)
         } else {
             None
         };
@@ -700,6 +863,21 @@ impl Dossier {
                     out.extend_from_slice(&input.states);
                     out.extend(input.records.iter().flatten());
                     out.extend(input.events.iter().flatten());
+                }
+            }
+            if let Some(losses) = &n.losses {
+                for word in [losses.count, losses.listed.len() as u32] {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+                for loss in &losses.listed {
+                    for word in [loss.frame, loss.latest, loss.kind, loss.replay_end] {
+                        out.extend_from_slice(&word.to_le_bytes());
+                    }
+                }
+            }
+            if let Some(fp) = &n.fp_control {
+                for word in [fp.at_start, fp.at_last_step] {
+                    out.extend_from_slice(&word.to_le_bytes());
                 }
             }
         }
@@ -1158,7 +1336,7 @@ impl InputDivergence {
 
 /// Version 2's game and inputs, for [`describe`]; `marked` the step of the
 /// inputs' divergence.
-fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
+fn describe_netplay(out: &mut String, n: &Netplay, platform: &str, marked: Option<u32>) {
     use std::fmt::Write;
     let changed = match n.delay_changed_at {
         0 => "never".to_owned(),
@@ -1202,6 +1380,43 @@ fn describe_netplay(out: &mut String, n: &Netplay, marked: Option<u32>) {
          rollbacks impossible {}, tracking stopped with inputs predicted {}",
         n.kept_predicted, n.impossible, n.stopped_predicted,
     );
+    if let Some(losses) = &n.losses {
+        if losses.count == 0 {
+            let _ = writeln!(out, "what it could no longer correct: nothing");
+        } else {
+            let _ = writeln!(
+                out,
+                "what it could no longer correct, {} in the game (the first {}):",
+                losses.count,
+                losses.listed.len()
+            );
+            for loss in &losses.listed {
+                let _ = write!(
+                    out,
+                    "  frame {} (the last run {}): {}",
+                    loss.frame,
+                    loss.latest,
+                    loss.meaning()
+                );
+                match loss.purpose() {
+                    Some(purpose) => {
+                        let _ = writeln!(out, " ({purpose})");
+                    }
+                    None => {
+                        let _ = writeln!(out);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(fp) = &n.fp_control {
+        let _ = writeln!(
+            out,
+            "floating-point control: at the match's start {}, at the last step {}",
+            FpControl::describe(fp.at_start, platform),
+            FpControl::describe(fp.at_last_step, platform)
+        );
+    }
     let _ = writeln!(
         out,
         "\ninputs of the steps through the desync's, once all had arrived (P: predicted when the \
@@ -1421,7 +1636,7 @@ pub fn describe(match_id: i64, game: i32, sides: &Teams<Option<Sided>>) -> Strin
         }
         if let Some(netplay) = &d.netplay {
             out.push('\n');
-            describe_netplay(&mut out, netplay, diverged_inputs);
+            describe_netplay(&mut out, netplay, &d.platform, diverged_inputs);
         }
     }
     out
@@ -1436,6 +1651,14 @@ pub const PER_DAY: i64 = 20;
 /// about 300 fields, 45 to 80 KB), or 8 of the largest. A profile holds 28
 /// MiB at most over [`KEPT_DAYS`], not 72.
 pub const BYTES_PER_DAY: i64 = 2 * 1024 * 1024;
+/// An address's dossiers at most a day, whatever profiles sent them: profiles
+/// cost nothing to make. Two players of one home, both sides of a desync.
+pub const ADDRESS_PER_DAY: i64 = 2 * PER_DAY;
+/// And their bytes.
+pub const ADDRESS_BYTES_PER_DAY: i64 = 2 * BYTES_PER_DAY;
+/// All dossiers' bytes at most a day, whatever their addresses: the server
+/// holds 896 MiB of them at most over [`KEPT_DAYS`].
+pub const SERVER_BYTES_PER_DAY: i64 = 64 * 1024 * 1024;
 
 /// What became of a dossier.
 pub enum Stored {
@@ -1448,13 +1671,39 @@ pub enum Stored {
     NoSeries,
     /// Its profile played the series on the other side.
     WrongSide,
-    /// Its profile sent [`PER_DAY`] already, or [`BYTES_PER_DAY`] with it.
-    TooMany,
+    /// A day's share of dossiers is used up.
+    TooMany(Quota),
 }
 
-/// Keeps `dossier` (whose bytes are `body`) with its series' match and, when
-/// the other side's of the game is in, where they diverge.
-pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stored, sqlx::Error> {
+/// Whose day's share of dossiers a refused one would go over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quota {
+    /// Its profile's: [`PER_DAY`] dossiers, or [`BYTES_PER_DAY`].
+    Profile,
+    /// Its address's: [`ADDRESS_PER_DAY`], or [`ADDRESS_BYTES_PER_DAY`].
+    Address,
+    /// The server's: [`SERVER_BYTES_PER_DAY`].
+    Server,
+}
+
+impl Quota {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "too many dossiers from this profile",
+            Self::Address => "too many dossiers from this address",
+            Self::Server => "too many dossiers today",
+        }
+    }
+}
+
+/// Keeps `dossier` (whose bytes are `body`, from `address`) with its series'
+/// match and, when the other side's of the game is in, where they diverge.
+pub async fn store(
+    pool: &PgPool,
+    dossier: &Dossier,
+    body: &[u8],
+    address: &str,
+) -> Result<Stored, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query!(
         "DELETE FROM desync_dossiers WHERE received_at < now() - make_interval(days => $1)",
@@ -1489,8 +1738,9 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
 
     let inserted = sqlx::query!(
         "INSERT INTO desync_dossiers
-             (match_id, side, game, profile_id, release, build, platform, frame, written_at, body)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10)
+             (match_id, side, game, profile_id, release, build, platform, frame, written_at, body,
+              address)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10, $11)
          ON CONFLICT DO NOTHING",
         match_id,
         dossier.side.as_str(),
@@ -1502,6 +1752,7 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
         dossier.frame as i32,
         dossier.written_at as f64,
         body,
+        address,
     )
     .execute(&mut *tx)
     .await?
@@ -1510,16 +1761,33 @@ pub async fn store(pool: &PgPool, dossier: &Dossier, body: &[u8]) -> Result<Stor
     // A dossier sent again (its answer was lost) is not counted twice.
     if inserted {
         let today = sqlx::query!(
-            r#"SELECT count(*) AS "count!", coalesce(sum(octet_length(body)), 0)::bigint AS "bytes!"
+            r#"SELECT
+                   count(*) FILTER (WHERE profile_id = $1) AS "profile!",
+                   coalesce(sum(octet_length(body)) FILTER (WHERE profile_id = $1), 0)::bigint
+                       AS "profile_bytes!",
+                   count(*) FILTER (WHERE address = $2) AS "address!",
+                   coalesce(sum(octet_length(body)) FILTER (WHERE address = $2), 0)::bigint
+                       AS "address_bytes!",
+                   coalesce(sum(octet_length(body)), 0)::bigint AS "bytes!"
                FROM desync_dossiers
-               WHERE profile_id = $1 AND received_at > now() - interval '1 day'"#,
+               WHERE received_at > now() - interval '1 day'"#,
             dossier.profile_id,
+            address,
         )
         .fetch_one(&mut *tx)
         .await?;
         // This one included: dropping the transaction takes it back.
-        if today.count > PER_DAY || today.bytes > BYTES_PER_DAY {
-            return Ok(Stored::TooMany);
+        let over = if today.profile > PER_DAY || today.profile_bytes > BYTES_PER_DAY {
+            Some(Quota::Profile)
+        } else if today.address > ADDRESS_PER_DAY || today.address_bytes > ADDRESS_BYTES_PER_DAY {
+            Some(Quota::Address)
+        } else if today.bytes > SERVER_BYTES_PER_DAY {
+            Some(Quota::Server)
+        } else {
+            None
+        };
+        if let Some(quota) = over {
+            return Ok(Stored::TooMany(quota));
         }
     }
 
@@ -1680,6 +1948,8 @@ pub(crate) mod tests {
             stopped_predicted: 0,
             lockstep_waits: 25,
             window_waits: 0,
+            losses: None,
+            fp_control: None,
             inputs: (first..=frame)
                 .map(|frame| InputStep {
                     frame,
@@ -1824,7 +2094,97 @@ pub(crate) mod tests {
         let last = first + 31 * (INPUT_STEP + 2 * MACHINE_INPUT);
         assert_eq!(bytes[last..last + 4], 4812u32.to_le_bytes());
         assert_eq!(bytes[last + INPUT_STEP + 8 + 12], 40); // machine 0's stick
-        assert_eq!(MAX_BYTES, 258_104);
+        assert_eq!(MAX_BYTES, 258_248);
+    }
+
+    /// `count` losses in the game, the first listed: rollbacks that could not
+    /// go back past a disc read that started.
+    pub fn losses(count: u32) -> Losses {
+        Losses {
+            count,
+            listed: (0..count.min(MAX_LOSSES as u32))
+                .map(|i| Loss {
+                    frame: 4790 + i,
+                    latest: 4793 + i,
+                    kind: 3,
+                    replay_end: 4793 + i,
+                })
+                .collect(),
+        }
+    }
+
+    /// A version 3 Windows side's floating-point control: flush to zero and
+    /// denormals are zero at the start, standard after.
+    pub const FP: FpControl = FpControl {
+        at_start: 0x9fc0,
+        at_last_step: 0x1f80,
+    };
+
+    /// Version 3 adds the losses and the floating-point control after the
+    /// inputs.
+    #[test]
+    fn the_losses_read_back() {
+        let mut original = dossier(Side::Away);
+        original.version = 3;
+        original.netplay.as_mut().unwrap().losses = Some(losses(2));
+        original.netplay.as_mut().unwrap().fp_control = Some(FP);
+        let bytes = original.encode();
+        let v2 = dossier(Side::Away).encode().len();
+        assert_eq!(bytes.len(), v2 + LOSSES + 2 * LOSS + FP_CONTROL);
+        assert_eq!(
+            bytes[bytes.len() - 8..],
+            [0xC0, 0x9F, 0, 0, 0x80, 0x1F, 0, 0]
+        );
+        assert_eq!(bytes[v2..v2 + 8], [2, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(
+            bytes[v2 + 8..v2 + 24],
+            [
+                0xB6, 0x12, 0, 0, 0xB9, 0x12, 0, 0, 3, 0, 0, 0, 0xB9, 0x12, 0, 0
+            ]
+        );
+        assert_eq!(Dossier::parse(&bytes), Ok(original.clone()));
+        // None in the game.
+        original.netplay.as_mut().unwrap().losses = Some(losses(0));
+        assert_eq!(Dossier::parse(&original.encode()), Ok(original.clone()));
+        // More than are listed.
+        original.netplay.as_mut().unwrap().losses = Some(losses(11));
+        assert_eq!(Dossier::parse(&original.encode()), Ok(original));
+    }
+
+    #[test]
+    fn bad_losses_are_refused() {
+        let mut original = dossier(Side::Away);
+        original.version = 3;
+        original.netplay.as_mut().unwrap().fp_control = Some(FP);
+        let mut bad = losses(2);
+        bad.listed[1].kind = 10;
+        original.netplay.as_mut().unwrap().losses = Some(bad);
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("loss kind 10")
+        );
+        let mut short = losses(3);
+        short.listed.pop();
+        original.netplay.as_mut().unwrap().losses = Some(short);
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("2 losses listed of 3")
+        );
+        // A version 2 dossier with losses after its inputs.
+        original.version = 2;
+        original.netplay.as_mut().unwrap().fp_control = None;
+        original.netplay.as_mut().unwrap().losses = Some(losses(1));
+        assert!(
+            Dossier::parse(&original.encode())
+                .unwrap_err()
+                .contains("bytes after")
+        );
+        // A version 3 one without.
+        original.version = 3;
+        original.netplay.as_mut().unwrap().losses = None;
+        assert!(Dossier::parse(&original.encode()).is_err());
     }
 
     #[test]
@@ -1832,11 +2192,14 @@ pub(crate) mod tests {
         let mut big = dossier(Side::Home);
         let values: Vec<u32> = (0..MAX_FIELDS as u32).collect();
         big.steps = (4797..=4812).map(|frame| step(frame, &values)).collect();
+        big.version = 3;
         let netplay = big.netplay.as_mut().unwrap();
         netplay.machines = 4;
         for step in &mut netplay.inputs {
             step.machines.resize(4, machine_input(0));
         }
+        netplay.losses = Some(losses(30));
+        netplay.fp_control = Some(FP);
         let bytes = big.encode();
         assert_eq!(bytes.len(), MAX_BYTES);
         assert!(Dossier::parse(&bytes).is_ok());
@@ -1860,7 +2223,7 @@ pub(crate) mod tests {
         assert!(refused(|b| b.push(0)).contains("bytes after"));
         assert!(refused(|b| b.resize(MAX_BYTES + 1, 0)).contains("over"));
         assert!(refused(|b| b[0] = b'X').contains("not a dossier"));
-        assert!(refused(|b| word(b, 4, 3)).contains("version 3"));
+        assert!(refused(|b| word(b, 4, 4)).contains("version 4"));
         assert!(refused(|b| b[15] = 0x80).contains("series"));
         assert!(refused(|b| word(b, 24, 0)).contains("profile_id"));
         assert!(refused(|b| word(b, 24, 0x8000_0000)).contains("profile_id"));
@@ -2161,6 +2524,9 @@ pub(crate) mod tests {
     fn the_text_has_both_sides_and_where_they_diverge() {
         let mut p = pair();
         p.away.steps[1] = step(4812, &[1, 9, 3]);
+        p.away.version = 3;
+        p.away.netplay.as_mut().unwrap().losses = Some(losses(1));
+        p.away.netplay.as_mut().unwrap().fp_control = Some(FP);
         let sides = Teams {
             home: Some(Sided {
                 dossier: p.home,
@@ -2196,6 +2562,11 @@ pub(crate) mod tests {
             "    machine 0    remap 0000; player 0 state 1: buttons 0000 triggers 00 accel 0 0 0 \
              nunchuk 0 0 0 pointer 00 0000 stick 40 0 c-stick 0 0",
             "    machine 1 P  remap 0000",
+            "what it could no longer correct, 1 in the game (the first 1):",
+            "  frame 4790 (the last run 4793): a rollback could not go back past a disc read that started \
+             (correcting a misprediction, replaying through 4793)",
+            "floating-point control: at the match's start 0x9fc0 (flush to zero, denormals are zero), \
+             at the last step 0x1f80 (standard)",
         ] {
             assert!(text.contains(line), "{line:?} in:\n{text}");
         }

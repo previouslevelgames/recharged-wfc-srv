@@ -287,7 +287,8 @@ async fn receive_dossier(
     }
 
     let (series, game, frame) = (dossier.series, dossier.game, dossier.frame);
-    match dossiers::store(&state.pool, &dossier, &body).await {
+    let address = peer.ip().to_string();
+    match dossiers::store(&state.pool, &dossier, &body, &address).await {
         Ok(dossiers::Stored::Kept { match_id, diverged }) => {
             let diverged = diverged.map(dossiers::Kind::as_str);
             info!(target: "reports", match_id, profile_id, series, game, frame, side = dossier.side.as_str(), build = dossier.build, ?diverged, "desync dossier stored");
@@ -304,12 +305,9 @@ async fn receive_dossier(
                 "the series was played on the other side",
             )
         }
-        Ok(dossiers::Stored::TooMany) => {
-            debug!(target: "reports", profile_id, "dossier dropped: too many");
-            json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too many dossiers from this profile",
-            )
+        Ok(dossiers::Stored::TooMany(quota)) => {
+            debug!(target: "reports", profile_id, %peer, ?quota, "dossier dropped: too many");
+            json_error(StatusCode::TOO_MANY_REQUESTS, quota.as_str())
         }
         Err(failure) => {
             warn!(target: "reports", error = %failure, "database error");
@@ -944,7 +942,7 @@ mod tests {
         accounts,
         replays::Games,
         reports::{
-            dossiers::tests::{dossier, machine_input, step},
+            dossiers::tests::{FP, dossier, losses, machine_input, step},
             report::{Side, tests::start},
         },
     };
@@ -1646,11 +1644,14 @@ mod tests {
         for (d, last) in [(&mut home, &values), (&mut away, &nine)] {
             d.steps = (4797..4812).map(|frame| step(frame, &values)).collect();
             d.steps.push(step(4812, last));
+            d.version = 3;
             let netplay = d.netplay.as_mut().unwrap();
             netplay.machines = 4;
             for step in &mut netplay.inputs {
                 step.machines.resize(4, machine_input(0));
             }
+            netplay.losses = Some(losses(8));
+            netplay.fp_control = Some(FP);
         }
         assert_eq!(away.encode().len(), dossiers::MAX_BYTES);
 
@@ -1760,6 +1761,78 @@ mod tests {
             .post_to("/api/v1/wfc/desyncs", ANOSCH_HOME, home.encode())
             .await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// `matches` dossiers of a day from both sides of as many matches, of
+    /// `bytes` each and from `address`, or each match from an address of its
+    /// own.
+    async fn seed_dossiers(pool: &PgPool, matches: i32, bytes: i32, address: Option<&str>) {
+        sqlx::query!(
+            "WITH m AS (
+                 INSERT INTO online_matches (release, mode, best_of, home_mii, away_mii,
+                                             home_captain, away_captain)
+                 SELECT 'R4QE', 'ranked', 3, 'Sam', 'Sam', 'mario', 'luigi'
+                 FROM generate_series(1, $1)
+                 RETURNING match_id)
+             INSERT INTO desync_dossiers
+                 (match_id, side, game, profile_id, release, build, platform, frame,
+                  written_at, body, address)
+             SELECT m.match_id, side, 1, 999, 'R4QE', '1.2.0', '', 1, now(),
+                    convert_to(repeat('x', $2), 'UTF8'), coalesce($3, 'seed-' || m.match_id)
+             FROM m, unnest(ARRAY['home', 'away']) AS side",
+            matches,
+            bytes,
+            address,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// An address's dossiers of the last day, whatever profiles sent them:
+    /// the next is refused, and kept by the game for later.
+    #[sqlx::test]
+    async fn an_address_sends_so_many_dossiers_a_day(pool: PgPool) {
+        let server = Server::new(pool.clone());
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let mut body = start();
+        body["profile_id"] = json!(anosch);
+        server.report(ANOSCH_HOME, &body).await;
+        // Other profiles from the same address.
+        seed_dossiers(&pool, 20, 0, Some("203.0.113.4")).await;
+
+        let mut home = dossier(Side::Home);
+        home.profile_id = anosch;
+        home.series = 1_792_000_000;
+        let (status, answer) = server
+            .post_to("/api/v1/wfc/desyncs", ANOSCH_HOME, home.encode())
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer["error"], "too many dossiers from this address");
+    }
+
+    /// All dossiers' bytes of the last day, whatever their profiles and
+    /// addresses: the next is refused, and kept by the game for later.
+    #[sqlx::test]
+    async fn the_server_takes_so_many_dossier_bytes_a_day(pool: PgPool) {
+        let server = Server::new(pool.clone());
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let mut body = start();
+        body["profile_id"] = json!(anosch);
+        server.report(ANOSCH_HOME, &body).await;
+        // 64 MiB and a little more, from as many addresses.
+        let largest = 258_000;
+        let matches = (dossiers::SERVER_BYTES_PER_DAY / (2 * largest as i64)) as i32 + 1;
+        seed_dossiers(&pool, matches, largest, None).await;
+
+        let mut home = dossier(Side::Home);
+        home.profile_id = anosch;
+        home.series = 1_792_000_000;
+        let (status, answer) = server
+            .post_to("/api/v1/wfc/desyncs", ANOSCH_HOME, home.encode())
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer["error"], "too many dossiers today");
     }
 
     /// A folder of its own under the system's temporary one, gone when
