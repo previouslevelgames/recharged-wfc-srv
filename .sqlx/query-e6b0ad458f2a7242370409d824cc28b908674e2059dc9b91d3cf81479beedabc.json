@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT i.tournament_id FROM tournament_invites i\n         JOIN player_identities p ON p.provider = 'discord' AND p.external_id = i.discord_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tournament_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_invites",
+            "name": "tournament_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e6b0ad458f2a7242370409d824cc28b908674e2059dc9b91d3cf81479beedabc"
+}
