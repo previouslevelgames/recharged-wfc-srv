@@ -27,7 +27,7 @@ mod discord;
 mod flow_tests;
 mod friends;
 mod leaderboard;
-mod mariostrikers;
+pub(crate) mod mariostrikers;
 mod matches;
 mod mii_data;
 mod mii_sign_in;

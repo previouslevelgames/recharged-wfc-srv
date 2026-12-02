@@ -3355,11 +3355,47 @@ function renderTournament(tournament) {
     rows,
     'Nobody has joined yet.',
   );
+  // Discord accounts entered here whose players haven't signed in yet: they
+  // join the first time they do, and don't play if they haven't by the start.
+  const invites =
+    registration &&
+    tournament.invites.length > 0 &&
+    h(
+      'div',
+      { class: 'tournament-invites' },
+      h('h3', null, `Waiting for their first sign-in (${integer.format(tournament.invites.length)})`),
+      table(
+        [
+          { label: 'Name', cell: (invite) => h('strong', null, invite.name) },
+          { label: 'Discord id', cell: (invite) => h('span', { class: 'sub' }, invite.discord_id) },
+          {
+            label: '',
+            class: 'actions',
+            cell: (invite) =>
+              h(
+                'button',
+                {
+                  class: 'button',
+                  type: 'button',
+                  onclick: () => tournamentAction(tournament.id, 'DELETE', `${base}/invites/${invite.discord_id}`, null, `Take ${invite.name} out?`),
+                },
+                'Remove',
+              ),
+          },
+        ],
+        tournament.invites,
+        '',
+      ),
+    );
   const sets = tournament.sets.length ? renderBracket(tournament) : null;
+  const waitingNote = tournament.invites.length
+    ? ` ${plural(tournament.invites.length, 'player', 'players')} still waiting for their first sign-in won't play.`
+    : '';
   const start = (seeding, kind, how, label) =>
     registration &&
-    h('button', { class: kind, type: 'button', disabled: tournament.entrants.length < 2, onclick: () => tournamentAction(tournament.id, 'POST', `${base}/start`, { seeding }, `Start it with the entrants seeded ${how}? Entries close.`) }, label);
+    h('button', { class: kind, type: 'button', disabled: tournament.entrants.length < 2, onclick: () => tournamentAction(tournament.id, 'POST', `${base}/start`, { seeding }, `Start it with the entrants seeded ${how}? Entries close.${waitingNote}`) }, label);
   const tools = [
+    registration && h('button', { class: 'button', type: 'button', onclick: () => tournamentEntry.open(tournament) }, 'Add players'),
     start('joined', 'button primary', 'in the order they joined', 'Start'),
     start('shuffled', 'button', 'at random', 'Start shuffled'),
     start(order, 'button', 'in the order shown', 'Start in this order'),
@@ -3382,6 +3418,7 @@ function renderTournament(tournament) {
     h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
   ];
   const format = FORMAT_NAMES[tournament.format] || tournament.format;
+  const waiting = registration && tournament.invites.length ? ` (${integer.format(tournament.invites.length)} waiting)` : '';
   const limit = tournament.max_entrants ? ` of ${integer.format(tournament.max_entrants)}` : '';
   // Its schedule while it matters: when entries close, when games begin.
   const at = (seconds) => dateTime.format(new Date(seconds * 1000));
@@ -3394,8 +3431,8 @@ function renderTournament(tournament) {
   ].filter(Boolean).join('');
   const node = card(
     [tournament.name, ' ', badge(stateTone, stateText)],
-    `${format} · ${tournament.rule_set}, best of ${tournament.best_of} (semifinals ${tournament.semifinals_best_of}, finals ${tournament.finals_best_of}) · ${integer.format(tournament.entrants.length)}${limit} entrants${schedule}`,
-    entrants,
+    `${format} · ${tournament.rule_set}, best of ${tournament.best_of} (semifinals ${tournament.semifinals_best_of}, finals ${tournament.finals_best_of}) · ${integer.format(tournament.entrants.length)}${limit} entrants${waiting}${schedule}`,
+    [entrants, invites],
     tools,
   );
   // The bracket first, the entrants under it.
@@ -3726,6 +3763,83 @@ const tournamentSet = {
         ),
       ),
     );
+  },
+};
+
+/** The dialog that enters players in a tournament open for entries, by
+ * their Discord accounts: one per line, as a Discord id or mention, a Discord
+ * username, a player's name here or a name on mariostrikers.gg. Who never
+ * signed in here waits and joins at their first sign-in. Out of the polled
+ * page, so typing survives each refresh. */
+const tournamentEntry = {
+  dialog: null,
+
+  open(tournament) {
+    if (!this.dialog) {
+      this.text = h('textarea', { rows: '10', spellcheck: 'false', placeholder: '123456789012345678\n<@123456789012345678>\na_discord_username\nA name on mariostrikers.gg' });
+      this.title = h('h2', { id: 'entry-title' });
+      this.status = h('span', { class: 'editor-status', role: 'status' });
+      this.results = h('div', { class: 'table-wrap' });
+      this.addButton = h('button', { class: 'button primary', type: 'button', onclick: () => this.add() }, 'Add');
+      this.dialog = h(
+        'dialog',
+        { class: 'confirm set-dialog entry-dialog', 'aria-labelledby': 'entry-title' },
+        h(
+          'form',
+          { method: 'dialog' },
+          this.title,
+          h('p', null, 'One per line: a Discord id or mention, a Discord username, a name here or on mariostrikers.gg. Who never signed in to Recharged joins at their first sign-in with Discord.'),
+          h('label', { class: 'editor-field' }, 'Players', this.text),
+          this.results,
+          h('div', { class: 'editor-actions' }, this.status, this.addButton, h('button', { class: 'button', type: 'submit' }, 'Close')),
+        ),
+      );
+      document.body.append(this.dialog);
+    }
+    this.tournament = tournament;
+    this.title.textContent = `Add players to ${tournament.name}`;
+    this.results.replaceChildren();
+    setStatus(this.status, '');
+    if (!this.dialog.open) this.dialog.showModal();
+    this.text.focus();
+  },
+
+  async add() {
+    const players = this.text.value.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (!players.length) return;
+    this.addButton.disabled = true;
+    setStatus(this.status, 'Adding…');
+    try {
+      const { entered } = await send('POST', `/admin/api/tournaments/${this.tournament.id}/entrants`, { players });
+      const OUTCOMES = {
+        joined: ['Joined', 'good'],
+        invited: ['Joins at first sign-in', 'accent'],
+        already: ['Already added', null],
+        unknown: ['Not found', 'critical'],
+        ambiguous: ['Ambiguous', 'warning'],
+        refused: ['Refused', 'critical'],
+      };
+      this.results.replaceChildren(
+        table(
+          [
+            { label: 'Line', cell: (row) => row.line },
+            { label: 'Player', cell: (row) => row.name || '–' },
+            { label: '', cell: (row) => { const [text, tone] = OUTCOMES[row.outcome] || [row.outcome, null]; return [badge(tone, text), row.message && h('span', { class: 'sub' }, ` ${row.message}`)]; } },
+          ],
+          entered,
+          '',
+        ),
+      );
+      // The lines not entered stay, to be fixed and added again.
+      const left = entered.filter((row) => ['unknown', 'ambiguous', 'refused'].includes(row.outcome));
+      this.text.value = left.map((row) => row.line).join('\n');
+      setStatus(this.status, `${integer.format(entered.length - left.length)} of ${integer.format(entered.length)} in`, left.length ? 'critical' : 'good');
+      poll();
+    } catch (error) {
+      setStatus(this.status, error.message, 'critical');
+    } finally {
+      this.addButton.disabled = false;
+    }
   },
 };
 

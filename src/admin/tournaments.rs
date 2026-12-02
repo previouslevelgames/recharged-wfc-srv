@@ -17,11 +17,15 @@ use tracing::{info, warn};
 
 use super::{AdminState, error};
 use crate::profiles::{
+    mariostrikers::ladder,
     player_names,
     rules::{self, RuleSet},
     tournaments::{
         bracket::{Format, MAX_ENTRANTS},
-        store::{self, Entrant, NewTournament, PlayedGame, Refusal, Seeding, Set, Tournament},
+        store::{
+            self, Entered, Entrant, Invite, NewTournament, PlayedGame, Refusal, Seeding, Set,
+            Tournament,
+        },
         watched,
     },
 };
@@ -38,6 +42,8 @@ struct Shown {
     #[serde(flatten)]
     tournament: Tournament,
     entrants: Vec<NamedEntrant>,
+    /// The Discord accounts an admin entered whose players haven't come yet.
+    invites: Vec<Invite>,
     sets: Vec<ShownSet>,
 }
 
@@ -74,6 +80,7 @@ struct NamedEntrant {
 
 /// The tournaments; `live` tells the online matches whose games stream.
 pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournaments, sqlx::Error> {
+    store::seat_invited(pool).await?;
     let mut tournaments = Vec::new();
     for tournament in store::list(pool).await? {
         let listed = store::entrants(pool, tournament.id).await?;
@@ -92,7 +99,8 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
                 entrant,
             })
             .collect();
-        let (sets, mut played, mut online, recorded) = tokio::try_join!(
+        let (invites, sets, mut played, mut online, recorded) = tokio::try_join!(
+            store::invites(pool, tournament.id),
             store::sets(pool, tournament.id),
             store::played_games(pool, tournament.id),
             watched::matches_by_set(pool, tournament.id),
@@ -128,6 +136,7 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
         tournaments.push(Shown {
             tournament,
             entrants,
+            invites,
             sets,
         });
     }
@@ -381,6 +390,190 @@ pub async fn drop_entrant(
             info!(target: "admin", %email, id, player_id, "tournament entrant dropped");
         },
     )
+}
+
+/// Players an admin enters at once at most.
+const MAX_ENTERED: usize = 256;
+
+#[derive(Deserialize)]
+pub struct EnterForm {
+    /// Each a Discord account: its id, a mention (`<@id>`), a Discord
+    /// username a player here has, a player's name here, or a name on
+    /// mariostrikers.gg's ladder.
+    players: Vec<String>,
+}
+
+/// The Discord account `line` names, and the name to show for it; none
+/// when nothing here knows it, an error message when more than one fits.
+async fn discord_account(
+    pool: &PgPool,
+    line: &str,
+) -> Result<Result<Option<(String, String)>, &'static str>, sqlx::Error> {
+    let line = line.trim();
+    let mention = line
+        .strip_prefix("<@")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .map(|id| id.trim_start_matches('!'));
+    let id = mention.unwrap_or(line);
+    if (15..=20).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        // A name to show while they haven't come: theirs here or on the
+        // ladder, else the id.
+        let here = sqlx::query_scalar!(
+            "SELECT username FROM player_identities WHERE provider = 'discord' AND external_id = $1",
+            id,
+        )
+        .fetch_optional(pool)
+        .await?;
+        let site = || async {
+            ladder::ladder().await.and_then(|ladder| {
+                ladder
+                    .rows
+                    .iter()
+                    .find(|row| row.discord_id.as_deref() == Some(id))
+                    .map(|row| row.name.clone())
+            })
+        };
+        let name = match here {
+            Some(name) => name,
+            None => site().await.unwrap_or_else(|| id.to_owned()),
+        };
+        return Ok(Ok(Some((id.to_owned(), name))));
+    }
+    let name = line.strip_prefix('@').unwrap_or(line);
+    if name.is_empty() {
+        return Ok(Ok(None));
+    }
+    // A Discord username, then a player's name here.
+    let here = sqlx::query!(
+        r#"SELECT i.external_id AS "id!", i.username AS "name!" FROM player_identities i
+           WHERE i.provider = 'discord' AND lower(i.username) = lower($1)
+           UNION ALL
+           SELECT i.external_id, p.display_name FROM players p
+           JOIN player_identities i ON i.player_id = p.player_id AND i.provider = 'discord'
+           WHERE lower(p.display_name) = lower($1)"#,
+        name,
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut found: Vec<(String, String)> = here.into_iter().map(|row| (row.id, row.name)).collect();
+    found.sort();
+    found.dedup_by(|a, b| a.0 == b.0);
+    match found.len() {
+        0 => {}
+        1 => return Ok(Ok(found.pop())),
+        _ => {
+            return Ok(Err(
+                "more than one player has that name: give the Discord id",
+            ));
+        }
+    }
+    // A name on mariostrikers.gg.
+    let Some(ladder) = ladder::ladder().await else {
+        return Ok(Ok(None));
+    };
+    let mut rows = ladder
+        .rows
+        .iter()
+        .filter(|row| row.name.eq_ignore_ascii_case(name))
+        .filter_map(|row| Some((row.discord_id.clone()?, row.name.clone())));
+    Ok(match (rows.next(), rows.next()) {
+        (Some(account), None) => Ok(Some(account)),
+        (Some(_), Some(_)) => {
+            Err("more than one player on mariostrikers.gg has that name: give the Discord id")
+        }
+        (None, _) => Ok(None),
+    })
+}
+
+/// `POST /admin/api/tournaments/<id>/entrants` with `{"players": [...]}`:
+/// enters each in a tournament open for entries ([`EnterForm`]). Each
+/// answers `{"line", "outcome", "name", "message"}`, `outcome` being
+/// `joined`, `invited` (nobody signed in with that Discord account yet:
+/// they join when they do), `already`, `unknown` (nothing here knows the
+/// name), `ambiguous` or `refused` (`message` says why).
+pub async fn enter(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<EnterForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    let lines: Vec<&str> = form
+        .players
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() > MAX_ENTERED {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!("at most {MAX_ENTERED} players at once"),
+        );
+    }
+    let mut answers = Vec::new();
+    for line in lines {
+        let answer = |outcome: &str, name: Option<&str>, message: Option<&str>| serde_json::json!({ "line": line, "outcome": outcome, "name": name, "message": message });
+        let (discord_id, name) = match discord_account(&state.pool, line).await {
+            Ok(Ok(Some(account))) => account,
+            Ok(Ok(None)) => {
+                answers.push(answer("unknown", None, None));
+                continue;
+            }
+            Ok(Err(message)) => {
+                answers.push(answer("ambiguous", None, Some(message)));
+                continue;
+            }
+            Err(failure) => return database(failure),
+        };
+        let shown: String = name.chars().take(64).collect();
+        let outcome = match store::enter(&state.pool, id, &discord_id, &shown).await {
+            Ok(Ok(Entered::Joined(player_id))) => {
+                info!(target: "admin", %email, id, player_id, "tournament entrant entered");
+                "joined"
+            }
+            Ok(Ok(Entered::Invited)) => {
+                info!(target: "admin", %email, id, discord_id, "tournament entrant invited");
+                "invited"
+            }
+            Ok(Ok(Entered::Already)) => "already",
+            Ok(Err(Refusal::NotFound)) => return refused(Refusal::NotFound),
+            Ok(Err(Refusal::State(state))) => return refused(Refusal::State(state)),
+            Ok(Err(Refusal::Full)) => {
+                answers.push(answer("refused", Some(&shown), Some("it is full")));
+                continue;
+            }
+            Ok(Err(refusal)) => return refused(refusal),
+            Err(failure) => return database(failure),
+        };
+        answers.push(answer(outcome, Some(&shown), None));
+    }
+    Json(serde_json::json!({ "entered": answers })).into_response()
+}
+
+/// `DELETE /admin/api/tournaments/<id>/invites/<discord_id>`: takes back a
+/// Discord account still waiting for its place.
+pub async fn uninvite(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path((id, discord_id)): Path<(i64, String)>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::uninvite(&state.pool, id, &discord_id).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, discord_id, "tournament invite taken back");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
 }
 
 #[derive(Deserialize)]

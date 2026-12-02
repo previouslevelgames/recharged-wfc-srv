@@ -2128,6 +2128,28 @@ dialog.set-dialog {
   margin-right: auto;
 }
 
+/* Players entered by an admin who haven't signed in yet, under the entrants;
+   and the dialog that enters them. */
+.tournament-invites h3 {
+  margin: 16px 0 4px;
+  padding: 0 20px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.entry-dialog textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 14px;
+  resize: vertical;
+}
+
 /* A set whose match streams: ringed, to open and watch. */
 .bracket-set[data-live="true"] {
   box-shadow: 0 0 0 2px var(--critical);
