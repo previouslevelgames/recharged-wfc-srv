@@ -137,6 +137,46 @@ pub struct Game {
     /// How much of a broken-off game was played, 0 to 1 (of its clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub played: Option<f32>,
+    /// What the game's results screen shows of each team besides the goals
+    /// (Recharged 1.2 from 2026-12-03 on): both or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_stats: Option<TeamStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opponent_stats: Option<TeamStats>,
+}
+
+/// A team's numbers on the game's results screen, as the game counted them:
+/// shots on goal, Skillshots tried, hits, steals, Mega Strikes tried and
+/// scored, and how long it had the ball (hundredths of a second, the game's
+/// unit: the screen shows each team's share).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamStats {
+    pub shots_on_goal: u32,
+    pub skillshots: u32,
+    pub hits: u32,
+    pub steals: u32,
+    pub mega_strikes: u32,
+    pub mega_strike_goals: u32,
+    pub possession: u32,
+}
+
+impl TeamStats {
+    /// Whether the numbers could be a game's: no more Mega Strike goals than
+    /// tries, counts below 1000 and the ball held for less than an hour.
+    fn plausible(&self) -> bool {
+        let counts = [
+            self.shots_on_goal,
+            self.skillshots,
+            self.hits,
+            self.steals,
+            self.mega_strikes,
+            self.mega_strike_goals,
+        ];
+        counts.iter().all(|&count| count < 1000)
+            && self.mega_strike_goals <= self.mega_strikes
+            && self.possession < 360_000
+    }
 }
 
 impl Game {
@@ -150,12 +190,15 @@ impl Game {
             stadium: self.stadium.clone(),
             interrupted: self.interrupted,
             played: self.played,
+            my_stats: self.opponent_stats,
+            opponent_stats: self.my_stats,
         }
     }
 
     /// Whether two reports saw the same game: the same score, captains and
     /// stadium, and both a broken-off game or not (how much of it was played
-    /// differs a little between the machines' clocks).
+    /// differs a little between the machines' clocks; the stats, which older
+    /// games don't send, don't count).
     fn same(&self, other: &Self) -> bool {
         (
             &self.my_score,
@@ -1147,6 +1190,11 @@ fn check_games(rules: &Rules, games: &[Game], fewest: usize) -> Result<(), Strin
         {
             return Err("played is 0 to 1".into());
         }
+        match (&game.my_stats, &game.opponent_stats) {
+            (None, None) => {}
+            (Some(mine), Some(theirs)) if mine.plausible() && theirs.plausible() => {}
+            _ => return Err("stats are both teams' plausible numbers, or none".into()),
+        }
         for name in [&game.my_captain, &game.opponent_captain, &game.stadium] {
             let valid = (1..=32).contains(&name.len())
                 && name
@@ -1259,6 +1307,8 @@ mod tests {
             stadium: "the_palace".into(),
             interrupted: false,
             played: None,
+            my_stats: None,
+            opponent_stats: None,
         }
     }
 
@@ -1575,6 +1625,58 @@ mod tests {
             report(&pool, found.id, mario, &[odd]).await.unwrap(),
             Err(Refusal::BadReport(_))
         ));
+        // Stats are both teams' or none, and could be a game's.
+        let stats = TeamStats {
+            shots_on_goal: 5,
+            mega_strikes: 1,
+            possession: 4200,
+            ..Default::default()
+        };
+        let one_team = Game {
+            my_stats: Some(stats),
+            ..game(1, 0)
+        };
+        let impossible = Game {
+            my_stats: Some(stats),
+            opponent_stats: Some(TeamStats {
+                mega_strike_goals: 2,
+                ..stats
+            }),
+            ..game(1, 0)
+        };
+        for games in [[one_team], [impossible]] {
+            assert!(matches!(
+                report(&pool, found.id, mario, &games).await.unwrap(),
+                Err(Refusal::BadReport(_))
+            ));
+        }
+        // The other team's stats as the opponent saw them; the server keeps
+        // what each report says.
+        let seen = Game {
+            my_stats: Some(stats),
+            opponent_stats: Some(TeamStats::default()),
+            ..game(1, 0)
+        };
+        report(&pool, found.id, mario, std::slice::from_ref(&seen))
+            .await
+            .unwrap()
+            .unwrap();
+        let settled = report(&pool, found.id, bowser, &[seen.mirrored()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.state, "finished");
+        let kept: String = sqlx::query_scalar!(
+            "SELECT games FROM match_reports WHERE match_id = $1 AND player_id = $2",
+            found.id,
+            bowser,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let kept: Vec<Game> = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept, [seen.mirrored()]);
+        assert_eq!(kept[0].opponent_stats, Some(stats));
     }
 
     #[sqlx::test]
