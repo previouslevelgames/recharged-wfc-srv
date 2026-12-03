@@ -633,16 +633,24 @@ pub async fn discord_id(pool: &PgPool, player_id: i64) -> Result<Option<String>,
 
 /// The Discord account of the player the WFC profile `profile_id` plays for,
 /// if they have one.
-pub async fn discord_id_of_profile(
+#[derive(Debug, PartialEq)]
+pub struct ProfileDiscord {
+    pub discord_id: String,
+    /// Their Discord picture as of their last sign-in.
+    pub avatar_url: Option<String>,
+}
+
+pub async fn discord_of_profile(
     pool: &PgPool,
     profile_id: i32,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar!(
-        "SELECT account.external_id
+) -> Result<Option<ProfileDiscord>, sqlx::Error> {
+    sqlx::query_as!(
+        ProfileDiscord,
+        r#"SELECT account.external_id AS discord_id, account.avatar_url
          FROM player_wfc_profiles bound
          JOIN player_identities account
            ON account.player_id = bound.player_id AND account.provider = 'discord'
-         WHERE bound.profile_id = $1",
+         WHERE bound.profile_id = $1"#,
         profile_id,
     )
     .fetch_optional(pool)
@@ -1531,6 +1539,23 @@ mod tests {
             display_name: name,
             avatar_url: Some("https://cdn.discordapp.com/embed/avatars/0.png"),
         }
+    }
+
+    #[sqlx::test]
+    async fn a_wfc_profile_tells_its_discord_account(pool: PgPool) {
+        let nelly = sign_in(&pool, &discord("1", "nelly", "Nelly"))
+            .await
+            .unwrap();
+        let profile = crate::relay_store::tests::profile(&pool, 7, "Nelly").await;
+        assert_eq!(discord_of_profile(&pool, profile).await.unwrap(), None);
+        bind_wfc(&pool, nelly, profile).await.unwrap();
+        assert_eq!(
+            discord_of_profile(&pool, profile).await.unwrap(),
+            Some(ProfileDiscord {
+                discord_id: "1".to_owned(),
+                avatar_url: Some("https://cdn.discordapp.com/embed/avatars/0.png".to_owned()),
+            })
+        );
     }
 
     #[sqlx::test]

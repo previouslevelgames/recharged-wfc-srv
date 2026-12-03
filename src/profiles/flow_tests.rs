@@ -3176,7 +3176,10 @@ async fn a_player_s_own_standing_carries_their_ranked_ticket(pool: PgPool) {
         .unwrap();
     let (status, body) = world.send("GET", &path(hers), &mario, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"mariostrikers": null, "country": "IT"}));
+    assert_eq!(
+        body,
+        json!({"mariostrikers": null, "country": "IT", "avatar_url": null})
+    );
 }
 
 #[sqlx::test]
@@ -3190,5 +3193,8 @@ async fn a_wfc_profile_s_standing_needs_a_session(pool: PgPool) {
     // A profile of nobody, on a server without the site's key: none.
     let (status, body) = world.send("GET", path, &token, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"mariostrikers": null, "country": null}));
+    assert_eq!(
+        body,
+        json!({"mariostrikers": null, "country": null, "avatar_url": null})
+    );
 }
