@@ -1026,6 +1026,16 @@ After the series, each game reports what it saw, game by game:
 A report holds 1 to `games` games (the whole series, decided or not, e.g.
 when it ended early); captains and stadiums are lowercase names.
 
+A game also says what the game's results screen showed of each team besides
+the goals (Recharged 1.2 from 2026-12-03 on, servers from 1.3.16):
+`"my_stats"` and `"opponent_stats"`, both or neither, each `{"shots_on_goal",
+"skillshots", "hits", "steals", "mega_strikes", "mega_strike_goals",
+"possession"}`: the counts (below 1000, no more Mega Strike goals than Mega
+Strikes) and the hundredths of a second the team had the ball (below an
+hour; the screen shows each team's share). They don't count for the result,
+and two reports agree whatever their stats. A server before 1.3.16 refuses
+them (422 for the unknown fields); the games then report without them.
+
 A game that broke off (a player left or lost the connection; 1.2.0 games from
 2026-11-03 on) is the report's last, with its score then, `"interrupted":
 true` and `"played"`, how much of its clock went (0 to 1). It counts at that

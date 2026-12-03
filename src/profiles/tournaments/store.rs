@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 
 use super::bracket::{self, Format, Outcome, Slot};
 use crate::profiles::{
-    matches::{self, Match},
+    matches::{self, Match, TeamStats},
     rules::{RuleSet, Rules},
 };
 
@@ -478,7 +478,8 @@ pub fn sources(tournament: &Tournament, entrants: usize, sets: &[Set]) -> Vec<se
 }
 
 /// A game a set played, as its players reported it: each team's captain
-/// and goals, home and away as the set has them.
+/// and goals, home and away as the set has them, and what the game's results
+/// screen showed of each team besides the goals.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PlayedGame {
     pub home_captain: String,
@@ -488,11 +489,16 @@ pub struct PlayedGame {
     pub stadium: Option<String>,
     /// It broke off (or was forfeited) at this score.
     pub interrupted: bool,
+    /// Each team's stats; none when no report of it had them (games before
+    /// Recharged sent them).
+    pub home_stats: Option<TeamStats>,
+    pub away_stats: Option<TeamStats>,
 }
 
 /// The games each set of the tournament played, by set, in their order:
 /// one from each finished match of the set between its players now, as its
-/// home player reported it (else its away player).
+/// home player reported it (else its away player); a game's stats from the
+/// other report when that one has none for it.
 pub async fn played_games(
     pool: &PgPool,
     id: i64,
@@ -510,44 +516,87 @@ pub async fn played_games(
     .fetch_all(pool)
     .await?;
     let mut played: HashMap<i64, Vec<PlayedGame>> = Default::default();
-    let mut last_match = None;
-    for row in rows {
-        if last_match == Some(row.match_id) {
-            continue;
+    let mut rows = rows.into_iter().peekable();
+    while let Some(first) = rows.next() {
+        let set_id = first.tournament_set_id;
+        let mut reports = vec![first];
+        while let Some(next) = rows.next_if(|next| next.match_id == reports[0].match_id) {
+            reports.push(next);
         }
-        let Ok(serde_json::Value::Array(games)) = serde_json::from_str(&row.games) else {
+        // Each report's games, home and away as the set has them.
+        let reports: Vec<Vec<PlayedGame>> = reports
+            .iter()
+            .filter_map(|report| match serde_json::from_str(&report.games) {
+                Ok(serde_json::Value::Array(games)) if !games.is_empty() => Some(
+                    games
+                        .iter()
+                        .map(|game| as_played(game, report.home == Some(report.player_id)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect();
+        let Some((games, others)) = reports.split_first() else {
             continue;
         };
-        if games.is_empty() {
-            continue;
-        }
-        last_match = Some(row.match_id);
-        let home = row.home == Some(row.player_id);
-        let text =
-            |game: &serde_json::Value, key: &str| game[key].as_str().unwrap_or_default().to_owned();
-        let score = |game: &serde_json::Value, key: &str| game[key].as_i64().unwrap_or(0) as i32;
-        for game in &games {
-            let (mine, theirs) = (text(game, "my_captain"), text(game, "opponent_captain"));
-            let (my_score, their_score) = (score(game, "my_score"), score(game, "opponent_score"));
-            let ((home_captain, away_captain), (home_score, away_score)) = if home {
-                ((mine, theirs), (my_score, their_score))
-            } else {
-                ((theirs, mine), (their_score, my_score))
-            };
-            played
-                .entry(row.tournament_set_id)
-                .or_default()
-                .push(PlayedGame {
-                    home_captain,
-                    away_captain,
-                    home_score,
-                    away_score,
-                    stadium: game["stadium"].as_str().map(str::to_owned),
-                    interrupted: game["interrupted"].as_bool().unwrap_or(false),
-                });
+        for (index, game) in games.iter().enumerate() {
+            let mut game = game.clone();
+            if game.home_stats.is_none() {
+                // The other report of the same game.
+                let same = |other: &&PlayedGame| {
+                    (
+                        &other.home_captain,
+                        &other.away_captain,
+                        other.home_score,
+                        other.away_score,
+                    ) == (
+                        &game.home_captain,
+                        &game.away_captain,
+                        game.home_score,
+                        game.away_score,
+                    )
+                };
+                if let Some(other) = others
+                    .iter()
+                    .filter_map(|other| other.get(index))
+                    .find(|other| same(other) && other.home_stats.is_some())
+                {
+                    (game.home_stats, game.away_stats) = (other.home_stats, other.away_stats);
+                }
+            }
+            played.entry(set_id).or_default().push(game);
         }
     }
     Ok(played)
+}
+
+/// A reported game (a [`matches::Game`] as stored) as the set has it: its
+/// player's side home or not.
+fn as_played(game: &serde_json::Value, home: bool) -> PlayedGame {
+    let text = |key: &str| game[key].as_str().unwrap_or_default().to_owned();
+    let score = |key: &str| game[key].as_i64().unwrap_or(0) as i32;
+    let stats = |key: &str| serde_json::from_value::<TeamStats>(game[key].clone()).ok();
+    // Home first: the player's side, or the opponent's.
+    fn sides<T>(home: bool, mine: T, theirs: T) -> (T, T) {
+        if home { (mine, theirs) } else { (theirs, mine) }
+    }
+    let (home_captain, away_captain) = sides(home, text("my_captain"), text("opponent_captain"));
+    let (home_score, away_score) = sides(home, score("my_score"), score("opponent_score"));
+    // Both teams' or none.
+    let (home_stats, away_stats) = match sides(home, stats("my_stats"), stats("opponent_stats")) {
+        (Some(home), Some(away)) => (Some(home), Some(away)),
+        _ => (None, None),
+    };
+    PlayedGame {
+        home_captain,
+        away_captain,
+        home_score,
+        away_score,
+        stadium: game["stadium"].as_str().map(str::to_owned),
+        interrupted: game["interrupted"].as_bool().unwrap_or(false),
+        home_stats,
+        away_stats,
+    }
 }
 
 /// What a match's view says of the tournament set it plays
@@ -1657,6 +1706,8 @@ mod tests {
             stadium: "the_palace".into(),
             interrupted: false,
             played: None,
+            my_stats: None,
+            opponent_stats: None,
         }
     }
 
@@ -1688,6 +1739,18 @@ mod tests {
     /// One game of `set`, `winner` winning it, as [`play`] plays them; the
     /// set after it.
     async fn play_game(pool: &PgPool, id: i64, set: &Set, winner: i64) -> Set {
+        play_game_seen(pool, id, set, winner, |_, seen| seen).await
+    }
+
+    /// [`play_game`] with each player's report as `seen` makes it from the
+    /// game they saw.
+    async fn play_game_seen(
+        pool: &PgPool,
+        id: i64,
+        set: &Set,
+        winner: i64,
+        seen_by: impl Fn(i64, Game) -> Game,
+    ) -> Set {
         let (home, away) = (set.home.unwrap(), set.away.unwrap());
         let made = ready(pool, id, set.id, home, true)
             .await
@@ -1711,6 +1774,7 @@ mod tests {
             if player_id == away {
                 std::mem::swap(&mut seen.my_captain, &mut seen.opponent_captain);
             }
+            let seen = seen_by(player_id, seen);
             matches::report(pool, made.id, player_id, &[seen])
                 .await
                 .unwrap()
@@ -1873,10 +1937,61 @@ mod tests {
             away_score: 2,
             stadium: Some("the_palace".into()),
             interrupted: false,
+            home_stats: None,
+            away_stats: None,
         };
         let played = played_games(&pool, id).await.unwrap();
         assert_eq!(played.len(), 1);
         assert_eq!(played[&first.id], [lost.clone(), lost]);
+    }
+
+    #[sqlx::test]
+    async fn a_set_lists_its_games_stats_from_either_report(pool: PgPool) {
+        let (id, p) =
+            tournament(&pool, Format::Single, &["Mario", "Luigi", "Peach", "Daisy"]).await;
+        assert_eq!(start(&pool, id, Seeding::Joined).await.unwrap(), Ok(()));
+        let first = set_of(&pool, id, p[0]).await;
+        let (home, away) = (first.home.unwrap(), first.away.unwrap());
+        let team = |shots| TeamStats {
+            shots_on_goal: shots,
+            skillshots: 1,
+            hits: 4,
+            steals: 2,
+            mega_strikes: 1,
+            mega_strike_goals: 1,
+            possession: 100 * shots,
+        };
+        // The first game: only the away player's report has stats (its
+        // home player's game is older); the second: only the home player's.
+        let with_stats = |sent_by: i64| {
+            move |player_id: i64, seen: Game| {
+                if player_id != sent_by {
+                    return seen;
+                }
+                let (mine, theirs) = if player_id == home {
+                    (team(7), team(3))
+                } else {
+                    (team(3), team(7))
+                };
+                Game {
+                    my_stats: Some(mine),
+                    opponent_stats: Some(theirs),
+                    ..seen
+                }
+            }
+        };
+        play_game_seen(&pool, id, &first, home, with_stats(away)).await;
+        play_game_seen(&pool, id, &first, home, with_stats(home)).await;
+        let played = played_games(&pool, id).await.unwrap();
+        let games = &played[&first.id];
+        assert_eq!(games.len(), 2);
+        for game in games {
+            assert_eq!((game.home_score, game.away_score), (2, 1));
+            assert_eq!(
+                (game.home_stats, game.away_stats),
+                (Some(team(7)), Some(team(3)))
+            );
+        }
     }
 
     #[sqlx::test]
