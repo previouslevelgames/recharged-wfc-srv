@@ -48,6 +48,13 @@ const MISSING_FRESH: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// The rank ladder is asked again after this.
 const RANKS_FRESH: Duration = Duration::from_secs(60 * 60);
+/// After a RANKED result the site took, its players are asked again this
+/// long after, while it works their new rating out.
+const RATED_AFTER: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+];
 /// Players asked at most a minute, one of the site's asks each (it takes 600
 /// a minute for the key).
 const BUDGET: u32 = 100;
@@ -247,6 +254,14 @@ pub fn start(settings: Settings, http: reqwest::Client, pool: PgPool) {
     }
 }
 
+/// A RANKED match just finished: its result goes to the site now, if it
+/// goes ([`reports`]), not at the next minute.
+pub fn ranked_finished() {
+    if SITE.get().is_some() {
+        reports::wake();
+    }
+}
+
 /// The standing of the Discord account `discord_id` as kept, none without a
 /// key, before the first answer, or without a profile there.
 pub fn standing(discord_id: &str) -> Option<Standing> {
@@ -371,6 +386,45 @@ impl MarioStrikers {
             tokio::spawn(async move { self.refresh(discord_id).await });
         }
         (kept, answered.is_some() || failed)
+    }
+
+    /// The site took a RANKED result of these players: their standings are
+    /// asked again a few times ([`RATED_AFTER`]), within the budget, so that
+    /// the new ELO shows without waiting for [`FRESH`].
+    fn rated(&'static self, discord_ids: [String; 2]) {
+        tokio::spawn(async move {
+            let began = Instant::now();
+            for after in RATED_AFTER {
+                tokio::time::sleep_until((began + after).into()).await;
+                for discord_id in &discord_ids {
+                    let now = Instant::now();
+                    {
+                        let mut cache = self.cache.lock().unwrap();
+                        if cache
+                            .players
+                            .get(discord_id)
+                            .is_some_and(|kept| kept.asking)
+                            || !cache.take_budget(now)
+                        {
+                            continue;
+                        }
+                        cache.make_room(now);
+                        cache
+                            .players
+                            .entry(discord_id.clone())
+                            .or_insert(Kept {
+                                standing: None,
+                                answered: None,
+                                until: now,
+                                asking: false,
+                                failed: false,
+                            })
+                            .asking = true;
+                    }
+                    self.refresh(discord_id.clone()).await;
+                }
+            }
+        });
     }
 
     /// Asks the site for `discord_id`'s standing and keeps the answer.

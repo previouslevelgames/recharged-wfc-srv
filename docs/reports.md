@@ -629,8 +629,8 @@ set's games, a tournament's too, meet in RANKED as well: see
 [profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
 friend battles, matches against a game without Discord (or a retail one),
 RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
-no more games do not go. It goes 2
-minutes after its end, as a late report may still change it, and within 29
+no more games do not go. It goes as soon as both games sent their end, else
+2 minutes after its end, as a late report may still change it, and within 29
 days:
 
 ```json
@@ -641,16 +641,19 @@ days:
 
 `match_id` is `wfc-`, the day the match started (UTC) and its number here;
 `played_at` its end; `player1` the home side's player, `player2` the away
-side's, each with the games they won. Once a minute the server makes a row of
-`mariostrikers_reports` for each match due, and sends the rows waiting (50 at
-most). The site answers a report it has with the one it keeps, so sending
+side's, each with the games they won. When a report finishes a RANKED match,
+and once a minute, the server makes a row of `mariostrikers_reports` for each
+match due, and sends the rows waiting (50 a minute at most). The site answers a report it has with the one it keeps, so sending
 one again changes nothing. A row is `sent` once the site keeps it, with its
 status there (`pending` until it is rated); `refused` when the site said no
 (`error` has its code and message, e.g. `409 MATCH_ID_CONFLICT`); after a
 failure (the site failed or could not be reached) it is tried again after 2,
 4, 8 ... minutes, an hour at most, and is `failed` after 10 tries. A key the
-site does not take (`401`), or its asking to wait (`429`), holds every row
-until the next minute.
+site does not take (`401`) holds every row until the next minute; its asking
+to wait (`429`) holds them for as long as it says. Once the site keeps a
+report, the two players' standings are asked again 5, 15 and 45 seconds
+later, within the 100 a minute (see profiles.md, "mariostrikers.gg"), so
+their new ELO shows without waiting for the 5 minutes.
 
 ## Tables
 

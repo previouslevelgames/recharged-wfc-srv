@@ -6,25 +6,29 @@
 //! so nothing goes until an owner switches it on (`MARIOSTRIKERS_REPORTS`),
 //! and then only matches that ended since.
 //!
-//! Once a minute the matches due become rows of `mariostrikers_reports`,
-//! and the rows waiting are sent. The site takes the same report again as
-//! the one it has, so a row sent twice (a timeout) changes nothing there.
+//! When a RANKED match finishes ([`wake`]), and once a minute, the matches
+//! due become rows of `mariostrikers_reports`, and the rows waiting are sent.
+//! The site takes the same report again as the one it has, so a row sent
+//! twice (a timeout) changes nothing there.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{StatusCode, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::Notify;
 use tracing::{info, warn};
 
 use super::{MarioStrikers, SiteError};
 use crate::switches;
 
-/// How often the matches due are looked for and the waiting ones sent.
+/// How often the matches due are looked for and the waiting ones sent, also
+/// without a [`wake`].
 const TICK: Duration = Duration::from_secs(60);
-/// A match is due this long after its end: a late report may still change
-/// it.
+/// A match one of whose games did not send its end is due this long after
+/// its end: a late report may still change it. Once both ended, nothing
+/// more comes, and it is due at once.
 const SETTLED_SECS: f64 = 120.0;
 /// The site takes matches of the last 30 days.
 const MAX_AGE_DAYS: f64 = 29.0;
@@ -32,6 +36,40 @@ const MAX_AGE_DAYS: f64 = 29.0;
 const MAX_TRIES: i32 = 10;
 /// Rows sent at most a minute (the site takes 120).
 const BATCH: i64 = 50;
+
+/// Wakes [`run`] before its next tick.
+static WAKE: Notify = Notify::const_new();
+
+/// A RANKED match just finished: what is due goes now, not at the next tick.
+pub(super) fn wake() {
+    WAKE.notify_one();
+}
+
+/// What the site lets us send: [`BATCH`] rows a minute, none while it asked
+/// to wait (`429`).
+#[derive(Default)]
+struct Sends {
+    minute: Option<Instant>,
+    sent: i64,
+    paused_until: Option<Instant>,
+}
+
+impl Sends {
+    /// How many rows may go now.
+    fn room(&mut self, now: Instant) -> i64 {
+        if self.paused_until.is_some_and(|until| now < until) {
+            return 0;
+        }
+        if self
+            .minute
+            .is_none_or(|began| now.duration_since(began) >= TICK)
+        {
+            self.minute = Some(now);
+            self.sent = 0;
+        }
+        BATCH - self.sent
+    }
+}
 
 /// The site's `POST /matches` body.
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -68,13 +106,18 @@ enum Answer {
     Failed(String),
 }
 
-/// Sends what is due once a minute, for the life of the server.
+/// Sends what is due as a RANKED match finishes, and once a minute, for the
+/// life of the server.
 pub(super) async fn run(site: &'static MarioStrikers, pool: PgPool) {
     let mut ticks = tokio::time::interval(TICK);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut was = None;
+    let mut sends = Sends::default();
     loop {
-        ticks.tick().await;
+        tokio::select! {
+            _ = ticks.tick() => {}
+            () = WAKE.notified() => {}
+        }
         let since = match since(&pool).await {
             Ok(since) => since,
             Err(error) => {
@@ -96,7 +139,7 @@ pub(super) async fn run(site: &'static MarioStrikers, pool: PgPool) {
         let Some(since) = since else {
             continue;
         };
-        if let Err(error) = tick(site, &pool, since).await {
+        if let Err(error) = tick(site, &pool, &mut sends, since).await {
             warn!(%error, "mariostrikers.gg reports: database error");
         }
     }
@@ -111,20 +154,22 @@ async fn since(pool: &PgPool) -> Result<Option<OffsetDateTime>, sqlx::Error> {
 }
 
 async fn tick(
-    site: &MarioStrikers,
+    site: &'static MarioStrikers,
     pool: &PgPool,
+    sends: &mut Sends,
     since: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     let made = queue(pool, since).await?;
     if made > 0 {
         info!(made, "mariostrikers.gg reports: matches due");
     }
-    send_waiting(site, pool).await
+    send_waiting(site, pool, sends).await
 }
 
 /// Makes the rows of the matches due since `since`: RANKED, finished with a
 /// winner who won more games, both sides reported by games of two different
-/// Discord players, no set of those two playing then, ended a while ago.
+/// Discord players, no set of those two playing then, both sides ended or
+/// ended a while ago.
 async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Error> {
     let due = sqlx::query!(
         r#"SELECT DISTINCT ON (m.match_id)
@@ -145,7 +190,8 @@ async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Erro
                   OR (m.winner = 'away' AND m.away_wins > m.home_wins))
              AND home.player_id <> away.player_id
              AND m.ended_at >= $1
-             AND m.ended_at < now() - make_interval(secs => $2)
+             AND (m.ended_at < now() - make_interval(secs => $2)
+                  OR (home_side.reason IS NOT NULL AND away_side.reason IS NOT NULL))
              AND m.ended_at > now() - make_interval(days => $3)
              AND NOT EXISTS (SELECT 1 FROM mariostrikers_reports r WHERE r.online_match_id = m.match_id)
              AND NOT EXISTS (
@@ -224,18 +270,28 @@ fn report(
     })
 }
 
-/// Sends the rows waiting whose time came, and keeps the answers.
-async fn send_waiting(site: &MarioStrikers, pool: &PgPool) -> Result<(), sqlx::Error> {
+/// Sends the rows waiting whose time came, as many as `sends` lets, and
+/// keeps the answers.
+async fn send_waiting(
+    site: &'static MarioStrikers,
+    pool: &PgPool,
+    sends: &mut Sends,
+) -> Result<(), sqlx::Error> {
+    let room = sends.room(Instant::now());
+    if room <= 0 {
+        return Ok(());
+    }
     let waiting = sqlx::query!(
         "SELECT online_match_id, report_id, body, tries FROM mariostrikers_reports
          WHERE state = 'waiting' AND next_try_at <= now()
          ORDER BY next_try_at LIMIT $1",
-        BATCH,
+        room,
     )
     .fetch_all(pool)
     .await?;
     for row in waiting {
         let answer = site.post_match(&row.body).await;
+        sends.sent += 1;
         let tries = row.tries + 1;
         match answer {
             Answer::Taken { created, status } => {
@@ -243,6 +299,10 @@ async fn send_waiting(site: &MarioStrikers, pool: &PgPool) -> Result<(), sqlx::E
                     report = row.report_id,
                     created, "mariostrikers.gg: a RANKED match reported"
                 );
+                // Its two players' new ELO, as soon as the site has it.
+                if let Ok(report) = serde_json::from_str::<Report>(&row.body) {
+                    site.rated([report.player1.discord_id, report.player2.discord_id]);
+                }
                 sqlx::query!(
                     "UPDATE mariostrikers_reports
                      SET state = 'sent', created = $2, site_status = $3, tries = $4, error = NULL,
@@ -277,6 +337,7 @@ async fn send_waiting(site: &MarioStrikers, pool: &PgPool) -> Result<(), sqlx::E
             }
             Answer::Wait(wait) => {
                 warn!(seconds = wait.as_secs(), "mariostrikers.gg: reports wait");
+                sends.paused_until = Some(Instant::now() + wait);
                 return Ok(());
             }
             Answer::Failed(error) => {
@@ -567,7 +628,9 @@ mod tests {
         assert_eq!(since(&pool).await.unwrap(), None);
         switched_on(&pool, 60.0).await;
         let since = since(&pool).await.unwrap().unwrap();
-        tick(site, &pool, since).await.unwrap();
+        tick(site, &pool, &mut Sends::default(), since)
+            .await
+            .unwrap();
 
         let sent = sent.lock().unwrap().clone();
         assert_eq!(sent.len(), 1);
@@ -591,7 +654,59 @@ mod tests {
         );
         assert_eq!(rows(&pool).await, vec![(due, "sent".into(), None, 1)]);
         // Sent once.
-        tick(site, &pool, since).await.unwrap();
+        tick(site, &pool, &mut Sends::default(), since)
+            .await
+            .unwrap();
+    }
+
+    /// The `sides` of match `id` sent their end.
+    async fn ended(pool: &PgPool, id: i64, sides: &[&str]) {
+        let sides: Vec<String> = sides.iter().map(|side| side.to_string()).collect();
+        sqlx::query!(
+            "UPDATE online_match_sides SET reason = 'decided', ended_at = now()
+             WHERE match_id = $1 AND side = ANY($2)",
+            id,
+            &sides,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_match_both_games_ended_goes_at_once(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let both = (birnen, kiki);
+        let at_once = played(&pool, both, "ranked", "finished", (2, 1), 0.1).await;
+        ended(&pool, at_once, &["home", "away"]).await;
+        // One game's end still to come: it waits.
+        let one = played(&pool, both, "ranked", "finished", (2, 0), 0.1).await;
+        ended(&pool, one, &["home"]).await;
+        switched_on(&pool, 60.0).await;
+        let (site, sent) = site(vec![taken(true)]).await;
+        tick(
+            site,
+            &pool,
+            &mut Sends::default(),
+            since(&pool).await.unwrap().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert_eq!(rows(&pool).await, vec![(at_once, "sent".into(), None, 1)]);
+    }
+
+    #[test]
+    fn sends_keep_to_a_batch_a_minute_and_to_the_site_s_wait() {
+        let now = Instant::now();
+        let mut sends = Sends::default();
+        assert_eq!(sends.room(now), BATCH);
+        sends.sent = BATCH;
+        assert_eq!(sends.room(now + Duration::from_secs(59)), 0);
+        assert_eq!(sends.room(now + TICK), BATCH);
+        sends.paused_until = Some(now + Duration::from_secs(600));
+        assert_eq!(sends.room(now + Duration::from_secs(300)), 0);
+        assert_eq!(sends.room(now + Duration::from_secs(600)), BATCH);
     }
 
     #[sqlx::test]
@@ -608,9 +723,14 @@ mod tests {
         .unwrap();
         switched_on(&pool, 60.0).await;
         let (site, sent) = site(vec![]).await;
-        tick(site, &pool, since(&pool).await.unwrap().unwrap())
-            .await
-            .unwrap();
+        tick(
+            site,
+            &pool,
+            &mut Sends::default(),
+            since(&pool).await.unwrap().unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(sent.lock().unwrap().is_empty());
         assert!(rows(&pool).await.is_empty());
     }
@@ -632,9 +752,14 @@ mod tests {
             taken(false),
         ])
         .await;
-        tick(site, &pool, since(&pool).await.unwrap().unwrap())
-            .await
-            .unwrap();
+        tick(
+            site,
+            &pool,
+            &mut Sends::default(),
+            since(&pool).await.unwrap().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(sent.lock().unwrap().len(), 3);
         let rows = rows(&pool).await;
         assert_eq!(rows[0].0, refused);
@@ -646,9 +771,14 @@ mod tests {
         );
         assert_eq!((rows[2].0, rows[2].1.as_str()), (again, "sent"));
         // The failed one waits before it is tried again.
-        tick(site, &pool, since(&pool).await.unwrap().unwrap())
-            .await
-            .unwrap();
+        tick(
+            site,
+            &pool,
+            &mut Sends::default(),
+            since(&pool).await.unwrap().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(sent.lock().unwrap().len(), 3);
     }
 
