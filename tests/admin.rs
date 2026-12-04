@@ -25,13 +25,14 @@ const CLIENT_SECRET: &str = "client-secret";
 const CODE: &str = "the-code";
 
 /// The pages every admin sees: all but the owners' Maintenance page.
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
     "/admin/matches",
     "/admin/monitoring",
     "/admin/leaderboards",
+    "/admin/stats",
     "/admin/competitive",
     "/admin/tournaments",
     "/admin/moderation",
@@ -98,6 +99,7 @@ async fn an_admin_signs_in_sees_every_section_and_signs_out(pool: PgPool) {
         ("monitoring", "/divergences"),
         ("database", "/tables/0/name"),
         ("leaderboards", "/totals/entries"),
+        ("stats", "/totals/games"),
         ("competitive", "/rule_sets/0/rules/tweaks"),
         ("logs", "/files"),
     ] {
@@ -734,6 +736,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         "/admin/api/competitive",
         "/admin/api/tournaments",
         "/admin/api/logs",
+        "/admin/api/stats",
         timeline.as_str(),
     ] {
         let (status, _, body) = browser.send(bearer(uri, TOKEN)).await;

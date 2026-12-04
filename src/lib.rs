@@ -9,6 +9,7 @@ mod accounts;
 mod activity;
 pub mod admin;
 mod bans;
+mod game_stats;
 mod gamestats;
 mod gpcm;
 mod html;
@@ -234,6 +235,15 @@ impl App {
     pub async fn find_replay_players(&self) -> std::io::Result<()> {
         match &self.replays {
             Some(replays) => replays.run(self.pool.clone()).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Reads the game stats of the kept replays not read yet (docs/stats.md),
+    /// at once and then every few minutes; without replays, waits for good.
+    pub async fn read_game_stats(&self) -> std::io::Result<()> {
+        match &self.replays {
+            Some(replays) => replays.read_stats(self.pool.clone()).await,
             None => std::future::pending().await,
         }
     }

@@ -130,6 +130,12 @@ good. Map the path: without it the files live inside the container, and Docker
 deletes them whenever Unraid recreates it, e.g. on an update. The server's log
 says at the start where it keeps them, or why not (`Replays off: ...`).
 
+The server also reads each kept replay's game stats (what every character did:
+shots, goals, passes, hits, items...) and its moments (each goal, shot, item,
+hit, steal and foul: when, by whom and where) into the database, for the
+dashboard's **Stats** page and its CSVs ([stats.md](stats.md)). They come only from kept
+replays: with `REPLAYS` off, or set to `top`, few games or none get stats.
+
 The games of those series also stream to the server as they are played: the
 dashboard's **Matches** page then has a **Watch** button, whose file a Recharged
 set to this server opens to watch the match live ([reports.md](reports.md#live-streams)).
@@ -210,7 +216,7 @@ each with the match it reported.
 ## Admin dashboard
 
 `/admin` shows the server to admins who sign in with Google: an **Overview**,
-then **Players**, **Matchmaking**, **Matches**, **Leaderboards** and
+then **Players**, **Matchmaking**, **Matches**, **Leaderboards**, **Stats** and
 **Competitive** under Game, and **Monitoring**, **Database** and **Logs** under
 System, each at its own address (e.g.
 `/admin/database`), refreshed every 5 seconds. **Matches** lists the series
@@ -243,7 +249,9 @@ reports the server did not take. The search box of **Players** finds profiles by
 Mii, Recharged player, profile number, friend code, console or address
 ("laso" finds RAULASO, "0868" a friend code), beyond the 200 the list shows;
 the one of **Leaderboards** finds a Mii, player, profile or friend code on
-every board, with its rank. **Monitoring** starts with the last 48 hours as a timeline that moves
+every board, with its rank. **Stats** sums the game stats of any span of days
+(captains, sidekicks, stadiums, games won to 0 and the biggest win, by day,
+week, month or season) and downloads them, and the games' moments, as CSV ([stats.md](stats.md#the-stats-page)); it refreshes every minute. **Monitoring** starts with the last 48 hours as a timeline that moves
 with the clock: the players online (logged in to WFC, and of them with
 Recharged open; the server counts them every minute and keeps 30 days), the
 matches in progress, and below them what went wrong in each half hour, with a

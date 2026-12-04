@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE replays SET stats_read_at = now() WHERE match_id = $1 AND game = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fcc5b294f1bd6ca07adde06c86786ce2cab1dde2132ffdafb2ba8fceee5796b3"
+}

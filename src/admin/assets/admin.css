@@ -1773,6 +1773,51 @@ td.log-text {
   overflow-wrap: anywhere;
 }
 
+/* Stats */
+
+.stats-tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.stats-tools input {
+  flex: 0 0 auto;
+}
+
+.stats-tools .action-button {
+  margin-left: auto;
+}
+
+.stats-tools .action-button + .action-button {
+  margin-left: 0;
+}
+
+/* A period's games: a bar as long as its share of the busiest period's. */
+.stat-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 140px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-track {
+  flex: 0 0 120px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--accent-track);
+}
+
+.stat-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
 /* On a phone, each message goes under its time, level and source. */
 @media (max-width: 640px) {
   .log-lines thead {

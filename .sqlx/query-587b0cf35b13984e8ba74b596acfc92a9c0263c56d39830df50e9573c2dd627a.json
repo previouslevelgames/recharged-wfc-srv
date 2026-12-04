@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT character AS \"sidekick!\",\n                  count(*) AS \"picks!\",\n                  count(DISTINCT (match_id, game, side)) AS \"teams!\",\n                  count(DISTINCT (match_id, game, side)) FILTER (WHERE result = 'win') AS \"wins!\",\n                  sum(goals_for) AS \"goals!\",\n                  sum(low_charge_shots + medium_charge_shots + high_charge_shots + skillshots)\n                      AS \"shots!\",\n                  sum(skillshots) AS \"skillshots!\",\n                  sum(hits) AS \"hits!\",\n                  sum(steals) AS \"steals!\"\n           FROM game_stats\n           WHERE role = 'sidekick' AND ending = 'normal' AND played_at >= $1 AND played_at < $2\n                 AND ($3::text IS NULL OR mode = $3)\n           GROUP BY character ORDER BY 2 DESC, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sidekick!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_stats",
+            "name": "character"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "picks!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "teams!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "wins!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "goals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "shots!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "skillshots!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "hits!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "steals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "587b0cf35b13984e8ba74b596acfc92a9c0263c56d39830df50e9573c2dd627a"
+}

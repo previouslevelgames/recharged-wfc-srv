@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT greatest(team_goals, opponent_goals) AS \"winner!\",\n                  least(team_goals, opponent_goals) AS \"loser!\",\n                  count(*) AS \"games!\"\n           FROM game_stats\n           WHERE slot = 0 AND side = 'home' AND ending = 'normal' AND result <> 'draw'\n                 AND played_at >= $1 AND played_at < $2 AND ($3::text IS NULL OR mode = $3)\n           GROUP BY 1, 2\n           ORDER BY greatest(team_goals, opponent_goals) - least(team_goals, opponent_goals) DESC,\n                    1 DESC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "winner!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "loser!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "games!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d31e3851be340b80592a39fa8b6de161a73f35def1d23fa4da04a82c22cf2467"
+}

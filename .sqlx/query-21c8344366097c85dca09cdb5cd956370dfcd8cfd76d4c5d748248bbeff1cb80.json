@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO game_stats\n             SELECT * FROM jsonb_populate_recordset(NULL::game_stats, $1::text::jsonb)\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "21c8344366097c85dca09cdb5cd956370dfcd8cfd76d4c5d748248bbeff1cb80"
+}
