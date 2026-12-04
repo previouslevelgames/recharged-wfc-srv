@@ -458,22 +458,37 @@ pub(super) async fn search_players(
 /// plays for, for the game's RANKED rows (docs/profiles.md,
 /// "mariostrikers.gg"): `{"mariostrikers": null}` for a player without
 /// Discord or a profile there, a profile of nobody, and until the site
-/// answered.
+/// answered. One of the player's own profiles also has its RANKED ticket
+/// (`ranked_ticket`, "RANKED tickets"), once its ELO is known.
 pub(super) async fn profile_standing(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
     Path(profile_id): Path<i32>,
 ) -> Response {
-    if let Err(response) = state.signed_in(&headers).await {
-        return response;
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let discord_id = match players::discord_id_of_profile(&state.pool, profile_id).await {
+        Ok(discord_id) => discord_id,
+        Err(error) => return database_error(error),
+    };
+    // Without Discord, no ELO: known.
+    let (standing, known) = discord_id
+        .as_deref()
+        .map_or((None, true), super::mariostrikers::standing_known);
+    let own = match players::wfc_profiles(&state.pool, player.id).await {
+        Ok(profiles) => profiles
+            .iter()
+            .any(|profile| profile.profile_id == profile_id),
+        Err(error) => return database_error(error),
+    };
+    let mut body = json!({ "mariostrikers": standing });
+    if own && known {
+        let elo = standing.as_ref().and_then(|standing| standing.elo);
+        body["ranked_ticket"] = state.ranked_ticket(profile_id, elo);
     }
-    match players::discord_id_of_profile(&state.pool, profile_id).await {
-        Ok(discord_id) => Json(json!({
-            "mariostrikers": discord_id.as_deref().and_then(super::mariostrikers::standing),
-        }))
-        .into_response(),
-        Err(error) => database_error(error),
-    }
+    Json(body).into_response()
 }
 
 #[derive(Deserialize)]

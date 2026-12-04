@@ -1311,6 +1311,7 @@ dependencies = [
  "md-5",
  "rand",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

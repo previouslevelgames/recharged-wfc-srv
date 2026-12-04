@@ -3058,6 +3058,49 @@ async fn a_player_is_found_by_name_and_added(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_player_s_own_standing_carries_their_ranked_ticket(pool: PgPool) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ring::signature::{ED25519, UnparsedPublicKey};
+
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let hers = world.wfc_login(2, "R4QEbbbbbbb").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&peach, hers).await.0, StatusCode::OK);
+    let path = |profile: i32| format!("/api/v1/wfc/{profile}/mariostrikers");
+
+    // Mario's own profile: its ticket, with no ELO (the server has no
+    // site's key), and the key it is checked with.
+    let (status, body) = world.send("GET", &path(mine), &mario, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mariostrikers"], Value::Null);
+    let ticket = STANDARD
+        .decode(body["ranked_ticket"]["ticket"].as_str().unwrap())
+        .unwrap();
+    let key = STANDARD
+        .decode(body["ranked_ticket"]["key"].as_str().unwrap())
+        .unwrap();
+    assert_eq!((ticket.len(), key.len()), (76, 32));
+    assert_eq!(&ticket[0..4], &(mine as u32).to_le_bytes());
+    assert_eq!(&ticket[4..8], &(-1i32).to_le_bytes());
+    let mut signed = b"RRT1".to_vec();
+    signed.extend_from_slice(&ticket[..12]);
+    assert!(
+        UnparsedPublicKey::new(&ED25519, &key)
+            .verify(&signed, &ticket[12..])
+            .is_ok()
+    );
+
+    // Peach's profile, asked by Mario for his RANKED rows: her standing
+    // alone, never her ticket.
+    let (status, body) = world.send("GET", &path(hers), &mario, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"mariostrikers": null}));
+}
+
+#[sqlx::test]
 async fn a_wfc_profile_s_standing_needs_a_session(pool: PgPool) {
     let world = World::new(pool);
     let path = "/api/v1/wfc/1000000001/mariostrikers";
