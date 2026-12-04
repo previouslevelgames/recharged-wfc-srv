@@ -171,6 +171,9 @@ struct Kept {
     until: Instant,
     /// An ask is on its way.
     asking: bool,
+    /// The site failed before its first answer: none counts as known (no
+    /// profile there) until it answers, so a RANKED ticket says no ELO.
+    failed: bool,
 }
 
 #[derive(Default)]
@@ -332,13 +335,14 @@ impl MarioStrikers {
     fn standing(&'static self, discord_id: &str) -> (Option<Standing>, bool) {
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
-        let (mut kept, answered, ask) = match cache.players.get(discord_id) {
+        let (mut kept, answered, failed, ask) = match cache.players.get(discord_id) {
             Some(kept) => (
                 kept.standing.clone(),
                 kept.answered,
+                kept.failed,
                 !kept.asking && now >= kept.until,
             ),
-            None => (None, None, true),
+            None => (None, None, false, true),
         };
         if let (Some(standing), Some((ladder, read))) = (kept.as_mut(), &cache.ladder) {
             newer_from_ladder(standing, answered, ladder, *read, discord_id);
@@ -360,12 +364,13 @@ impl MarioStrikers {
                 answered: None,
                 until: now,
                 asking: false,
+                failed: false,
             });
             entry.asking = true;
             let discord_id = discord_id.to_owned();
             tokio::spawn(async move { self.refresh(discord_id).await });
         }
-        (kept, answered.is_some())
+        (kept, answered.is_some() || failed)
     }
 
     /// Asks the site for `discord_id`'s standing and keeps the answer.
@@ -378,6 +383,7 @@ impl MarioStrikers {
             .players
             .get(&discord_id)
             .map_or((None, None), |kept| (kept.standing.clone(), kept.answered));
+        let failed = answer.is_err() && kept_answered.is_none();
         let (standing, answered, until) = match answer {
             Ok(Some(standing)) => (Some(standing), Some(now), now + FRESH),
             Ok(None) => (None, Some(now), now + MISSING_FRESH),
@@ -397,6 +403,7 @@ impl MarioStrikers {
                 answered,
                 until,
                 asking: false,
+                failed,
             },
         );
     }
@@ -660,6 +667,21 @@ mod tests {
             site.ask_standing("100000000000000001").await,
             Ok(None)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_site_that_fails_before_answering_counts_as_no_standing() {
+        // Nobody listens on the discard port.
+        let site: &'static MarioStrikers = Box::leak(Box::new(MarioStrikers::new(
+            Settings {
+                url: Url::parse("http://127.0.0.1:9/").unwrap(),
+                key: "k".into(),
+            },
+            reqwest::Client::new(),
+        )));
+        assert_eq!(site.standing("123"), (None, false));
+        site.refresh("123".to_owned()).await;
+        assert_eq!(site.standing("123"), (None, true));
     }
 
     #[test]

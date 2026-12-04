@@ -1035,8 +1035,10 @@ an earlier draft is soon too old. Any check failing, both games leave the
 draft.
 
 Before the site's first answer for the player the ELO is unknown, not
-missing: the answer has no ticket then, and the game asks again. A player
-without Discord has no ELO: a ticket with -1. `RANKED_TICKET_KEY` holds the
+missing: the answer has no ticket then, and the game asks again. When the site
+fails before it answered, the ELO counts as none until it answers, so that
+RANKED goes on while the site is down. A player without Discord has no ELO: a
+ticket with -1. `RANKED_TICKET_KEY` holds the
 key's seed; the log says its public key at start. Without it each run makes
 its own key, and the tickets signed before a restart stop agreeing with the
 ones after it until the games ask again.
