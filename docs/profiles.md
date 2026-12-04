@@ -579,7 +579,8 @@ Discord or a profile there, and until the site answered.
 Nothing waits for the site: the server answers with what it keeps and asks
 the site again in the background for a player whose standing is missing or
 older than 5 minutes (15 for an account without a profile there, 1 after a
-failure), at most 100 players a minute (one ask of the site's API each, for
+failure; 5, 15 and 45 seconds after the site took a RANKED result of
+theirs), at most 100 players a minute (one ask of the site's API each, for
 the rating and the title), and not while the site says to wait (429). The
 ELO and rank of a player on the season's ladder (see "Leaderboard") come from
 the ladder when it was read after their standing: they are a minute old at

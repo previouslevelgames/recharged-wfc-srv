@@ -194,6 +194,9 @@ async fn receive(
                 debug!(target: "reports", match_id, profile_id = report.profile_id, series = report.series, event, game, "report repeated");
             } else {
                 info!(target: "reports", match_id, profile_id = report.profile_id, series = report.series, side, event, game, state = recorded.state, "report stored");
+                if report.mode == "ranked" && recorded.state == "finished" {
+                    crate::profiles::mariostrikers::ranked_finished();
+                }
             }
             let mut answer = json!({ "match_id": match_id });
             if state.replay_wanted(&report, match_id).await {

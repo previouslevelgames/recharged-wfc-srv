@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides SET reason = 'decided', ended_at = now()\n             WHERE match_id = $1 AND side = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "864e222f82bb984cc44fcfe5615dd314a75ed1d14d5fcc72c442a8d646b18f05"
+}
