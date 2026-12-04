@@ -5,7 +5,7 @@
 //! Sessions live in memory ([`session`]). Every page in [`PAGES`] is the same
 //! static page; its script shows the section for its path and polls that
 //! section's JSON under `/admin/api/` ([`page`]): [`overview`], [`players`],
-//! [`matchmaking`], [`matches`], [`monitoring`], [`leaderboards`],
+//! [`matchmaking`], [`matches`], [`monitoring`], [`leaderboards`], [`stats`],
 //! [`competitive`], [`database`], [`logs`] and [`maintenance`]. The other sections are
 //! planned with the services they need. A section's rows may open a page of
 //! their own, its path and an id ([`DETAILS`]). The Competitive page also
@@ -35,6 +35,7 @@ mod players;
 mod preview;
 mod session;
 mod sets;
+mod stats;
 mod tournaments;
 
 /// What a spectator's Recharged shows over a match it watches.
@@ -80,13 +81,14 @@ use session::{SESSION_TTL, Sessions};
 
 /// The dashboard's pages, Overview first. The script in `assets/admin.js`
 /// knows the same list.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
     "/admin/matches",
     "/admin/monitoring",
     "/admin/leaderboards",
+    "/admin/stats",
     "/admin/competitive",
     "/admin/tournaments",
     "/admin/moderation",
@@ -214,6 +216,9 @@ pub(crate) fn router(
         .route("/admin/api/monitoring", get(api_monitoring))
         .route("/admin/api/database", get(api_database))
         .route("/admin/api/leaderboards", get(api_leaderboards))
+        .route("/admin/api/stats", get(api_stats))
+        .route("/admin/api/stats.csv", get(stats_csv))
+        .route("/admin/api/moments.csv", get(moments_csv))
         .route("/admin/api/competitive", get(api_competitive))
         .route(
             "/admin/api/tournaments",
@@ -872,6 +877,56 @@ async fn api_leaderboards(
             leaderboards::read(&state.pool, &search, &shown),
         )
         .await
+}
+
+async fn api_stats(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<stats::Query>,
+) -> Response {
+    let keeps_replays = state.replays.is_some();
+    state
+        .page_data(
+            &jar,
+            &headers,
+            stats::read(&state.pool, &query, keeps_replays),
+        )
+        .await
+}
+
+/// The Stats page's span as CSV, to save: a row per character of each game.
+async fn stats_csv(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<stats::Query>,
+) -> Response {
+    stats_download(&state, &jar, &headers, &query, stats::Table::Games).await
+}
+
+/// The Stats page's span as CSV, to save: a row per moment of each game.
+async fn moments_csv(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<stats::Query>,
+) -> Response {
+    stats_download(&state, &jar, &headers, &query, stats::Table::Moments).await
+}
+
+async fn stats_download(
+    state: &AdminState,
+    jar: &CookieJar,
+    headers: &HeaderMap,
+    query: &stats::Query,
+    table: stats::Table,
+) -> Response {
+    let Some(viewer) = state.reader(jar, headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    info!(target: "admin", admin = %viewer.email, csv = table.name(), "stats CSV");
+    stats::csv(&state.pool, query, table).await
 }
 
 async fn api_competitive(

@@ -113,4 +113,5 @@ settings, the dashboard's Google sign-in and updates.
 - [reports.md](docs/reports.md): match reports, and how they pair into matches
 - [profiles.md](docs/profiles.md): Recharged profiles for competitive play
 - [tournaments.md](docs/tournaments.md): tournaments the server runs, played by those profiles
+- [stats.md](docs/stats.md): the game stats and moments read from kept replays, and the dashboard's Stats page
 - [CONTRIBUTING.md](CONTRIBUTING.md): reporting problems, ideas and pull requests

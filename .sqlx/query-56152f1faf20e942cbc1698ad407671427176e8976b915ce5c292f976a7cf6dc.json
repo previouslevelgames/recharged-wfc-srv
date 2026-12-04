@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT match_id, game, file AS \"file!\" FROM replays\n                   WHERE file IS NOT NULL AND stats_read_at IS NULL\n                     AND received_at < now() - interval '1 minute'\n                   ORDER BY received_at, match_id, game LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "file!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "56152f1faf20e942cbc1698ad407671427176e8976b915ce5c292f976a7cf6dc"
+}

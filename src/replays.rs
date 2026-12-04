@@ -7,7 +7,8 @@
 //! games are never asked, and their answers do not change). The game then
 //! sends the game's replay file (`POST /api/v1/wfc/replays`), and the server
 //! keeps the first copy of each game in `REPLAY_DIR`, by year and month, with
-//! a row in `replays`.
+//! a row in `replays`. Its game stats go to `game_stats` as it is kept
+//! ([`crate::game_stats`]; those of replays kept before, in the background).
 //!
 //! Nothing of this runs during a match: the reports come after a game, the
 //! top players are worked out once a minute in the background
@@ -29,7 +30,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tracing::{debug, info, warn};
 
-use crate::{profiles::tournaments::watched, reports::report::Side};
+use crate::{game_stats, profiles::tournaments::watched, reports::report::Side};
 
 /// The variables replays read.
 pub const VARIABLES: [&str; 3] = ["REPLAYS", "REPLAY_TOP", "REPLAY_DIR"];
@@ -40,6 +41,12 @@ pub const DEFAULT_DIR: &str = "/var/lib/recharged-wfc-srv/replays";
 pub const MAX_BYTES: usize = 1024 * 1024;
 /// How often the top players are worked out again.
 const REFRESH: Duration = Duration::from_secs(60);
+/// How often kept replays whose game stats were not read are looked for:
+/// those kept before game stats, and any whose stats could not be stored as
+/// they came.
+const STATS_SWEEP: Duration = Duration::from_secs(10 * 60);
+/// Kept replays read per query of a sweep.
+const STATS_BATCH: i64 = 50;
 /// The places counted at most: a typo should not make every game wanted.
 const MOST_PLACES: i64 = 1000;
 /// The places `top` counts without `REPLAY_TOP`.
@@ -378,6 +385,8 @@ impl Replays {
             return Ok(Kept::NoSeries);
         };
         let (match_id, side) = (row.match_id, row.side);
+        // Read for its game stats once it is the kept copy.
+        let kept = body.clone();
         let Some(asked) = sqlx::query!(
             "SELECT file FROM replays WHERE match_id = $1 AND game = $2",
             match_id,
@@ -457,7 +466,94 @@ impl Replays {
             return Err(error.into());
         }
         info!(target: "replays", match_id, game, side = %side, bytes = written, steps = ?header.steps, build = %header.build, file = %file, "replay kept");
+        self.store_stats(pool, match_id, game, kept.to_vec()).await;
         Ok(Kept::First { match_id, file })
+    }
+
+    /// Reads the game stats of `bytes`, the kept replay of `game` of
+    /// `match_id`, and stores them. A failure is only logged: the replay
+    /// stays unread, and [`Self::read_stats`] reads it later.
+    async fn store_stats(&self, pool: &PgPool, match_id: i64, game: i32, bytes: Vec<u8>) {
+        let stats = match tokio::task::spawn_blocking(move || game_stats::read(&bytes)).await {
+            Ok(Ok(stats)) => stats,
+            Ok(Err(problem)) => {
+                warn!(target: "replays", match_id, game, problem, "replay's game stats unreadable");
+                None
+            }
+            Err(error) => {
+                warn!(target: "replays", match_id, game, %error, "replay's game stats not read");
+                return;
+            }
+        };
+        match game_stats::store(pool, match_id, game, stats.as_ref()).await {
+            Ok(rows) => debug!(target: "replays", match_id, game, rows, "game stats stored"),
+            Err(error) => {
+                warn!(target: "replays", match_id, game, %error, "game stats not stored");
+            }
+        }
+    }
+
+    /// Reads the game stats of the kept replays not read yet, at once and
+    /// then every [`STATS_SWEEP`], for good.
+    pub async fn read_stats(&self, pool: PgPool) -> io::Result<()> {
+        loop {
+            match self.read_pending_stats(&pool).await {
+                Ok((0, _)) => {}
+                Ok((replays, rows)) => {
+                    info!(target: "replays", replays, rows, "game stats read from kept replays");
+                }
+                Err(error) => {
+                    warn!(target: "replays", %error, "game stats of kept replays not read")
+                }
+            }
+            tokio::time::sleep(STATS_SWEEP).await;
+        }
+    }
+
+    /// Reads the game stats of every kept replay not read yet, the oldest
+    /// first: those that came over a minute ago, so that a copy being kept
+    /// right now is left to [`Self::keep`]. How many replays it read and the
+    /// rows they stored.
+    pub async fn read_pending_stats(&self, pool: &PgPool) -> Result<(usize, u64), KeepError> {
+        let (mut replays, mut rows) = (0, 0);
+        loop {
+            let pending = sqlx::query!(
+                r#"SELECT match_id, game, file AS "file!" FROM replays
+                   WHERE file IS NOT NULL AND stats_read_at IS NULL
+                     AND received_at < now() - interval '1 minute'
+                   ORDER BY received_at, match_id, game LIMIT $1"#,
+                STATS_BATCH,
+            )
+            .fetch_all(pool)
+            .await?;
+            if pending.is_empty() {
+                return Ok((replays, rows));
+            }
+            for replay in pending {
+                let (match_id, game) = (replay.match_id, replay.game);
+                let path = self.config.dir.join(&replay.file);
+                let read = tokio::task::spawn_blocking(move || {
+                    fs::read(path).map(|bytes| game_stats::read(&bytes))
+                })
+                .await
+                .map_err(io::Error::other)?;
+                let stats = match read {
+                    Ok(Ok(stats)) => stats,
+                    Ok(Err(problem)) => {
+                        warn!(target: "replays", match_id, game, problem, "replay's game stats unreadable");
+                        None
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        warn!(target: "replays", match_id, game, file = %replay.file, "kept replay missing");
+                        None
+                    }
+                    // Another trouble with the folder: the next sweep tries again.
+                    Err(error) => return Err(error.into()),
+                };
+                rows += game_stats::store(pool, match_id, game, stats.as_ref()).await?;
+                replays += 1;
+            }
+        }
     }
 
     /// Notes that the side that is not the kept copy's sent one too.

@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT captain AS \"captain!\",\n                  count(*) AS \"teams!\",\n                  count(*) FILTER (WHERE result = 'win') AS \"wins!\",\n                  count(*) FILTER (WHERE result = 'draw') AS \"draws!\",\n                  count(*) FILTER (WHERE result = 'loss') AS \"losses!\",\n                  count(*) FILTER (WHERE result = 'win' AND opponent_goals = 0) AS \"shutouts!\",\n                  count(*) FILTER (WHERE result = 'loss' AND team_goals = 0) AS \"shut_out!\",\n                  sum(team_goals) AS \"goals_for!\",\n                  sum(opponent_goals) AS \"goals_against!\",\n                  sum(shots)::bigint AS \"shots!\",\n                  sum(captain_goals)::bigint AS \"captain_goals!\",\n                  sum(mega_strike_balls)::bigint AS \"mega_strike_balls!\",\n                  sum(mega_strike_goals)::bigint AS \"mega_strike_goals!\"\n           FROM (SELECT min(captain) AS captain, min(result) AS result,\n                        min(team_goals) AS team_goals, min(opponent_goals) AS opponent_goals,\n                        sum(low_charge_shots + medium_charge_shots + high_charge_shots\n                            + skillshots) AS shots,\n                        coalesce(sum(goals_for) FILTER (WHERE slot = 0), 0) AS captain_goals,\n                        coalesce(sum(mega_strikes) FILTER (WHERE slot = 0), 0)\n                            AS mega_strike_balls,\n                        coalesce(sum(mega_strike_goals) FILTER (WHERE slot = 0), 0)\n                            AS mega_strike_goals\n                 FROM game_stats\n                 WHERE ending = 'normal' AND played_at >= $1 AND played_at < $2\n                       AND ($3::text IS NULL OR mode = $3)\n                 GROUP BY match_id, game, side) teams\n           GROUP BY captain ORDER BY 2 DESC, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "captain!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "teams!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "wins!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "draws!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "losses!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "shutouts!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "shut_out!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "goals_for!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "goals_against!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "shots!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "captain_goals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "mega_strike_balls!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "mega_strike_goals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d677e86406240427fec55326a7ba5b8e9fb3a1b3b04da917d3b53a2d90646c9c"
+}

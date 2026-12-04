@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use super::{Config, matches::tests::Games};
+use crate::game_stats::{self, Moment, ReplayStats};
 use crate::profiles::{
     rules,
     tournaments::{
@@ -165,6 +166,125 @@ async fn seed(pool: &PgPool) {
     // Finished sets recorded, for their Replay.
     recordings(pool, "Winter Cup").await;
     recordings(pool, "Ash Open").await;
+    game_stats(&games).await;
+}
+
+/// Ranked series of Anosch and Sam over the last three weeks whose replays
+/// had stats, for the Stats page: made-up characters, scores and counters,
+/// stored as the server stores a kept replay's. One game in twelve was cut
+/// short by a disconnect.
+async fn game_stats(games: &Games) {
+    let mut seed = 0x2545_f491_u32;
+    let mut next = move |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    for n in 0..40 {
+        let home = games.report(games.anosch, 1_800_000_000 + n, "home", "start");
+        let away = games.report(games.sam, 1_810_000_000 + n, "away", "start");
+        let match_id = games.send(&home).await;
+        games.send(&away).await;
+        let days_ago = next(21);
+        for number in 1..=1 + next(3) as i32 {
+            let score = [next(8) as i32, next(8) as i32];
+            let ending = if next(12) == 0 {
+                "disconnect"
+            } else {
+                "normal"
+            };
+            for report in [&home, &away] {
+                let mut report = Games::game(report.clone(), number, score[0], score[1]);
+                report["game"]["ending"] = json!(ending);
+                games.send(&report).await;
+            }
+            let mut counts = [[[0u32; game_stats::COUNTERS.len()]; 5]; 2];
+            for (side, team) in counts.iter_mut().enumerate() {
+                for _ in 0..score[side] {
+                    team[next(4) as usize][11] += 1; // goals
+                }
+                for (slot, counts) in team.iter_mut().enumerate().take(4) {
+                    for (counter, most) in [(0, 3), (1, 3), (2, 4), (13, 12), (18, 5), (20, 4)] {
+                        counts[counter] = next(most + 1);
+                    }
+                    if slot > 0 {
+                        counts[4] = next(3); // Skillshots
+                    }
+                }
+                if next(4) == 0 {
+                    let balls = 3 + next(4);
+                    team[0][9] = balls; // Mega Strike
+                    team[0][10] = next(balls + 1);
+                }
+            }
+            // A moment for each shot, goal, hit and steal, home shooting at
+            // the far goal.
+            let mut moments = Vec::new();
+            let mut step = 0;
+            for (side, team) in counts.iter().enumerate() {
+                for (slot, character) in team.iter().enumerate() {
+                    for stat in [0, 1, 2, 4, 11, 18, 20] {
+                        for _ in 0..character[stat] {
+                            step += 20 + next(80);
+                            let toward = if side == 0 { 1.0 } else { -1.0 };
+                            let at = match stat {
+                                11 => [0.0, 0.0],
+                                0..=4 => [
+                                    toward * (5.0 + next(250) as f32 / 10.0),
+                                    next(300) as f32 / 10.0 - 15.0,
+                                ],
+                                _ => [
+                                    next(600) as f32 / 10.0 - 30.0,
+                                    next(340) as f32 / 10.0 - 17.0,
+                                ],
+                            };
+                            moments.push(Moment {
+                                step,
+                                clock: Some(step as f32 / 50.0),
+                                stat: stat as u8,
+                                side: side as u8,
+                                player: Some(slot as u8),
+                                other: -1,
+                                count: 1,
+                                at,
+                                ..Moment::default()
+                            });
+                        }
+                    }
+                }
+            }
+            let stats = ReplayStats {
+                stadium: next(16) as i32,
+                captains: [next(12) as i32, next(12) as i32],
+                sidekicks: [
+                    [next(8) as i32, next(8) as i32, next(8) as i32],
+                    [next(8) as i32, next(8) as i32, next(8) as i32],
+                ],
+                steps: 9000 + next(3000),
+                score,
+                counts,
+                moments,
+                names: ["Anosch".into(), "Sam".into()],
+                ..game_stats::tests::sample()
+            };
+            sqlx::query(
+                "INSERT INTO replays (match_id, game, side, file, received_at)
+                 VALUES ($1, $2, 'home', $3, now() - make_interval(days => $4, mins => $5))",
+            )
+            .bind(match_id)
+            .bind(number)
+            .bind(format!("preview/{match_id}-{number}.msc"))
+            .bind(days_ago as i32)
+            .bind(number * 5)
+            .execute(&games.pool)
+            .await
+            .unwrap();
+            game_stats::store(&games.pool, match_id, number, Some(&stats))
+                .await
+                .unwrap();
+        }
+    }
 }
 
 /// The finished sets of tournament `name` with both players, recorded as if

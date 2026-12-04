@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT stadium AS \"stadium!\",\n                  count(*) AS \"games!\",\n                  sum(team_goals + opponent_goals) AS \"goals!\",\n                  sum(seconds) AS \"seconds!\"\n           FROM game_stats\n           WHERE slot = 0 AND side = 'home' AND ending = 'normal'\n                 AND played_at >= $1 AND played_at < $2 AND ($3::text IS NULL OR mode = $3)\n           GROUP BY stadium ORDER BY 2 DESC, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stadium!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_stats",
+            "name": "stadium"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "games!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "goals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "seconds!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2aef16069655822a97520b4055e135a6d7dd50c45061cb4b2318537bc92d9d54"
+}

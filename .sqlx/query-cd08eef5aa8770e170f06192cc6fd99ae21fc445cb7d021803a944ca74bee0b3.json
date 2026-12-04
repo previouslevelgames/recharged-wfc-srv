@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (played_at AT TIME ZONE 'UTC')::date AS \"day!\",\n                  count(*) FILTER (WHERE side = 'home' AND ending = 'normal') AS \"games!\",\n                  count(*) FILTER (WHERE side = 'home' AND ending IS DISTINCT FROM 'normal')\n                      AS \"cut_short!\",\n                  count(*) FILTER (WHERE side = 'home' AND ending = 'normal' AND result <> 'draw'\n                                   AND least(team_goals, opponent_goals) = 0) AS \"shutouts!\",\n                  coalesce(sum(team_goals) FILTER (WHERE ending = 'normal'), 0) AS \"goals!\",\n                  coalesce(sum(seconds) FILTER (WHERE side = 'home' AND ending = 'normal'), 0)\n                      AS \"seconds!\",\n                  array_remove(array_agg(DISTINCT profile_id), NULL) AS \"profiles!\"\n           FROM game_stats\n           WHERE slot = 0 AND played_at >= $1 AND played_at < $2\n                 AND ($3::text IS NULL OR mode = $3)\n           GROUP BY 1 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "games!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "cut_short!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "shutouts!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "goals!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "seconds!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "profiles!",
+        "type_info": "Int4Array",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "cd08eef5aa8770e170f06192cc6fd99ae21fc445cb7d021803a944ca74bee0b3"
+}

@@ -422,6 +422,10 @@ renamed once it is the kept copy, so a reader of the folder never sees half of o
 A server without replays answers 404: the game sends none for the rest of the
 run.
 
+Once a replay is kept, the server reads the game stats Recharged 1.2 records in
+it into `game_stats` and `game_moments` ([stats.md](stats.md)). It only reads them: nothing in a
+replay changes the match, its result or the leaderboards.
+
 ## Live streams
 
 While a series whose replays the server keeps is played, the games also send it

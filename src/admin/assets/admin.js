@@ -338,6 +338,7 @@ const ICONS = {
   matchmaking: 'M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01',
   matches: 'M7 16V4M3 8l4-4 4 4M17 8v12M21 16l-4 4-4-4',
   monitoring: 'M22 12h-4l-3 9L9 3l-3 9H2',
+  stats: 'M18 20V10M12 20V4M6 20v-6M3 20h18',
   leaderboards: 'M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2z',
   competitive: 'M4 22v-7M4 15V3h13l-3 6 3 6H4',
   tournaments: 'M3 4h6v5H3zM3 15h6v5H3zM9 6.5h3v11H9M12 12h4M16 9.5h5v5h-5z',
@@ -407,6 +408,17 @@ const SECTIONS = [
     intro: 'gamestats2: the scores players put, and who leads each board.',
     api: 'leaderboards',
     render: renderLeaderboards,
+  },
+  {
+    path: '/admin/stats',
+    group: 'Game',
+    name: 'Stats',
+    icon: 'stats',
+    intro: 'What the characters did in the online games whose replays the server keeps, over any span of days, and those rows as CSV.',
+    api: 'stats',
+    render: renderStats,
+    // Sums over many games: no need to ask every 5 seconds.
+    pollMs: 60000,
   },
   {
     path: '/admin/competitive',
@@ -2995,6 +3007,262 @@ function renderLogs(data, now) {
   ];
 }
 
+// --- Stats ---------------------------------------------------------------
+
+/** A UTC day (`2026-12-04`) moved by `days`. */
+function shiftDay(day, days) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+const calendarMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/** `value` per one of `of`, or a dash for none. */
+function perOne(value, of, digits = 1) {
+  return of ? (value / of).toFixed(digits) : '—';
+}
+
+// The page's controls: the span (two days, both included, UTC), the mode,
+// how the periods group, and the CSV of the span.
+const statsView = {
+  node: null,
+  from: null, // The span asked for; null for the server's default.
+  to: null,
+  mode: 'ranked',
+  by: 'day',
+
+  query() {
+    const params = new URLSearchParams({ mode: this.mode, by: this.by });
+    if (this.from) params.set('from', this.from);
+    if (this.to) params.set('to', this.to);
+    return `?${params}`;
+  },
+
+  /** Spans one click away, by the server's today and seasons. */
+  shortcuts(content) {
+    const today = content.today;
+    return [
+      ['Today', today, today],
+      ['7 days', shiftDay(today, -6), today],
+      ['30 days', shiftDay(today, -29), today],
+      ['This season', content.season.first, content.season.last],
+      ['Last season', content.previous_season.first, content.previous_season.last],
+      ['This month', `${today.slice(0, 8)}01`, today],
+      ['All', content.first_day || today, today],
+    ];
+  },
+
+  load(content) {
+    if (!this.node) this.build();
+    // The span as the server read it (turned round, or its default).
+    this.from = content.from;
+    this.to = content.to;
+    if (document.activeElement !== this.fromInput) this.fromInput.value = content.from;
+    if (document.activeElement !== this.toInput) this.toInput.value = content.to;
+    this.spans.replaceChildren(
+      ...this.shortcuts(content).map(([name, from, to]) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': String(from === content.from && to === content.to),
+            onclick: () => {
+              this.from = from;
+              this.to = to;
+              poll();
+            },
+          },
+          name,
+        ),
+      ),
+    );
+    const span = new URLSearchParams({ from: content.from, to: content.to, mode: content.mode });
+    this.download.href = `/admin/api/stats.csv?${span}`;
+    this.download.title = `${plural(content.totals.rows, 'row', 'rows')}: one per character of each game, every column of game_stats with the players' names`;
+    this.moments.href = `/admin/api/moments.csv?${span}`;
+    this.moments.title = `${plural(content.totals.moments, 'row', 'rows')}: one per moment the game counted (goals, shots, passes, items, hits, steals...), every column of game_moments with the players' names`;
+  },
+
+  build() {
+    const day = (label, key) =>
+      h('input', {
+        type: 'date',
+        'aria-label': label,
+        required: true,
+        onchange: (event) => {
+          if (!event.target.value) return;
+          this[key] = event.target.value;
+          poll();
+        },
+      });
+    const choice = (label, key, options) => {
+      const group = h(
+        'div',
+        { class: 'segmented', role: 'group', 'aria-label': label },
+        options.map(([value, name]) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              'aria-pressed': String(this[key] === value),
+              onclick: (event) => {
+                this[key] = value;
+                for (const button of group.children) button.setAttribute('aria-pressed', String(button === event.currentTarget));
+                poll();
+              },
+            },
+            name,
+          ),
+        ),
+      );
+      return group;
+    };
+    this.fromInput = day('From', 'from');
+    this.toInput = day('To', 'to');
+    this.spans = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Span' });
+    this.download = h('a', { class: 'button action-button', download: '' }, icon('download'), 'CSV');
+    this.moments = h('a', { class: 'button action-button', download: '' }, icon('download'), 'Moments');
+    this.node = h(
+      'section',
+      { class: 'card log-tools stats-tools', 'aria-label': 'Span' },
+      h('label', null, h('span', null, 'From'), this.fromInput),
+      h('label', null, h('span', null, 'To'), this.toInput),
+      this.spans,
+      choice('Mode', 'mode', [['ranked', 'Ranked'], ['friends', 'Friends'], ['all', 'Both']]),
+      choice('Periods', 'by', [['day', 'Days'], ['week', 'Weeks'], ['month', 'Months'], ['season', 'Seasons']]),
+      this.download,
+      this.moments,
+    );
+    document.getElementById('body').before(this.node);
+  },
+};
+
+function periodName(period, by) {
+  const first = new Date(period.first);
+  if (by === 'day') return calendarDay.format(first);
+  if (by === 'month') return calendarMonth.format(first);
+  return calendarDay.formatRange(first, new Date(period.last));
+}
+
+/** A bar `value` of `max` long, behind a count. */
+function statBar(value, max) {
+  const fill = h('span', { style: { width: `${max ? (100 * value) / max : 0}%` } });
+  return h('span', { class: 'stat-bar' }, h('span', { class: 'stat-track' }, fill), integer.format(value));
+}
+
+function renderStats(data) {
+  const content = data.content;
+  if (!content) return [unreachable(data.error)];
+  statsView.load(content);
+  const totals = content.totals;
+  const games = totals.games;
+  const span = content.from === content.to
+    ? calendarDay.format(new Date(content.from))
+    : calendarDay.formatRange(new Date(content.from), new Date(content.to));
+  const modeName = { ranked: 'ranked', friends: 'friends', all: 'ranked and friends' }[content.mode];
+  const counted = 'games that ended normally';
+  const periodMax = Math.max(0, ...content.periods.map((period) => period.games));
+  const teams = 2 * games;
+
+  return [
+    content.keeps_replays
+      ? null
+      : banner({ level: 'warning', title: 'The server keeps no replays', detail: 'Stats come from kept replays only: set REPLAYS to ranked or all, or no new games are counted.' }),
+    content.keeps_replays && content.pending > 0
+      ? banner({ level: 'pending', title: `${plural(content.pending, 'kept replay', 'kept replays')} still to read`, detail: 'The server reads them in the background, a batch every 10 minutes.' })
+      : null,
+    h(
+      'section',
+      { class: 'tiles', 'aria-label': 'Key figures' },
+      tile('Games', count(games), `${span}, ${modeName} · ${integer.format(totals.cut_short)} more cut short`),
+      tile('With stats', share(games + totals.cut_short, totals.reported), `Of ${plural(totals.reported, 'game', 'games')} the reports name, with ${plural(totals.moments, 'moment', 'moments')}: older builds send none`),
+      tile('Won to 0', count(totals.shutouts), `${share(totals.shutouts, games)} of the games: the loser scored none`),
+      tile(
+        'Biggest win',
+        totals.biggest_win ? `${totals.biggest_win.winner}–${totals.biggest_win.loser}` : '—',
+        totals.biggest_win ? `${plural(totals.biggest_win.games, 'game', 'games')} ended so` : 'No game won yet',
+      ),
+      tile('Profiles', count(totals.profiles), 'WFC profiles that played them'),
+      tile('Goals', perOne(totals.goals, games, 2), 'A game, both teams'),
+      tile('Length', games ? duration(totals.seconds / games) : '—', 'A game on average, overtime included'),
+    ),
+    card(
+      'Periods',
+      `${{ day: 'Days', week: 'Weeks from Monday', month: 'Months', season: "The game's weekly seasons" }[content.by]} (UTC), newest first`,
+      table(
+        [
+          { label: { day: 'Day', week: 'Week', month: 'Month', season: 'Season' }[content.by], cell: (period) => periodName(period, content.by) },
+          { label: 'Games', cell: (period) => statBar(period.games, periodMax) },
+          { label: 'Cut short', num: true, cell: (period) => integer.format(period.cut_short) },
+          { label: 'Won to 0', num: true, cell: (period) => integer.format(period.shutouts) },
+          { label: 'Profiles', num: true, cell: (period) => integer.format(period.profiles) },
+          { label: 'Goals a game', num: true, cell: (period) => perOne(period.goals, period.games, 2) },
+          { label: 'Length', num: true, cell: (period) => (period.games ? duration(period.seconds / period.games) : '—') },
+        ],
+        content.periods,
+        'No games with stats in this span.',
+      ),
+    ),
+    card(
+      'Captains',
+      `Their teams in the ${counted}: picks, results, goals and shots a game (the whole team's), and the captain's own goals and Mega Strikes`,
+      table(
+        [
+          { label: 'Captain', cell: (row) => CAPTAIN_NAMES[row.captain] || row.captain },
+          { label: 'Picks', num: true, cell: (row) => integer.format(row.teams) },
+          { label: 'Pick rate', num: true, cell: (row) => share(row.teams, teams) },
+          { label: 'Won', num: true, cell: (row) => h('span', { title: `${row.wins} won · ${row.draws} drawn · ${row.losses} lost` }, share(row.wins, row.teams)) },
+          { label: 'Lost', num: true, cell: (row) => share(row.losses, row.teams) },
+          { label: 'Won to 0', num: true, cell: (row) => h('span', { title: `${share(row.shutouts, row.teams)} of its games` }, integer.format(row.shutouts)) },
+          { label: 'Lost to 0', num: true, cell: (row) => h('span', { title: `${share(row.shut_out, row.teams)} of its games: no goal scored` }, integer.format(row.shut_out)) },
+          { label: 'Goals for', num: true, cell: (row) => perOne(row.goals_for, row.teams, 2) },
+          { label: 'Goals against', num: true, cell: (row) => perOne(row.goals_against, row.teams, 2) },
+          { label: 'Shots', num: true, cell: (row) => perOne(row.shots, row.teams) },
+          { label: "Captain's goals", num: true, cell: (row) => h('span', { title: `${row.captain_goals} of the team's ${row.goals_for}` }, share(row.captain_goals, row.goals_for)) },
+          { label: 'Mega Strikes', num: true, cell: (row) => h('span', { title: 'Balls in, of the balls shot' }, row.mega_strike_balls ? `${integer.format(row.mega_strike_goals)} / ${integer.format(row.mega_strike_balls)}` : '—') },
+        ],
+        content.captains,
+        'No games with stats in this span.',
+      ),
+    ),
+    card(
+      'Sidekicks',
+      `In the ${counted}: picks (twice in a team counts twice), the teams with them and how many won, and what one did a game`,
+      table(
+        [
+          { label: 'Sidekick', cell: (row) => SIDEKICK_NAMES[row.sidekick] || row.sidekick },
+          { label: 'Picks', num: true, cell: (row) => integer.format(row.picks) },
+          { label: 'Teams', num: true, cell: (row) => h('span', { title: `In ${share(row.teams, teams)} of the teams` }, integer.format(row.teams)) },
+          { label: 'Won', num: true, cell: (row) => share(row.wins, row.teams) },
+          { label: 'Goals', num: true, cell: (row) => perOne(row.goals, row.picks, 2) },
+          { label: 'Shots', num: true, cell: (row) => perOne(row.shots, row.picks) },
+          { label: 'Skillshots', num: true, cell: (row) => perOne(row.skillshots, row.picks, 2) },
+          { label: 'Hits', num: true, cell: (row) => perOne(row.hits, row.picks) },
+          { label: 'Steals', num: true, cell: (row) => perOne(row.steals, row.picks) },
+        ],
+        content.sidekicks,
+        'No games with stats in this span.',
+      ),
+    ),
+    card(
+      'Stadiums',
+      `Where the ${counted} were played`,
+      table(
+        [
+          { label: 'Stadium', cell: (row) => STADIUM_NAMES[row.stadium] || row.stadium },
+          { label: 'Games', num: true, cell: (row) => integer.format(row.games) },
+          { label: 'Share', num: true, cell: (row) => share(row.games, games) },
+          { label: 'Goals a game', num: true, cell: (row) => perOne(row.goals, row.games, 2) },
+          { label: 'Length', num: true, cell: (row) => duration(row.seconds / row.games) },
+        ],
+        content.stadiums,
+        'No games with stats in this span.',
+      ),
+    ),
+  ];
+}
+
 // --- Competitive ---------------------------------------------------------
 
 function gameLength(seconds) {
@@ -4752,7 +5020,7 @@ async function poll() {
   clearTimeout(timer);
   const asked = ++polls;
   try {
-    const query = section.api === 'logs' ? logs.query() : pageSearch.query();
+    const query = { logs: () => logs.query(), stats: () => statsView.query() }[section.api]?.() ?? pageSearch.query();
     const api = route.id ? `${section.api}/${route.id}` : section.api || 'overview';
     const response = await fetch(`/admin/api/${api}${query}`, {
       cache: 'no-store',
@@ -4775,7 +5043,7 @@ async function poll() {
     if (asked !== polls) return;
     setLive('error', 'Server unreachable · retrying');
   }
-  if (!document.hidden && !logs.paused) timer = setTimeout(poll, POLL_MS);
+  if (!document.hidden && !logs.paused) timer = setTimeout(poll, section.pollMs || POLL_MS);
 }
 
 document.title = pageTitle(section.name);

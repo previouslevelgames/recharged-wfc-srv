@@ -2457,6 +2457,277 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_kept_replay_s_game_stats_are_stored(pool: PgPool) {
+        use crate::game_stats::tests::{sample, stats_replay};
+
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        home["replays"] = json!(true);
+        home["rules"] = json!(7);
+        home["build"] = json!("1.2.3+gabcdef123456");
+        let mut away = as_sam(sam);
+        away["replays"] = json!(true);
+        for (address, body) in [(ANOSCH_HOME, &home), (SAM_HOME, &away)] {
+            assert_eq!(server.report(address, body).await.0, StatusCode::OK);
+        }
+        let mut match_id = 0;
+        for (address, body) in [(ANOSCH_HOME, &home), (SAM_HOME, &away)] {
+            for number in 1..=3 {
+                let answer = server
+                    .report(address, &game(body.clone(), number, 3, 10))
+                    .await
+                    .1;
+                match_id = answer["match_id"].as_i64().unwrap();
+            }
+        }
+        let series = home["series"].as_i64().unwrap();
+
+        // A replay with stats: ten rows as it is kept, one per character.
+        let stats = sample();
+        assert_eq!(
+            server
+                .replay(ANOSCH_HOME, anosch, series, 1, stats_replay(&stats))
+                .await,
+            (StatusCode::OK, json!({ "match_id": match_id }))
+        );
+        let characters: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', side, slot, role, character) FROM game_stats
+             WHERE match_id = $1 AND game = 1 ORDER BY side DESC, slot",
+        )
+        .bind(match_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            characters,
+            [
+                "home 0 captain mario",
+                "home 1 sidekick hammer_bro",
+                "home 2 sidekick koopa",
+                "home 3 sidekick dry_bones",
+                "home 4 goalie kritter",
+                "away 0 captain luigi",
+                "away 1 sidekick shy_guy",
+                "away 2 sidekick boo",
+                "away 3 sidekick boo",
+                "away 4 goalie kritter",
+            ]
+        );
+        // Each team the same on its five rows.
+        type Team = (String, String, i32, i32, String, String, String);
+        let teams: Vec<Team> = sqlx::query_as(
+            "SELECT DISTINCT side, captain, profile_id, opponent_profile_id, sidekick_1,
+                             opponent_captain, result
+             FROM game_stats WHERE match_id = $1 AND game = 1 ORDER BY side DESC",
+        )
+        .bind(match_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let team = |side: &str,
+                    captain: &str,
+                    profile,
+                    opponent,
+                    sidekick: &str,
+                    against: &str,
+                    result: &str|
+         -> Team {
+            (
+                side.into(),
+                captain.into(),
+                profile,
+                opponent,
+                sidekick.into(),
+                against.into(),
+                result.into(),
+            )
+        };
+        assert_eq!(
+            teams,
+            [
+                team("home", "mario", anosch, sam, "hammer_bro", "luigi", "loss"),
+                team("away", "luigi", sam, anosch, "shy_guy", "mario", "win"),
+            ]
+        );
+        // mode, stadium, build, rules, best_of, release, seconds, ending and goals.
+        type Context = (
+            String,
+            String,
+            Option<String>,
+            Option<i64>,
+            i32,
+            String,
+            i32,
+            Option<String>,
+            i32,
+            i32,
+        );
+        let first: Context =
+            sqlx::query_as(
+                "SELECT mode, stadium, build, rules, best_of, release, seconds, ending, team_goals, opponent_goals
+                 FROM game_stats WHERE match_id = $1 AND game = 1 AND side = 'home' AND slot = 0",
+            )
+            .bind(match_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            first,
+            (
+                "ranked".into(),
+                "bowser_stadium".into(),
+                Some("1.2.3+gabcdef123456".into()),
+                Some(7),
+                3,
+                "R4QE".into(),
+                220,
+                Some("normal".into()),
+                3,
+                10
+            )
+        );
+        // Each character's counters, in the game's order.
+        let counts: Vec<(i32, i32, i32, i32, i32, i32, i32)> = sqlx::query_as(
+            "SELECT high_charge_shots, regular_goals, skillshots, possession, mega_strikes, steals, stat_38
+             FROM game_stats WHERE match_id = $1 AND game = 1 ORDER BY side DESC, slot",
+        )
+        .bind(match_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let mut expected = vec![(0, 0, 0, 0, 0, 0, 0); 10];
+        expected[0] = (7, 2, 0, 0, 0, 0, 0);
+        expected[1].2 = 2;
+        expected[4].3 = 902;
+        expected[5].4 = 1;
+        expected[7].6 = 5;
+        expected[8].5 = 4;
+        assert_eq!(counts, expected);
+        // The settings and players it was played with.
+        let settings: (String, i32, bool, String, Option<i32>, Option<String>) = sqlx::query_as(
+            "SELECT limit_type, game_time, mega_strikes_on, environment_cheat, series_wins, name
+             FROM game_stats WHERE match_id = $1 AND game = 1 AND side = 'away' AND slot = 0",
+        )
+        .bind(match_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            settings,
+            (
+                "time".into(),
+                180,
+                false,
+                "power".into(),
+                Some(0),
+                Some("BKXO".into())
+            )
+        );
+        // Its moments: Mario's shot, Luigi's goal, a banana.
+        let moments: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', moment, side, character, stat, step, clock, goal_type,
+                              assist_character, item, x, y, goal_line, profile_id)
+             FROM game_moments WHERE match_id = $1 AND game = 1 ORDER BY moment",
+        )
+        .bind(match_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            moments,
+            [
+                format!("0 home mario high_charge_shots 120 2.25 12.5 -3.25 30.5 {anosch}"),
+                format!("1 away luigi goals_for 500 10 one_timer boo 30.5 {sam}"),
+                format!("2 home hammer_bro items 1500 30.5 banana -5 2 30.5 {anosch}"),
+            ]
+        );
+
+        // Replays kept before are read in the background, the oldest first,
+        // once they are a minute old; one gone from the folder adds nothing,
+        // and every replay is read once.
+        let replays = server.replays.as_ref().unwrap();
+        let older = "2026/11/older.msc";
+        std::fs::create_dir_all(folder.0.join("2026/11")).unwrap();
+        std::fs::write(folder.0.join(older), stats_replay(&stats)).unwrap();
+        for (number, file, age) in [
+            (2, older, "2 minutes"),
+            (3, "2026/11/gone.msc", "3 minutes"),
+        ] {
+            sqlx::query(
+                "UPDATE replays SET side = 'home', file = $3, bytes = 1, steps = 1,
+                        received_at = now() - $4::interval
+                 WHERE match_id = $1 AND game = $2",
+            )
+            .bind(match_id)
+            .bind(number)
+            .bind(file)
+            .bind(age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(replays.read_pending_stats(&pool).await.unwrap(), (2, 10));
+        assert_eq!(replays.read_pending_stats(&pool).await.unwrap(), (0, 0));
+        let per_game: Vec<(i32, i64)> = sqlx::query_as(
+            "SELECT game, count(*) FROM game_stats WHERE match_id = $1 GROUP BY game ORDER BY game",
+        )
+        .bind(match_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(per_game, [(1, 10), (2, 10)]);
+        let moments: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM game_moments WHERE match_id = $1")
+                .bind(match_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(moments, 6);
+        let unread: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM replays WHERE match_id = $1 AND stats_read_at IS NULL",
+        )
+        .bind(match_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unread, 0);
+
+        // A replay without stats is read too, and adds nothing.
+        let mut plain = start();
+        plain["profile_id"] = json!(anosch);
+        plain["series"] = json!(1_792_000_100);
+        plain["replays"] = json!(true);
+        assert_eq!(server.report(ANOSCH_HOME, &plain).await.0, StatusCode::OK);
+        let other = server
+            .report(ANOSCH_HOME, &game(plain.clone(), 1, 1, 0))
+            .await
+            .1["match_id"]
+            .as_i64()
+            .unwrap();
+        let file = crate::replays::tests::replay("1.1.7", 9000, &[7; 50]);
+        assert_eq!(
+            server
+                .replay(ANOSCH_HOME, anosch, 1_792_000_100, 1, file)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let read: (i64, bool) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM game_stats WHERE match_id = $1),
+                    (SELECT stats_read_at IS NOT NULL FROM replays WHERE match_id = $1 AND game = 1)",
+        )
+        .bind(other)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(read, (0, true));
+    }
+
+    #[sqlx::test]
     async fn a_game_that_cannot_send_a_replay_is_never_asked(pool: PgPool) {
         let folder = Folder::new("replays");
         let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
