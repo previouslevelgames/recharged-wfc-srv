@@ -630,8 +630,14 @@ mod tests {
                 ending: ending.into(),
                 ..view(1, 0)
             };
-            let anosch = ended(reporter("Anosch", "Sam", &[cut.clone()]), "abandoned");
-            let sam = ended(reporter("Sam", "Anosch", &[cut.clone()]), "abandoned");
+            let anosch = ended(
+                reporter("Anosch", "Sam", std::slice::from_ref(&cut)),
+                "abandoned",
+            );
+            let sam = ended(
+                reporter("Sam", "Anosch", std::slice::from_ref(&cut)),
+                "abandoned",
+            );
             let outcome = settle(&both(anosch.clone(), sam), 1, false);
             assert_eq!((outcome.state, outcome.winner), ("abandoned", None));
             assert_eq!(outcome.wins, Teams { home: 1, away: 0 }, "the score stays");
