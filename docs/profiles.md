@@ -595,7 +595,9 @@ RANKED results go to the site too, once an owner switches them on
 `{"mariostrikers": …}` of whoever the WFC profile plays for: the game's RANKED
 rows show its opponent's rank and title by it, as the draft knows the
 opponent only by their WFC profile. `null` as above, and for a profile of
-nobody.
+nobody. For one of the asking player's own profiles it also has
+`"ranked_ticket": {"ticket": "<base64>", "key": "<base64>"}` (see "RANKED
+tickets"), from 1.3.17.
 
 ## Friend codes
 
@@ -1013,6 +1015,33 @@ The games of a set meet as above, whoever their players are, and a lookup of
 one host (a friend's game) is no search. The server browser's log and
 `/admin`'s activity say "has no Discord, which RANKED needs" for a game left
 out so. `RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
+
+### RANKED tickets
+
+A RANKED draft outside a set sorts its two players by their ELO on
+mariostrikers.gg, which each game sends the other in its draft entry. So that
+a modified game cannot send another ELO than its player's, the server signs
+it: a player's own standing (`GET /api/v1/wfc/{profile_id}/mariostrikers` for
+one of their profiles) has their RANKED ticket and the key that checks it.
+
+A ticket is 76 bytes: the WFC profile (u32), the ELO (i32, -1 for none, which
+the game counts as 500), the Unix time it was signed at (u32), little-endian,
+then the Ed25519 signature of `RRT1` followed by those 12 bytes. Each game
+sends its own in its draft entry and checks the other's with the key that came
+with its own: the signature, that the ticket's profile is the one DWC
+connected it to, and that the two tickets were signed at most two minutes
+apart. A game asks again every 30 seconds while in RANKED, so a ticket seen in
+an earlier draft is soon too old. Any check failing, both games leave the
+draft.
+
+Before the site's first answer for the player the ELO is unknown, not
+missing: the answer has no ticket then, and the game asks again. When the site
+fails before it answered, the ELO counts as none until it answers, so that
+RANKED goes on while the site is down. A player without Discord has no ELO: a
+ticket with -1. `RANKED_TICKET_KEY` holds the
+key's seed; the log says its public key at start. Without it each run makes
+its own key, and the tickets signed before a restart stop agreeing with the
+ones after it until the games ask again.
 
 ### Results
 

@@ -36,6 +36,7 @@ mod name_search;
 mod names;
 mod play;
 pub(crate) mod players;
+mod ranked_ticket;
 pub(crate) mod rules;
 mod search;
 mod sign_in;
@@ -113,6 +114,8 @@ struct ProfilesState {
     countries: countries::Countries,
     /// [`PAGE`] with the server's label.
     page: String,
+    /// The key that signs RANKED tickets.
+    ranked_tickets: ranked_ticket::TicketKey,
 }
 
 pub(crate) fn router(
@@ -130,6 +133,14 @@ pub(crate) fn router(
         mariostrikers::start(settings, http.clone(), pool.clone());
     }
     let page = label_page(PAGE, config.label.as_deref());
+    let ranked_tickets = match &config.ranked_ticket_key {
+        Some(seed) => ranked_ticket::TicketKey::from_seed(seed),
+        None => {
+            warn!(target: "profiles", "RANKED_TICKET_KEY is not set: RANKED tickets are signed by a key of this run, which a restart changes");
+            ranked_ticket::TicketKey::for_this_run()
+        }
+    };
+    info!(target: "profiles", public_key = %ranked_ticket::hex(&ranked_tickets.public_key()), "RANKED tickets signed");
     let countries = config
         .countries
         .as_deref()
@@ -148,6 +159,7 @@ pub(crate) fn router(
         pairings,
         countries,
         page,
+        ranked_tickets,
     });
     let mut router = Router::new()
         .route("/api/v1/server", get(server))
@@ -286,6 +298,16 @@ impl ProfilesState {
     /// The player of the request's bearer token, or the 401 to answer. The
     /// request is the player's heartbeat: their Recharged is open, doing what
     /// its `Recharged-Activity` header says.
+    /// WFC profile `profile_id`'s RANKED ticket with `elo` (none: no ELO),
+    /// signed now, and the key that checks it, both in base64.
+    fn ranked_ticket(&self, profile_id: i32, elo: Option<i64>) -> Value {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        json!({
+            "ticket": STANDARD.encode(self.ranked_tickets.sign_now(profile_id, elo)),
+            "key": STANDARD.encode(self.ranked_tickets.public_key()),
+        })
+    }
+
     async fn signed_in(&self, headers: &HeaderMap) -> Result<Player, Response> {
         let unauthorized = || json_error(StatusCode::UNAUTHORIZED, "signed out");
         let token = bearer(headers).ok_or_else(unauthorized)?;

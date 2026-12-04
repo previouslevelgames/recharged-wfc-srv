@@ -7,7 +7,7 @@ use reqwest::Url;
 /// Every variable the profile service reads. `PUBLIC_URL` is shared with
 /// `/admin`; Discord's client, test sign-in, or both turn the service on. It
 /// also reads `SERVER_LABEL`, `GEOIP_COUNTRY_DB`, `MARIOSTRIKERS_API_KEY`,
-/// `MARIOSTRIKERS_URL` and `RANKED_NEEDS_DISCORD`.
+/// `MARIOSTRIKERS_URL`, `RANKED_NEEDS_DISCORD` and `RANKED_TICKET_KEY`.
 pub const VARIABLES: [&str; 4] = [
     "PUBLIC_URL",
     "DISCORD_CLIENT_ID",
@@ -40,6 +40,9 @@ pub struct Config {
     /// ranked search outside a match meets only Discord players
     /// (docs/profiles.md, "RANKED needs Discord").
     pub ranked_needs_discord: bool,
+    /// `RANKED_TICKET_KEY`: the seed of the key that signs RANKED tickets
+    /// (docs/profiles.md, "RANKED tickets"); none, a key for each run.
+    pub ranked_ticket_key: Option<[u8; 32]>,
 }
 
 #[derive(Clone)]
@@ -112,6 +115,9 @@ impl Config {
         );
         config.mariostrikers = mariostrikers(&get)?;
         config.ranked_needs_discord = switch(&get, "RANKED_NEEDS_DISCORD", true)?;
+        config.ranked_ticket_key = get("RANKED_TICKET_KEY")
+            .map(|seed| super::ranked_ticket::parse_seed(&seed))
+            .transpose()?;
         Ok(Some(config))
     }
 
@@ -128,6 +134,7 @@ impl Config {
             countries: None,
             mariostrikers: None,
             ranked_needs_discord: true,
+            ranked_ticket_key: None,
         })
     }
 
@@ -152,6 +159,7 @@ impl fmt::Debug for Config {
             .field("countries", &self.countries)
             .field("mariostrikers", &self.mariostrikers)
             .field("ranked_needs_discord", &self.ranked_needs_discord)
+            .field("ranked_ticket_key", &self.ranked_ticket_key.is_some())
             .finish()
     }
 }
@@ -321,6 +329,27 @@ mod tests {
                 .mariostrikers
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_ranked_ticket_key_is_a_seed_in_hexadecimal() {
+        let base = [
+            ("PUBLIC_URL", "https://wfc.example.com"),
+            ("PROFILES_TEST_SIGN_IN", "true"),
+        ];
+        let with = |key: &'static str| {
+            let mut vars = base.to_vec();
+            vars.push(("RANKED_TICKET_KEY", key));
+            from(&vars)
+        };
+        let seed = "00".repeat(31) + "ff";
+        let config = with(Box::leak(seed.into_boxed_str())).unwrap().unwrap();
+        let mut expected = [0; 32];
+        expected[31] = 0xff;
+        assert_eq!(config.ranked_ticket_key, Some(expected));
+        assert!(!format!("{config:?}").contains("ff"));
+        assert!(with("not a key").is_err());
+        assert_eq!(with("").unwrap().unwrap().ranked_ticket_key, None);
     }
 
     #[test]
