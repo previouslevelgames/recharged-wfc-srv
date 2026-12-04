@@ -602,6 +602,11 @@ does not count. Endings and lengths are each side's own.
   no longer come: when both sides ended, or nothing came for 30 minutes. A
   match with one reporter (the other is a retail game) is decided by its
   view.
+- Only games played to the end decide the series: a game a disconnect or a
+  desync broke off (`ending` other than `normal`, on either side) counts in
+  the score but wins nothing, whoever was leading. A best of 1 broken off is
+  `abandoned`; a best of 3 is decided only by the games before the break.
+  A forfeit still decides the match ([Forfeit](#forfeit)).
 - A game may never send its end (it was closed right after the last whistle;
   a report is tried a few times, then dropped), so the deciding game is
   enough. An end that comes after the decision changes nothing.

@@ -80,6 +80,15 @@ pub struct Compared {
 }
 
 impl Compared {
+    /// Whether every side that reported it played it to the end: no
+    /// `disconnect` or `desync` broke it off.
+    pub fn played_out(&self) -> bool {
+        [&self.home, &self.away]
+            .into_iter()
+            .flatten()
+            .all(|view| view.ending == "normal")
+    }
+
     /// The game as it counts: what both saw, or what the one side saw. None
     /// when disputed.
     pub fn counted(&self) -> Option<View> {
@@ -180,10 +189,12 @@ pub struct Outcome {
 /// for 30 minutes. A side nobody reported is `None`.
 ///
 /// A side that won more than half the games has won the series, ends or
-/// not. While both sides report, only the games both saw the same decide
-/// it; a game one side alone reported counts once the other's report can
-/// no longer come: when every side ended or nothing came for 30 minutes. A
-/// game they saw differently disputes the match.
+/// not. Only games played to the end decide it: a game a disconnect or a
+/// desync broke off counts in the score, never for the win, so a lead is
+/// not won by leaving. While both sides report, only the games both saw the
+/// same decide it; a game one side alone reported counts once the other's
+/// report can no longer come: when every side ended or nothing came for 30
+/// minutes. A game they saw differently disputes the match.
 ///
 /// A forfeit (an end with `cause: forfeit`) of a match both sides report
 /// decides it for the other side, whatever the score, unless the games both
@@ -206,10 +217,16 @@ pub fn settle(sides: &Teams<Option<Reporter>>, best_of: i32, idle: bool) -> Outc
         .any(|reporter| reporter.reason.as_deref() == Some("abandoned"));
     let disputed = games.iter().any(|game| game.status == Status::Disputed);
 
+    let played_out: Vec<Compared> = games
+        .iter()
+        .filter(|game| game.played_out())
+        .cloned()
+        .collect();
+    let played = wins(&played_out);
     let deciding = if reporters.len() < 2 || ended || idle {
-        counted
+        played
     } else {
-        let agreed: Vec<Compared> = games
+        let agreed: Vec<Compared> = played_out
             .iter()
             .filter(|game| game.status == Status::Agreed)
             .cloned()
@@ -219,7 +236,7 @@ pub fn settle(sides: &Teams<Option<Reporter>>, best_of: i32, idle: bool) -> Outc
     let series_won = Side::BOTH
         .into_iter()
         .find(|&side| 2 * deciding.get(side) > best_of);
-    let more_games = match counted.home.cmp(&counted.away) {
+    let more_games = match played.home.cmp(&played.away) {
         Ordering::Greater => Some(Side::Home),
         Ordering::Less => Some(Side::Away),
         Ordering::Equal => None,
@@ -289,13 +306,7 @@ fn forfeit_decides(
     };
     let played: Vec<Compared> = games
         .iter()
-        .filter(|game| game.status == Status::Agreed)
-        .filter(|game| {
-            [&game.home, &game.away]
-                .into_iter()
-                .flatten()
-                .all(|view| view.ending == "normal")
-        })
+        .filter(|game| game.status == Status::Agreed && game.played_out())
         .cloned()
         .collect();
     let won = wins(&played);
@@ -607,6 +618,45 @@ mod tests {
         assert_eq!(
             (outcome.state, outcome.winner),
             ("finished", Some(Side::Away))
+        );
+    }
+
+    #[test]
+    fn a_broken_off_game_wins_nothing() {
+        // Best of 1, broken off at Anosch's lead (a disconnect or a desync):
+        // nobody won, whoever left.
+        for ending in ["disconnect", "desync"] {
+            let cut = View {
+                ending: ending.into(),
+                ..view(1, 0)
+            };
+            let anosch = ended(reporter("Anosch", "Sam", &[cut.clone()]), "abandoned");
+            let sam = ended(reporter("Sam", "Anosch", &[cut.clone()]), "abandoned");
+            let outcome = settle(&both(anosch.clone(), sam), 1, false);
+            assert_eq!((outcome.state, outcome.winner), ("abandoned", None));
+            assert_eq!(outcome.wins, Teams { home: 1, away: 0 }, "the score stays");
+            // Nor alone, nor after 30 quiet minutes.
+            let alone = Teams {
+                home: Some(anosch),
+                away: None,
+            };
+            assert_eq!(settle(&alone, 1, true).state, "abandoned");
+        }
+        // Best of 3: game 1 Anosch's, game 3 broken off at his lead after
+        // Sam took game 2.
+        let games = [view(3, 1), view(0, 2), broke_off(1, 0)];
+        let anosch = ended(reporter("Anosch", "Sam", &games), "abandoned");
+        let sam = ended(reporter("Sam", "Anosch", &games), "abandoned");
+        let outcome = settle(&both(anosch, sam), 3, false);
+        assert_eq!((outcome.state, outcome.winner), ("abandoned", None));
+        // A series won before the break stays won.
+        let games = [view(3, 1), view(2, 0), broke_off(0, 1)];
+        let anosch = reporter("Anosch", "Sam", &games);
+        let sam = reporter("Sam", "Anosch", &games);
+        let outcome = settle(&both(anosch, sam), 3, false);
+        assert_eq!(
+            (outcome.state, outcome.winner),
+            ("finished", Some(Side::Home))
         );
     }
 
