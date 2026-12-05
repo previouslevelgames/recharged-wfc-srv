@@ -2173,6 +2173,143 @@ dialog.set-dialog {
   margin-right: auto;
 }
 
+/* A menu of actions behind one round button (a tournament's Call off, Hide
+   and Delete…): its list drops below it, at its right edge, above the cards
+   after it and below the sticky top bar. */
+.menu {
+  position: relative;
+  flex: none;
+}
+
+.card-head.has-menu {
+  position: relative;
+  padding-right: 64px;
+}
+
+.card-head > .menu {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+}
+
+.menu-button {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.menu-button:hover,
+.menu-button[aria-expanded="true"] {
+  border-color: var(--border);
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+
+.menu-button:focus-visible,
+.menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.menu-button svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 3;
+}
+
+.menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  display: grid;
+  min-width: 240px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+.menu-list[hidden] {
+  display: none;
+}
+
+.menu-item {
+  display: grid;
+  gap: 1px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover:not(:disabled),
+.menu-item:focus-visible {
+  background: var(--surface-sunken);
+}
+
+.menu-item.danger {
+  color: var(--critical);
+}
+
+.menu-item small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.menu-item:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+
+/* The tournaments hidden from the game: a line each, its menu at the end. */
+.hidden-tournaments {
+  margin: 0;
+  padding: 0 20px 12px;
+  list-style: none;
+}
+
+.hidden-tournaments > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.hidden-tournament {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hidden-tournament .sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* Players entered by an admin who haven't signed in yet, under the entrants;
    and the dialog that enters them. */
 .tournament-invites h3 {

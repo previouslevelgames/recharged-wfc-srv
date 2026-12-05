@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tournament_id, name, organizer, format, state, rule_set, rules, best_of,\n                  semifinals_best_of, finals_best_of, max_entrants, registration_ends_at, starts_at,\n                  created_at, started_at, ended_at,\n                  (SELECT count(*) FROM tournament_entrants e\n                   WHERE e.tournament_id = t.tournament_id) AS \"entrants!\"\n           FROM tournaments t WHERE tournament_id = $1",
+  "query": "SELECT tournament_id, name, organizer, format, state, rule_set, rules, best_of,\n                  semifinals_best_of, finals_best_of, max_entrants, registration_ends_at, starts_at,\n                  created_at, started_at, ended_at, hidden_at,\n                  (SELECT count(*) FROM tournament_entrants e\n                   WHERE e.tournament_id = t.tournament_id) AS \"entrants!\"\n           FROM tournaments t WHERE tournament_id = $1",
   "describe": {
     "columns": [
       {
@@ -181,6 +181,17 @@
       },
       {
         "ordinal": 16,
+        "name": "hidden_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tournaments",
+            "name": "hidden_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
         "name": "entrants!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -208,8 +219,9 @@
       false,
       true,
       true,
+      true,
       null
     ]
   },
-  "hash": "d430494bf95bd03caa34cb6df410dcf23431354dd5261733e860a2d95f938bee"
+  "hash": "941b221267708a276585d54311c9946986c79328fc776265a8bfbf6a182b265c"
 }

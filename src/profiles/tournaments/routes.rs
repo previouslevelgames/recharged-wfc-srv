@@ -110,8 +110,8 @@ fn summary(tournament: &Tournament, people: &HashMap<i64, Player>) -> Value {
 }
 
 /// `GET /api/v1/tournaments`: open for entries or running, then the last
-/// that ended; with a session, whether the player is in each and their
-/// place once it ended.
+/// that ended, none an admin hid; with a session, whether the player is in
+/// each and their place once it ended.
 pub(in crate::profiles) async fn list(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -205,7 +205,9 @@ async fn page(
         store::sets(pool, id),
         store::played_games(pool, id),
     )?;
-    let Some(tournament) = tournament else {
+    // One an admin hid is gone from the game (docs/tournaments.md, "Hiding a
+    // tournament").
+    let Some(tournament) = tournament.filter(|t| t.hidden_at.is_none()) else {
         return Ok(None);
     };
     let ids: Vec<i64> = entrants

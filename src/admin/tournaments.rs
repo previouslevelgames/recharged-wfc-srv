@@ -34,6 +34,8 @@ use crate::profiles::{
 #[derive(Serialize)]
 pub struct Tournaments {
     tournaments: Vec<Shown>,
+    /// Those an admin hid from the game, without their brackets.
+    hidden: Vec<Tournament>,
     rule_sets: Vec<RuleSet>,
     series: &'static [u8],
 }
@@ -143,6 +145,7 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
     }
     Ok(Tournaments {
         tournaments,
+        hidden: store::hidden(pool).await?,
         rule_sets: rules::list(pool).await?,
         series: &rules::SERIES,
     })
@@ -370,6 +373,35 @@ pub async fn cancel(
     applied(&state, store::cancel(&state.pool, id).await, || {
         info!(target: "admin", %email, id, "tournament called off");
     })
+}
+
+#[derive(Deserialize)]
+pub struct HideForm {
+    hidden: bool,
+}
+
+/// `POST /admin/api/tournaments/<id>/hide`: `{"hidden": true}` takes a
+/// tournament that is over off the game (docs/tournaments.md, "Hiding a
+/// tournament"), `false` lists it again.
+pub async fn hide(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<HideForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::hide(&state.pool, id, form.hidden).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, hidden = form.hidden, "tournament hidden or shown");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
 }
 
 /// `POST /admin/api/tournaments/<id>/delete`: the first ask of deleting a

@@ -356,6 +356,8 @@ const ICONS = {
   watchFile: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M7.5 15s1.8-3 4.5-3 4.5 3 4.5 3-1.8 3-4.5 3-4.5-3-4.5-3zM12 16a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
   replay: 'M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10',
   download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+  // A menu of more actions: three dots, one above the other.
+  more: 'M12 5h.01M12 12h.01M12 19h.01',
 };
 
 // The sections, in the order of the server's PAGES (src/admin/mod.rs). A
@@ -3541,6 +3543,165 @@ async function tournamentAction(id, method, path, body, confirmText) {
   }
 }
 
+/** A menu of actions behind one button (a tournament's Call off, Hide and
+ * Delete…). Polls redraw the page beneath it, so the open menu is kept by its
+ * `key`, and the button or item that had the focus gets it back. `items`:
+ * `{ label, note, tone, disabled, action }`, or null for a line between. */
+const actionMenus = {
+  open: null, // The key of the open menu.
+
+  build(key, label, items) {
+    const had = document.activeElement?.dataset?.menu === key ? document.activeElement.dataset.menuItem : null;
+    const listId = `menu-${key}`;
+    const button = h(
+      'button',
+      {
+        class: 'menu-button',
+        type: 'button',
+        title: label,
+        'aria-label': label,
+        'aria-haspopup': 'menu',
+        'aria-controls': listId,
+        'aria-expanded': String(this.open === key),
+        'data-menu': key,
+        'data-menu-item': 'button',
+        onclick: () => (list.hidden ? this.show(key, button, list) : this.close(button)),
+        onkeydown: (event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          this.show(key, button, list, event.key === 'ArrowUp' ? -1 : 0);
+        },
+      },
+      icon('more'),
+    );
+    const entries = items.filter((item) => item !== false && item !== undefined);
+    const list = h(
+      'div',
+      {
+        class: 'menu-list',
+        id: listId,
+        role: 'menu',
+        'aria-label': label,
+        hidden: this.open !== key,
+        onkeydown: (event) => this.navigate(event, button, list),
+        onfocusout: (event) => {
+          // Tabbed out of it: it closes. (A redraw removes it: that is no leaving.)
+          if (list.isConnected && !list.hidden && !list.parentNode.contains(event.relatedTarget)) this.close(null);
+        },
+      },
+      entries.map((item, index) =>
+        item === null
+          ? h('div', { class: 'menu-separator', role: 'separator' })
+          : h(
+              'button',
+              {
+                class: item.tone ? `menu-item ${item.tone}` : 'menu-item',
+                type: 'button',
+                role: 'menuitem',
+                tabindex: '-1',
+                disabled: item.disabled,
+                'data-menu': key,
+                'data-menu-item': String(index),
+                onclick: () => {
+                  this.close(button);
+                  item.action();
+                },
+              },
+              h('span', null, item.label),
+              item.note && h('small', null, item.note),
+            ),
+      ),
+    );
+    if (had != null) {
+      // After the redraw puts it in the page.
+      const again = had === 'button' ? button : list.querySelector(`[data-menu-item="${had}"]`);
+      if (again) queueMicrotask(() => again.focus());
+    }
+    return h('div', { class: 'menu' }, button, list);
+  },
+
+  /** The menu's items that can be chosen. */
+  items(list) {
+    return [...list.querySelectorAll('.menu-item:not(:disabled)')];
+  },
+
+  show(key, button, list, at = 0) {
+    this.close(null);
+    this.open = key;
+    list.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    this.items(list).at(at)?.focus();
+  },
+
+  /** Closes the open menu; the focus goes back to `button`, if given. */
+  close(button) {
+    this.open = null;
+    for (const list of document.querySelectorAll('.menu-list:not([hidden])')) {
+      list.hidden = true;
+      list.parentNode.querySelector('.menu-button')?.setAttribute('aria-expanded', 'false');
+    }
+    button?.focus();
+  },
+
+  navigate(event, button, list) {
+    const items = this.items(list);
+    const at = items.indexOf(document.activeElement);
+    const to = {
+      ArrowDown: (at + 1) % items.length,
+      ArrowUp: (at - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.close(button);
+    } else if (to !== undefined && items.length) {
+      event.preventDefault();
+      items[to].focus();
+    }
+  },
+};
+
+// A click anywhere but in the open menu closes it.
+document.addEventListener('pointerdown', (event) => {
+  if (actionMenus.open && !event.target.closest?.('.menu')) actionMenus.close(null);
+});
+
+/** A tournament's menu: Call off while it is open or running, Hide (once
+ * it is over) or Show again, and Delete…. */
+function tournamentMenu(tournament) {
+  const base = `/admin/api/tournaments/${tournament.id}`;
+  const open = ['registration', 'running'].includes(tournament.state);
+  const hidden = tournament.hidden_at != null;
+  return actionMenus.build(`tournament-${tournament.id}`, `More for ${tournament.name}`, [
+    open && {
+      label: 'Call off…',
+      note: 'Its open matches end',
+      tone: 'danger',
+      action: () => tournamentAction(tournament.id, 'POST', `${base}/cancel`, null, `Call ${tournament.name} off? Its open matches end.`),
+    },
+    hidden
+      ? {
+          label: 'Show in the game again',
+          note: 'The game lists the last 10 that ended',
+          action: () => tournamentAction(tournament.id, 'POST', `${base}/hide`, { hidden: false }),
+        }
+      : {
+          label: 'Hide from the game',
+          note: open ? 'Once it is finished or called off' : 'Off its list and pages; kept here',
+          disabled: open,
+          action: () => tournamentAction(tournament.id, 'POST', `${base}/hide`, { hidden: true }),
+        },
+    null,
+    {
+      label: 'Delete…',
+      note: 'With its sets, matches and replays',
+      tone: 'danger',
+      action: () => tournamentDeletion.ask(tournament),
+    },
+  ]);
+}
+
 /** Deleting a tournament with everything of it (docs/tournaments.md,
  * "Deleting a tournament"), in two asks: Delete… arms it on the server, which
  * says what goes, then the dialog sends back its token with the phrase typed
@@ -3787,9 +3948,6 @@ function renderTournament(tournament) {
         },
         'Order they joined',
       ),
-    ['registration', 'running'].includes(tournament.state) &&
-      h('button', { class: 'button danger', type: 'button', onclick: () => tournamentAction(tournament.id, 'POST', `${base}/cancel`, null, `Call ${tournament.name} off? Its open matches end.`) }, 'Call off'),
-    h('button', { class: 'button danger', type: 'button', onclick: () => tournamentDeletion.ask(tournament) }, 'Delete…'),
     h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
   ];
   const format = FORMAT_NAMES[tournament.format] || tournament.format;
@@ -3810,9 +3968,55 @@ function renderTournament(tournament) {
     [entrants, invites],
     tools,
   );
+  // Call off, Hide and Delete… in its menu, at the head's end.
+  const head = node.querySelector('.card-head');
+  head.classList.add('has-menu');
+  head.append(tournamentMenu(tournament));
   // The bracket first, the entrants under it.
   if (sets) node.querySelector('.table-wrap').before(sets);
   return node;
+}
+
+/** The tournaments hidden from the game, a line each, with their menus
+ * (Show in the game again, Delete…). */
+function renderHiddenTournaments(hidden) {
+  if (!hidden.length) return null;
+  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
+  return h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, `Hidden from the game (${integer.format(hidden.length)})`),
+      h('p', null, 'Over, and gone from the game’s list and pages. Their sets, recordings and stats stay.'),
+    ),
+    h(
+      'ul',
+      { class: 'hidden-tournaments' },
+      hidden.map((tournament) => {
+        const [stateText, stateTone] = TOURNAMENT_STATES[tournament.state] || [tournament.state, null];
+        const facts = [
+          FORMAT_NAMES[tournament.format] || tournament.format,
+          plural(tournament.entrants, 'entrant', 'entrants'),
+          tournament.ended_at && `ended ${at(tournament.ended_at)}`,
+          `hidden ${at(tournament.hidden_at)}`,
+        ];
+        return h(
+          'li',
+          null,
+          h(
+            'div',
+            { class: 'hidden-tournament' },
+            h('div', null, h('strong', null, tournament.name), ' ', badge(stateTone, stateText)),
+            h('span', { class: 'sub' }, facts.filter(Boolean).join(' · ')),
+          ),
+          h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
+          tournamentMenu(tournament),
+        );
+      }),
+    ),
+  );
 }
 
 // The bracket, laid out as the game's (mscharged-competitive's
@@ -4220,18 +4424,22 @@ const tournamentEntry = {
 
 function renderTournaments(data) {
   if (!data.content) return [unreachable(data.error)];
-  const { tournaments, rule_sets: ruleSets, series } = data.content;
+  const { tournaments, hidden, rule_sets: ruleSets, series } = data.content;
   const open = tournaments.filter((tournament) => ['registration', 'running'].includes(tournament.state));
   tournamentForm.load(ruleSets, series, open.length === 0);
   tournamentSet.load(tournaments);
+  const ended = `${count(tournaments.length - open.length)} ended lately`;
   return [
     h(
       'div',
       { class: 'tiles' },
-      tile('Open or running', count(open.length), `${count(tournaments.length - open.length)} ended lately`),
+      tile('Open or running', count(open.length), hidden.length ? `${ended} · ${count(hidden.length)} hidden` : ended),
       tile('Entrants', count(open.reduce((sum, tournament) => sum + tournament.entrants.length, 0)), 'in the open ones'),
     ),
-    ...(tournaments.length ? tournaments.map(renderTournament) : [h('p', { class: 'empty' }, 'No tournaments yet: make one above.')]),
+    ...(tournaments.length || hidden.length
+      ? tournaments.map(renderTournament)
+      : [h('p', { class: 'empty' }, 'No tournaments yet: make one above.')]),
+    renderHiddenTournaments(hidden),
   ];
 }
 

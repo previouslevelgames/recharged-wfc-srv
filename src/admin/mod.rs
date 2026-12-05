@@ -232,6 +232,7 @@ pub(crate) fn router(
             "/admin/api/tournaments/{id}/cancel",
             post(tournaments::cancel),
         )
+        .route("/admin/api/tournaments/{id}/hide", post(tournaments::hide))
         .route(
             "/admin/api/tournaments/{id}/delete",
             post(tournaments::arm_delete),

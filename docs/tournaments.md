@@ -113,8 +113,8 @@ then has a `place` (players out in the same round share one).
 
 | Route | |
 |---|---|
-| `GET /api/v1/tournaments` | `{"tournaments": [...]}`: open for entries or running, the newest first, then the last 10 that ended. With a session, each says whether the player `joined`, and their `place` once it ended (`null` before). |
-| `GET /api/v1/tournaments/<id>` | `{"tournament", "entrants", "sets", "me", "poll_interval"}`: the tournament, its entrants (`player`, `seed`, `dropped`, `place`), its sets in the bracket's order (`id`, `index`, `side`, `round`, `position`, `games`, `state`, `home`, `away`, `winner`, `decided_by`, `home_wins`, `away_wins`, `match`, `game_home` (who plays at home in its next game while it is `ready` or `playing`), `played` (the games it played, in their order: `home_captain`, `away_captain`, `home_score`, `away_score`, `stadium`, `interrupted`, `home_stats` and `away_stats` (each team's stats as a [report](profiles.md#results) has them, `null` when no report of the game had them), from its home player's report of each finished match, else its away player's; a game's stats from the other report when that one has none), and `from`, where its two players come from: `{"seed": n}` (from 0; past the entrants, a bye), `{"winner": <set id>}` or `{"loser": <set id>}`; players by id), and with a session `me`: `{"player", "entrant", "eligible", "reason", "dropped", "place", "set"}`, `set` being the player's set to play now (else the next one waiting). Ask again after `poll_interval` seconds while the page is open. |
+| `GET /api/v1/tournaments` | `{"tournaments": [...]}`: open for entries or running, the newest first, then the last 10 that ended, none an admin hid (see "Hiding a tournament"). With a session, each says whether the player `joined`, and their `place` once it ended (`null` before). |
+| `GET /api/v1/tournaments/<id>` | `{"tournament", "entrants", "sets", "me", "poll_interval"}`: the tournament, its entrants (`player`, `seed`, `dropped`, `place`), its sets in the bracket's order (`id`, `index`, `side`, `round`, `position`, `games`, `state`, `home`, `away`, `winner`, `decided_by`, `home_wins`, `away_wins`, `match`, `game_home` (who plays at home in its next game while it is `ready` or `playing`), `played` (the games it played, in their order: `home_captain`, `away_captain`, `home_score`, `away_score`, `stadium`, `interrupted`, `home_stats` and `away_stats` (each team's stats as a [report](profiles.md#results) has them, `null` when no report of the game had them), from its home player's report of each finished match, else its away player's; a game's stats from the other report when that one has none), and `from`, where its two players come from: `{"seed": n}` (from 0; past the entrants, a bye), `{"winner": <set id>}` or `{"loser": <set id>}`; players by id), and with a session `me`: `{"player", "entrant", "eligible", "reason", "dropped", "place", "set"}`, `set` being the player's set to play now (else the next one waiting). Ask again after `poll_interval` seconds while the page is open. `404` for a tournament an admin hid. |
 | `POST /api/v1/tournaments/<id>/join` | Join one open for entries: its page as above. 409 when it is full, its entries closed (`registration_ends_at`), it is running or the player is in it. |
 | `DELETE /api/v1/tournaments/<id>/join` | Leave: before the start, out of it; once it runs, the player gives up (see "Sets"). |
 | `POST /api/v1/tournaments/<id>/sets/<set>/ready` | `{"ready": true}` or `false`: READY for the player's set, or taken back. `{"match": …}`, the set's match as `GET /api/v1/matches/current` shows it, or `null` for a READY taken back before there was one. 404 for a set not the player's, 409 for a set not to be played, a READY before the tournament's `starts_at`, or a player with another match. |
@@ -131,8 +131,9 @@ from: `{"stadium", "seconds", "home": "you" | "opponent", "you":
 
 ## The admin page
 
-`/admin/tournaments` lists them like `GET /api/v1/tournaments`, with each
-one's entrants and sets (each with its `from` and `played`, as on the
+`/admin/tournaments` lists them like `GET /api/v1/tournaments`, then those
+hidden from the game (`hidden`, a line each, without their brackets), with
+each listed one's entrants and sets (each with its `from` and `played`, as on the
 tournament's page). The sets are drawn as the bracket, laid out as the
 game's own: the rounds in columns, the losers' or the ash bracket below, a
 line from each set to the one its winner goes to. A set opened shows its
@@ -157,7 +158,9 @@ first sign-in), `already`, `unknown`, `ambiguous` (more than one has the
 name: give the id) or `refused` (it is full)) and takes back one still
 waiting (`DELETE …/<id>/invites/<discord id>`). A finished set can be changed until a set after it has a
 result; calling off a tournament ends its open matches, and nobody plays its
-sets not played yet.
+sets not played yet. The rarer actions sit in the menu at the end of a
+tournament's head: **Call off…** (while it is open or running), **Hide from
+the game** or **Show in the game again**, and **Delete…**.
 
 While it takes entries the page lists its entrants in the seeds the admin
 gives them: each row's arrows move a player a seed up or down (the order
@@ -167,9 +170,23 @@ and **Start shuffled** at random. **Add players** enters players by their
 Discord accounts, one per line; those still waiting for their first sign-in
 are listed under the entrants, each with Remove.
 
+### Hiding a tournament
+
+**Hide from the game** takes a tournament off the game without deleting
+anything: `GET /api/v1/tournaments` no longer lists it, its page answers
+`404`, and the last 10 that ended are counted without it. Everything else
+stays: its entrants' places, its sets with their recordings and Watch, the
+matches played as its games with their replays and stats. Only a tournament
+that is over (finished or called off) is hidden, as its players have nothing
+left to play there; `POST /admin/api/tournaments/<id>/hide` with `{"hidden":
+true}` (409 for one open or running), `false` to show it again
+(**Show in the game again**): it is listed once more if it is among the last
+10 that ended. `hidden_at` says since when (null while it is shown); the
+admin page lists the hidden ones under the others, the last hidden first.
+
 ### Deleting a tournament
 
-**Delete…** on a tournament's card removes it as if it had never been made,
+**Delete…** in a tournament's menu removes it as if it had never been made,
 for one made to try something out: its settings, entrants and invites, its
 sets with their recordings, the matches its players were paired for with
 their reports, and the online matches played as its games (as its sets count
