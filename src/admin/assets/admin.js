@@ -356,6 +356,8 @@ const ICONS = {
   watchFile: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M7.5 15s1.8-3 4.5-3 4.5 3 4.5 3-1.8 3-4.5 3-4.5-3-4.5-3zM12 16a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
   replay: 'M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10',
   download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+  // A menu of more actions: three dots, one above the other.
+  more: 'M12 5h.01M12 12h.01M12 19h.01',
 };
 
 // The sections, in the order of the server's PAGES (src/admin/mod.rs). A
@@ -3528,17 +3530,239 @@ function setStatus(status, text, tone) {
   status.dataset.tone = tone || '';
 }
 
-/** A tournament's action, then the page again; errors in its status line. */
-async function tournamentAction(id, method, path, body, confirmText) {
+/** A tournament's action, then the page again (`after`, if given: the tab
+ * it goes to); errors in its status line. */
+async function tournamentAction(id, method, path, body, confirmText, after) {
   if (confirmText && !window.confirm(confirmText)) return;
   const status = document.getElementById(`tournament-status-${id}`);
   try {
     await send(method, path, body);
     if (status) setStatus(status, '');
-    poll();
+    if (after) after();
+    else poll();
   } catch (error) {
     if (status) setStatus(status, error.message, 'critical');
   }
+}
+
+/** A menu of actions behind one button (a tournament's Call off, Hide and
+ * Delete…). Polls redraw the page beneath it, so the open menu is kept by its
+ * `key`, and the button or item that had the focus gets it back. `items`:
+ * `{ label, note, tone, disabled, action }`, or null for a line between. */
+const actionMenus = {
+  open: null, // The key of the open menu.
+
+  build(key, label, items) {
+    const had = document.activeElement?.dataset?.menu === key ? document.activeElement.dataset.menuItem : null;
+    const listId = `menu-${key}`;
+    const button = h(
+      'button',
+      {
+        class: 'menu-button',
+        type: 'button',
+        title: label,
+        'aria-label': label,
+        'aria-haspopup': 'menu',
+        'aria-controls': listId,
+        'aria-expanded': String(this.open === key),
+        'data-menu': key,
+        'data-menu-item': 'button',
+        onclick: () => (list.hidden ? this.show(key, button, list) : this.close(button)),
+        onkeydown: (event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          this.show(key, button, list, event.key === 'ArrowUp' ? -1 : 0);
+        },
+      },
+      icon('more'),
+    );
+    const entries = items.filter((item) => item !== false && item !== undefined);
+    const list = h(
+      'div',
+      {
+        class: 'menu-list',
+        id: listId,
+        role: 'menu',
+        'aria-label': label,
+        hidden: this.open !== key,
+        onkeydown: (event) => this.navigate(event, button, list),
+        onfocusout: (event) => {
+          // Tabbed out of it: it closes. (A redraw removes it: that is no leaving.)
+          if (list.isConnected && !list.hidden && !list.parentNode.contains(event.relatedTarget)) this.close(null);
+        },
+      },
+      entries.map((item, index) =>
+        item === null
+          ? h('div', { class: 'menu-separator', role: 'separator' })
+          : h(
+              'button',
+              {
+                class: item.tone ? `menu-item ${item.tone}` : 'menu-item',
+                type: 'button',
+                role: 'menuitem',
+                tabindex: '-1',
+                disabled: item.disabled,
+                'data-menu': key,
+                'data-menu-item': String(index),
+                onclick: () => {
+                  this.close(button);
+                  item.action();
+                },
+              },
+              h('span', null, item.label),
+              item.note && h('small', null, item.note),
+            ),
+      ),
+    );
+    if (had != null) {
+      // After the redraw puts it in the page.
+      const again = had === 'button' ? button : list.querySelector(`[data-menu-item="${had}"]`);
+      if (again) queueMicrotask(() => again.focus());
+    }
+    return h('div', { class: 'menu' }, button, list);
+  },
+
+  /** The menu's items that can be chosen. */
+  items(list) {
+    return [...list.querySelectorAll('.menu-item:not(:disabled)')];
+  },
+
+  show(key, button, list, at = 0) {
+    this.close(null);
+    this.open = key;
+    list.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    this.items(list).at(at)?.focus();
+  },
+
+  /** Closes the open menu; the focus goes back to `button`, if given. */
+  close(button) {
+    this.open = null;
+    for (const list of document.querySelectorAll('.menu-list:not([hidden])')) {
+      list.hidden = true;
+      list.parentNode.querySelector('.menu-button')?.setAttribute('aria-expanded', 'false');
+    }
+    button?.focus();
+  },
+
+  navigate(event, button, list) {
+    const items = this.items(list);
+    const at = items.indexOf(document.activeElement);
+    const to = {
+      ArrowDown: (at + 1) % items.length,
+      ArrowUp: (at - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.close(button);
+    } else if (to !== undefined && items.length) {
+      event.preventDefault();
+      items[to].focus();
+    }
+  },
+};
+
+// A click anywhere but in the open menu closes it.
+document.addEventListener('pointerdown', (event) => {
+  if (actionMenus.open && !event.target.closest?.('.menu')) actionMenus.close(null);
+});
+
+/** Where a tournament is (docs/tournaments.md, "Drafts, hiding and the
+ * archive"): `draft` (taking entries, not in the game), `open` (taking entries
+ * in the game), `running`, `ended` (finished or called off), `archived`. */
+function tournamentStage(tournament) {
+  if (tournament.archived_at != null) return 'archived';
+  if (tournament.state === 'running') return 'running';
+  if (tournament.state === 'registration') return tournament.hidden_at != null ? 'draft' : 'open';
+  return 'ended';
+}
+
+/** Its state as badges: a draft is one still taking entries that the game
+ * doesn't show; one that is over may be hidden, or archived. */
+function tournamentBadges(tournament) {
+  const stage = tournamentStage(tournament);
+  const [text, tone] = tournament.state === 'registration' && tournament.hidden_at != null
+    ? ['Draft', null]
+    : TOURNAMENT_STATES[tournament.state] || [tournament.state, null];
+  const extra = stage === 'archived' ? 'Archived' : stage === 'ended' && tournament.hidden_at != null ? 'Not in the game' : null;
+  return [badge(tone, text), extra && [' ', badge(null, extra)]];
+}
+
+/** A tournament's menu, by where it is: a draft is edited, archived or
+ * deleted; one open for entries edited, unpublished or called off; one
+ * running called off; one over hidden or shown, or archived; one archived
+ * brought back. Delete… is always there. */
+function tournamentMenu(tournament) {
+  const base = `/admin/api/tournaments/${tournament.id}`;
+  const stage = tournamentStage(tournament);
+  const act = (path, body, confirmText, after) => tournamentAction(tournament.id, 'POST', `${base}/${path}`, body, confirmText, after);
+  const entrants = Array.isArray(tournament.entrants) ? tournament.entrants.length : tournament.entrants;
+  const edit = ['draft', 'open'].includes(stage) && {
+    label: 'Edit…',
+    note: 'Its settings, until it starts',
+    action: () => tournamentSettings.open(tournament),
+  };
+  const archive = ['draft', 'ended'].includes(stage) && {
+    label: 'Archive',
+    note: 'Kept as a record, off these tabs',
+    action: () => act('archive', { archived: true }),
+  };
+  const items = {
+    draft: [edit, archive],
+    open: [
+      edit,
+      {
+        label: 'Unpublish',
+        note: 'Back to the drafts: off the game',
+        action: () =>
+          act(
+            'hide',
+            { hidden: true },
+            entrants ? `Unpublish ${tournament.name}? The game no longer shows it; its ${plural(entrants, 'entrant stays', 'entrants stay')} in.` : null,
+            () => tournamentTabs.go('drafts'),
+          ),
+      },
+      {
+        label: 'Call off…',
+        note: 'Entries close',
+        tone: 'danger',
+        action: () => act('cancel', null, `Call ${tournament.name} off? Entries close.`),
+      },
+    ],
+    running: [
+      {
+        label: 'Call off…',
+        note: 'Its open matches end',
+        tone: 'danger',
+        action: () => act('cancel', null, `Call ${tournament.name} off? Its open matches end.`),
+      },
+    ],
+    ended: [
+      tournament.hidden_at != null
+        ? { label: 'Show in the game again', note: 'The game lists the last 10 that ended', action: () => act('hide', { hidden: false }) }
+        : { label: 'Hide from the game', note: 'Off its list and pages; kept here', action: () => act('hide', { hidden: true }) },
+      archive,
+    ],
+    archived: [
+      {
+        label: 'Unarchive',
+        note: tournament.state === 'registration' ? 'Back to the drafts' : 'Back to Ended, still hidden',
+        action: () => act('archive', { archived: false }, null, () => tournamentTabs.go(tournament.state === 'registration' ? 'drafts' : 'ended')),
+      },
+    ],
+  }[stage];
+  return actionMenus.build(`tournament-${tournament.id}`, `More for ${tournament.name}`, [
+    ...items,
+    null,
+    {
+      label: 'Delete…',
+      note: 'With its sets, matches and replays',
+      tone: 'danger',
+      action: () => tournamentDeletion.ask(tournament),
+    },
+  ]);
 }
 
 /** Deleting a tournament with everything of it (docs/tournaments.md,
@@ -3654,12 +3878,13 @@ function moveSeed(tournament, playerId, by) {
 }
 
 function renderTournament(tournament) {
-  const [stateText, stateTone] = TOURNAMENT_STATES[tournament.state] || [tournament.state, null];
   const base = `/admin/api/tournaments/${tournament.id}`;
-  const running = tournament.state === 'running';
+  const stage = tournamentStage(tournament);
+  const running = stage === 'running';
   // In registration the entrants are in the seeds the admin gives them, which
-  // Start in this order sends; once started, in the seeds they got.
-  const registration = tournament.state === 'registration';
+  // Start in this order sends; once started, in the seeds they got. One
+  // archived is a record: nothing on it changes.
+  const registration = ['draft', 'open'].includes(stage);
   const order = registration ? seedOrder(tournament) : [];
   // The server lists them in the order they joined until it seeds them.
   const joined = tournament.entrants.filter((entrant) => entrant.player_id != null).map((entrant) => entrant.player_id);
@@ -3702,7 +3927,7 @@ function renderTournament(tournament) {
         label: '',
         class: 'actions',
         cell: (entrant) =>
-          ['registration', 'running'].includes(tournament.state) &&
+          (registration || running) &&
           !entrant.dropped &&
           entrant.player_id != null && [
             registration && moveButton(entrant, -1),
@@ -3765,10 +3990,22 @@ function renderTournament(tournament) {
   const waitingNote = tournament.invites.length
     ? ` ${plural(tournament.invites.length, 'player', 'players')} still waiting for their first sign-in won't play.`
     : '';
+  // A draft is published first (the game then shows it), and started after.
   const start = (seeding, kind, how, label) =>
-    registration &&
+    stage === 'open' &&
     h('button', { class: kind, type: 'button', disabled: tournament.entrants.length < 2, onclick: () => tournamentAction(tournament.id, 'POST', `${base}/start`, { seeding }, `Start it with the entrants seeded ${how}? Entries close.${waitingNote}`) }, label);
   const tools = [
+    stage === 'draft' &&
+      h(
+        'button',
+        {
+          class: 'button primary',
+          type: 'button',
+          title: 'The game shows it: players join from there',
+          onclick: () => tournamentAction(tournament.id, 'POST', `${base}/hide`, { hidden: false }, null, () => tournamentTabs.go('live')),
+        },
+        'Publish',
+      ),
     registration && h('button', { class: 'button', type: 'button', onclick: () => tournamentEntry.open(tournament) }, 'Add players'),
     start('joined', 'button primary', 'in the order they joined', 'Start'),
     start('shuffled', 'button', 'at random', 'Start shuffled'),
@@ -3787,9 +4024,6 @@ function renderTournament(tournament) {
         },
         'Order they joined',
       ),
-    ['registration', 'running'].includes(tournament.state) &&
-      h('button', { class: 'button danger', type: 'button', onclick: () => tournamentAction(tournament.id, 'POST', `${base}/cancel`, null, `Call ${tournament.name} off? Its open matches end.`) }, 'Call off'),
-    h('button', { class: 'button danger', type: 'button', onclick: () => tournamentDeletion.ask(tournament) }, 'Delete…'),
     h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
   ];
   const format = FORMAT_NAMES[tournament.format] || tournament.format;
@@ -3798,21 +4032,88 @@ function renderTournament(tournament) {
   // Its schedule while it matters: when entries close, when games begin.
   const at = (seconds) => dateTime.format(new Date(seconds * 1000));
   const past = (seconds) => seconds * 1000 <= Date.now();
-  const closes = tournament.state === 'registration' && tournament.registration_ends_at;
-  const starts = ['registration', 'running'].includes(tournament.state) && tournament.starts_at && !past(tournament.starts_at);
+  const closes = registration && tournament.registration_ends_at;
+  const starts = (registration || running) && tournament.starts_at && !past(tournament.starts_at);
   const schedule = [
     closes && ` · Entries ${past(closes) ? 'closed' : 'close'} ${at(closes)}`,
     starts && ` · Games from ${at(tournament.starts_at)}`,
   ].filter(Boolean).join('');
   const node = card(
-    [tournament.name, ' ', badge(stateTone, stateText)],
+    [tournament.name, ' ', tournamentBadges(tournament)],
     `${format} · ${tournament.rule_set}, best of ${tournament.best_of} (semifinals ${tournament.semifinals_best_of}, finals ${tournament.finals_best_of}) · ${integer.format(tournament.entrants.length)}${limit} entrants${waiting}${schedule}`,
     [entrants, invites],
     tools,
   );
+  // Edit…, Publish, Call off, Hide, Archive and Delete… in its menu, at the
+  // head's end.
+  const head = node.querySelector('.card-head');
+  head.classList.add('has-menu');
+  head.append(tournamentMenu(tournament));
   // The bracket first, the entrants under it.
   if (sets) node.querySelector('.table-wrap').before(sets);
   return node;
+}
+
+/** The archive: a line each, the last archived first, with its winner and
+ * its menu (Unarchive, Delete…). Its name opens its full card above the
+ * list (`opened`, as the server sends it), and closes it again. */
+function renderArchive(archived, opened) {
+  if (!archived.length) return [h('p', { class: 'empty' }, 'Nothing archived: a draft, or one that is over, goes here from its menu.')];
+  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
+  const lines = h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, `Archive (${integer.format(archived.length)})`),
+      h('p', null, 'Kept as records, hidden from the game. Their sets, recordings and stats stay.'),
+    ),
+    h(
+      'ul',
+      { class: 'archive-list' },
+      archived.map((tournament) => {
+        const open = opened.some((shown) => shown.id === tournament.id);
+        const facts = [
+          FORMAT_NAMES[tournament.format] || tournament.format,
+          plural(tournament.entrants, 'entrant', 'entrants'),
+          tournament.winner && `won by ${tournament.winner}`,
+          tournament.ended_at ? `ended ${at(tournament.ended_at)}` : `made ${at(tournament.created_at)}`,
+          `archived ${at(tournament.archived_at)}`,
+        ];
+        return h(
+          'li',
+          { class: open ? 'open' : null },
+          h(
+            'div',
+            { class: 'archive-line' },
+            h(
+              'div',
+              null,
+              h(
+                'button',
+                {
+                  class: 'archive-open',
+                  type: 'button',
+                  'aria-expanded': String(open),
+                  title: open ? 'Close its card' : 'Open its card',
+                  onclick: () => tournamentTabs.openArchived(open ? null : tournament.id),
+                },
+                tournament.name,
+              ),
+              ' ',
+              tournamentBadges(tournament)[0],
+            ),
+            h('span', { class: 'sub' }, facts.filter(Boolean).join(' · ')),
+          ),
+          // The open one's card has its status line and menu.
+          !open && h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
+          !open && tournamentMenu(tournament),
+        );
+      }),
+    ),
+  );
+  return [...opened.map(renderTournament), lines];
 }
 
 // The bracket, laid out as the game's (mscharged-competitive's
@@ -4218,112 +4519,269 @@ const tournamentEntry = {
   },
 };
 
-function renderTournaments(data) {
-  if (!data.content) return [unreachable(data.error)];
-  const { tournaments, rule_sets: ruleSets, series } = data.content;
-  const open = tournaments.filter((tournament) => ['registration', 'running'].includes(tournament.state));
-  tournamentForm.load(ruleSets, series, open.length === 0);
-  tournamentSet.load(tournaments);
-  return [
-    h(
+/** The Tournaments page's tabs (docs/tournaments.md, "The admin page"),
+ * kept in the address (#drafts, #archive/12) so a reload stays on them. */
+const tournamentTabs = {
+  NAMES: { live: 'Live', drafts: 'Drafts', ended: 'Ended', archive: 'Archive' },
+  EMPTY: {
+    live: 'Nothing in the game now: publish one from Drafts.',
+    drafts: 'No drafts: a new tournament starts as one.',
+    ended: 'None has ended yet.',
+  },
+  tab: 'live',
+  open: null, // The archived tournament whose card is open.
+  scroll: false, // Its card is to be scrolled to, once there.
+
+  read() {
+    const [tab, open] = window.location.hash.slice(1).split('/');
+    this.tab = Object.hasOwn(this.NAMES, tab) ? tab : 'live';
+    this.open = this.tab === 'archive' && /^\d+$/.test(open || '') ? Number(open) : null;
+  },
+
+  write() {
+    const hash = this.tab === 'live' ? '' : `#${this.tab}${this.open != null ? `/${this.open}` : ''}`;
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
+  },
+
+  query() {
+    return `?${new URLSearchParams(this.open != null ? { tab: this.tab, open: this.open } : { tab: this.tab })}`;
+  },
+
+  go(tab) {
+    this.tab = tab;
+    this.open = null;
+    this.write();
+    poll();
+  },
+
+  /** Opens an archived tournament's card (`id`), or closes it (null). */
+  openArchived(id) {
+    this.open = id;
+    this.scroll = id != null;
+    this.write();
+    poll();
+  },
+
+  render(tab, counts) {
+    // A redraw keeps the focus on the tab that had it.
+    const had = document.activeElement?.dataset?.tab;
+    const node = h(
       'div',
-      { class: 'tiles' },
-      tile('Open or running', count(open.length), `${count(tournaments.length - open.length)} ended lately`),
-      tile('Entrants', count(open.reduce((sum, tournament) => sum + tournament.entrants.length, 0)), 'in the open ones'),
-    ),
-    ...(tournaments.length ? tournaments.map(renderTournament) : [h('p', { class: 'empty' }, 'No tournaments yet: make one above.')]),
-  ];
+      { class: 'segmented tournament-tabs', role: 'group', 'aria-label': 'Tournaments' },
+      Object.entries(this.NAMES).map(([name, label]) =>
+        h(
+          'button',
+          { type: 'button', 'aria-pressed': String(name === tab), 'data-tab': name, onclick: () => this.go(name) },
+          label,
+          h('span', { class: 'tab-count' }, integer.format(counts[name] || 0)),
+        ),
+      ),
+    );
+    if (had) queueMicrotask(() => node.querySelector(`[data-tab="${had}"]`)?.focus());
+    return node;
+  },
+};
+
+tournamentTabs.read();
+if (section.api === 'tournaments') {
+  window.addEventListener('hashchange', () => {
+    tournamentTabs.read();
+    poll();
+  });
 }
 
-/** The form for a new tournament, above the list that grows. It stays out
- * of the polled page, so typing survives each refresh; folded while a
- * tournament is open or running, open when there is none. */
+function renderTournaments(data) {
+  if (!data.content) return [unreachable(data.error)];
+  const { tab, tournaments, archived, counts, rule_sets: ruleSets, series } = data.content;
+  tournamentForm.load(ruleSets, series, counts.live + counts.drafts === 0);
+  tournamentSettings.load(ruleSets, series);
+  tournamentSet.load(tournaments);
+  if (tab === 'archive' && tournamentTabs.scroll && tournaments.length) {
+    tournamentTabs.scroll = false;
+    queueMicrotask(() => document.querySelector('#body section.card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+  let shown;
+  if (tab === 'archive') shown = renderArchive(archived, tournaments);
+  else if (tournaments.length) shown = tournaments.map(renderTournament);
+  else shown = [h('p', { class: 'empty' }, tournamentTabs.EMPTY[tab])];
+  return [tournamentTabs.render(tab, counts), ...shown];
+}
+
+/** Unix seconds as a datetime-local input's value, in this browser's time
+ * zone; none: empty. */
+function localTime(seconds) {
+  if (seconds == null) return null;
+  const at = new Date(seconds * 1000);
+  const two = (value) => String(value).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** A tournament's settings as fields, for the new one's form and Edit…'s
+ * dialog. `current` fills them in and offers to keep its rules (the rule
+ * set they were copied from may have changed since). `values()` reads them
+ * as the server takes them. */
+function tournamentFields(ruleSets, series, current) {
+  const { field, select } = editor;
+  const bestOf = Object.fromEntries(series.map((games) => [games, `Best of ${games} (first to ${(games + 1) / 2})`]));
+  const ruleIds = ruleSets.map((set) => set.id);
+  const ruleNames = Object.fromEntries(ruleSets.map((set) => [set.id, set.name]));
+  if (current) {
+    ruleIds.unshift('');
+    ruleNames[''] = `Keep its rules (${current.rule_set})`;
+  }
+  const competitive = (ruleSets.find((set) => set.name === 'Competitive') || {}).id;
+  const name = h('input', { maxlength: '64', required: true, value: current?.name });
+  const format = select(null, Object.keys(FORMAT_NAMES), FORMAT_NAMES, current?.format ?? 'double');
+  const rules = select(null, ruleIds, ruleNames, current ? '' : competitive);
+  const sets = select(null, series, bestOf, current?.best_of ?? 3);
+  const semifinals = select(null, series, bestOf, current?.semifinals_best_of ?? 3);
+  const finals = select(null, series, bestOf, current?.finals_best_of ?? 5);
+  const max = h('input', { type: 'number', min: '2', max: '256', placeholder: 'no limit', value: current?.max_entrants });
+  // In this browser's time zone; empty: when it starts, and at once.
+  const closes = h('input', { type: 'datetime-local', value: localTime(current?.registration_ends_at) });
+  const starts = h('input', { type: 'datetime-local', value: localTime(current?.starts_at) });
+  // A tournament's sets play their own best of, whatever the rule set says.
+  const note = h('p', { class: 'editor-note' });
+  const noteRules = () => {
+    const chosen = ruleSets.find((set) => String(set.id) === rules.value);
+    const games = chosen ? chosen.rules.games : current?.rules.games;
+    note.textContent = games
+      ? `Sets, semifinals and finals override the rules' best of ${games}.`
+      : "Sets, semifinals and finals override the rules' best of.";
+  };
+  rules.addEventListener('change', noteRules);
+  noteRules();
+  // A local date and time as Unix seconds; empty: none.
+  const seconds = (input) => (input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null);
+  return {
+    nodes: [
+      field('Name', name),
+      h('div', { class: 'editor-row' }, field('Format', format), field('Rules', rules)),
+      h(
+        'div',
+        { class: 'editor-row' },
+        field('Sets', sets),
+        field('Semifinals', semifinals),
+        field('Finals', finals),
+        field('Most entrants', max),
+      ),
+      h('div', { class: 'editor-row' }, field('Entries close', closes), field('Games from', starts)),
+      note,
+    ],
+    values: () => ({
+      name: name.value,
+      format: format.value,
+      rule_set: rules.value ? Number(rules.value) : null,
+      best_of: Number(sets.value),
+      semifinals_best_of: Number(semifinals.value),
+      finals_best_of: Number(finals.value),
+      max_entrants: max.value ? Number(max.value) : null,
+      registration_ends_at: seconds(closes),
+      starts_at: seconds(starts),
+    }),
+    clear() {
+      for (const input of [name, closes, starts]) input.value = '';
+    },
+    focus: () => name.focus(),
+  };
+}
+
+/** The form for a new tournament, above the tabs. It stays out of the
+ * polled page, so typing survives each refresh; folded while a tournament is
+ * live or in the drafts, open when there is none. A new one is a draft. */
 const tournamentForm = {
   node: null,
 
   load(ruleSets, series, unfolded) {
     if (this.node) return;
-    const { field, select } = editor;
-    const bestOf = Object.fromEntries(series.map((games) => [games, `Best of ${games} (first to ${(games + 1) / 2})`]));
-    const ruleNames = Object.fromEntries(ruleSets.map((set) => [set.id, set.name]));
-    // A tournament's sets play their own best of, whatever the rule set says.
-    const note = h('p', { class: 'editor-note' });
-    const noteRules = () => {
-      const chosen = ruleSets.find((set) => String(set.id) === document.getElementById('tournament-rules').value);
-      note.textContent = chosen
-        ? `Sets, semifinals and finals override the rule set's best of ${chosen.rules.games}.`
-        : "Sets, semifinals and finals override the rule set's best of.";
-    };
+    this.fields = tournamentFields(ruleSets, series, null);
+    this.status = h('span', { class: 'editor-status', role: 'status' });
     const body = h(
       'form',
       { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
-      field('Name', h('input', { id: 'tournament-name', maxlength: '64', required: true })),
-      h(
-        'div',
-        { class: 'editor-row' },
-        field('Format', select('tournament-format', Object.keys(FORMAT_NAMES), FORMAT_NAMES, 'double')),
-        field('Rules', select('tournament-rules', ruleSets.map((set) => set.id), ruleNames, (ruleSets.find((set) => set.name === 'Competitive') || {}).id)),
-      ),
-      h(
-        'div',
-        { class: 'editor-row' },
-        field('Sets', select('tournament-best-of', series, bestOf, 3)),
-        field('Semifinals', select('tournament-semifinals', series, bestOf, 3)),
-        field('Finals', select('tournament-finals', series, bestOf, 5)),
-        field('Most entrants', h('input', { id: 'tournament-max', type: 'number', min: '2', max: '256', placeholder: 'no limit' })),
-      ),
-      h(
-        'div',
-        { class: 'editor-row' },
-        // In this browser's time zone; empty: when it starts, and at once.
-        field('Entries close', h('input', { id: 'tournament-closes', type: 'datetime-local' })),
-        field('Games from', h('input', { id: 'tournament-starts', type: 'datetime-local' })),
-      ),
-      note,
-      h(
-        'div',
-        { class: 'editor-actions' },
-        h('button', { class: 'button primary', type: 'submit' }, 'Make tournament'),
-        h('span', { class: 'editor-status', id: 'tournament-form-status', role: 'status' }),
-      ),
+      this.fields.nodes,
+      h('div', { class: 'editor-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Make draft'), this.status),
     );
     this.node = h(
       'details',
       { class: 'card new-tournament', open: unfolded },
-      h('summary', { class: 'card-head' }, h('h2', null, 'New tournament'), h('p', null, 'It opens for entries at once; start it here when everybody is in.')),
+      h(
+        'summary',
+        { class: 'card-head' },
+        h('h2', null, 'New tournament'),
+        h('p', null, 'A draft first, out of the game: publish it to open it for entries, start it here when everybody is in.'),
+      ),
       body,
     );
     document.getElementById('body').before(this.node);
-    document.getElementById('tournament-rules').addEventListener('change', noteRules);
-    noteRules();
   },
 
   async save() {
-    const value = (id) => document.getElementById(id).value;
-    const status = document.getElementById('tournament-form-status');
-    const max = value('tournament-max');
-    // A local date and time as Unix seconds; empty: none.
-    const seconds = (id) => (value(id) ? Math.floor(new Date(value(id)).getTime() / 1000) : null);
     try {
-      await send('POST', '/admin/api/tournaments', {
-        name: value('tournament-name'),
-        format: value('tournament-format'),
-        rule_set: Number(value('tournament-rules')),
-        best_of: Number(value('tournament-best-of')),
-        semifinals_best_of: Number(value('tournament-semifinals')),
-        finals_best_of: Number(value('tournament-finals')),
-        max_entrants: max ? Number(max) : null,
-        registration_ends_at: seconds('tournament-closes'),
-        starts_at: seconds('tournament-starts'),
-      });
-      document.getElementById('tournament-name').value = '';
-      document.getElementById('tournament-closes').value = '';
-      document.getElementById('tournament-starts').value = '';
-      setStatus(status, 'Made', 'good');
-      poll();
+      await send('POST', '/admin/api/tournaments', this.fields.values());
+      this.fields.clear();
+      setStatus(this.status, 'Made: it is in Drafts', 'good');
+      tournamentTabs.go('drafts');
     } catch (error) {
-      setStatus(status, error.message, 'critical');
+      setStatus(this.status, error.message, 'critical');
     }
+  },
+};
+
+/** Edit…: the settings of a tournament still taking entries, in a dialog
+ * out of the polled page, so typing survives each refresh. */
+const tournamentSettings = {
+  dialog: null,
+  ruleSets: [],
+  series: [],
+
+  load(ruleSets, series) {
+    this.ruleSets = ruleSets;
+    this.series = series;
+  },
+
+  open(tournament) {
+    if (!this.dialog) {
+      this.dialog = h('dialog', { class: 'confirm set-dialog settings-dialog', 'aria-labelledby': 'settings-title' });
+      document.body.append(this.dialog);
+    }
+    const fields = tournamentFields(this.ruleSets, this.series, tournament);
+    const status = h('span', { class: 'editor-status', role: 'status' });
+    const save = h('button', { class: 'button primary', type: 'submit' }, 'Save');
+    const entrants = tournament.entrants.length + tournament.invites.length;
+    this.dialog.replaceChildren(
+      h(
+        'form',
+        {
+          class: 'editor',
+          onsubmit: async (event) => {
+            event.preventDefault();
+            save.disabled = true;
+            try {
+              await send('POST', `/admin/api/tournaments/${tournament.id}/settings`, fields.values());
+              this.dialog.close();
+              poll();
+            } catch (error) {
+              setStatus(status, error.message, 'critical');
+            }
+            save.disabled = false;
+          },
+        },
+        h('h2', { id: 'settings-title' }, `Edit ${tournament.name}`),
+        tournament.hidden_at == null && warningNote('The game shows it: ', 'its players see the changes at once.'),
+        fields.nodes,
+        entrants > 0 && h('p', { class: 'editor-note' }, `It has ${plural(entrants, 'entrant', 'entrants')} (waiting ones counted): Most entrants can't be fewer.`),
+        h(
+          'div',
+          { class: 'editor-actions' },
+          status,
+          h('button', { class: 'button', type: 'button', onclick: () => this.dialog.close() }, 'Cancel'),
+          save,
+        ),
+      ),
+    );
+    if (!this.dialog.open) this.dialog.showModal();
+    fields.focus();
   },
 };
 
@@ -5127,7 +5585,9 @@ async function poll() {
   clearTimeout(timer);
   const asked = ++polls;
   try {
-    const query = { logs: () => logs.query(), stats: () => statsView.query() }[section.api]?.() ?? pageSearch.query();
+    const query =
+      { logs: () => logs.query(), stats: () => statsView.query(), tournaments: () => tournamentTabs.query() }[section.api]?.() ??
+      pageSearch.query();
     const api = route.id ? `${section.api}/${route.id}` : section.api || 'overview';
     const response = await fetch(`/admin/api/${api}${query}`, {
       cache: 'no-store',

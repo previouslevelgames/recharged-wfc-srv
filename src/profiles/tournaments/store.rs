@@ -61,6 +61,13 @@ pub struct Tournament {
     pub started_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::timestamp::option")]
     pub ended_at: Option<OffsetDateTime>,
+    /// Since when the game doesn't show it (a draft, or hidden by an admin);
+    /// none: listed.
+    #[serde(with = "time::serde::timestamp::option")]
+    pub hidden_at: Option<OffsetDateTime>,
+    /// When an admin archived it (hidden too); none: not archived.
+    #[serde(with = "time::serde::timestamp::option")]
+    pub archived_at: Option<OffsetDateTime>,
     /// Entrants in it now (who left a running one included).
     pub entrants: i64,
 }
@@ -277,14 +284,36 @@ pub enum Refusal {
     Settled,
     /// The player or the opponent has a match to play already.
     Busy,
+    /// A draft: published first (docs/tournaments.md, "Drafts, hiding and
+    /// the archive").
+    Draft,
+    /// Fewer places than it has entrants (and invites) already: that many.
+    Entered(i64),
+    /// The game shows it while it takes entries: unpublished first.
+    Published,
+    /// Archived: unarchived first.
+    Archived,
 }
 
+/// A tournament open for entries, which the game lists at once: for tests
+/// and samples (admins make drafts).
+#[cfg(test)]
 pub async fn create(pool: &PgPool, new: &NewTournament) -> Result<i64, sqlx::Error> {
+    insert(pool, new, false).await
+}
+
+/// A draft: open for entries but hidden from the game until it is published
+/// ([`hide`] with `false`).
+pub async fn create_draft(pool: &PgPool, new: &NewTournament) -> Result<i64, sqlx::Error> {
+    insert(pool, new, true).await
+}
+
+async fn insert(pool: &PgPool, new: &NewTournament, draft: bool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar!(
         "INSERT INTO tournaments (name, organizer, format, rule_set, rules, best_of,
                                   semifinals_best_of, finals_best_of, max_entrants,
-                                  registration_ends_at, starts_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                                  registration_ends_at, starts_at, hidden_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $12 THEN now() END)
          RETURNING tournament_id",
         new.name,
         new.organizer,
@@ -297,9 +326,79 @@ pub async fn create(pool: &PgPool, new: &NewTournament) -> Result<i64, sqlx::Err
         new.max_entrants,
         new.registration_ends_at,
         new.starts_at,
+        draft,
     )
     .fetch_one(pool)
     .await
+}
+
+/// A tournament's settings as an admin changes them before it starts; no
+/// rule set keeps the rules it has.
+pub struct Settings {
+    pub name: String,
+    pub format: Format,
+    pub rule_set: Option<RuleSet>,
+    pub best_of: u8,
+    pub semifinals_best_of: u8,
+    pub finals_best_of: u8,
+    pub max_entrants: Option<i32>,
+    pub registration_ends_at: Option<OffsetDateTime>,
+    pub starts_at: Option<OffsetDateTime>,
+}
+
+/// Changes the settings of a tournament still taking entries (a draft or
+/// published). Its entrants stay; fewer places than it has are refused.
+pub async fn update(
+    pool: &PgPool,
+    id: i64,
+    settings: &Settings,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some((state, ..)) = lock(&mut transaction, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if state != "registration" {
+        return Ok(Err(Refusal::State(state)));
+    }
+    if visibility(&mut transaction, id).await?.archived {
+        return Ok(Err(Refusal::Archived));
+    }
+    let taken = sqlx::query_scalar!(
+        r#"SELECT (SELECT count(*) FROM tournament_entrants WHERE tournament_id = $1)
+                + (SELECT count(*) FROM tournament_invites WHERE tournament_id = $1) AS "taken!""#,
+        id,
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if settings
+        .max_entrants
+        .is_some_and(|max| i64::from(max) < taken)
+    {
+        return Ok(Err(Refusal::Entered(taken)));
+    }
+    sqlx::query!(
+        "UPDATE tournaments
+         SET name = $2, format = $3, rule_set = coalesce($4, rule_set),
+             rules = coalesce($5, rules), best_of = $6, semifinals_best_of = $7,
+             finals_best_of = $8, max_entrants = $9, registration_ends_at = $10,
+             starts_at = $11
+         WHERE tournament_id = $1",
+        id,
+        settings.name,
+        settings.format.name(),
+        settings.rule_set.as_ref().map(|set| set.name.as_str()),
+        settings.rule_set.as_ref().map(|set| set.rules.to_json()),
+        i16::from(settings.best_of),
+        i16::from(settings.semifinals_best_of),
+        i16::from(settings.finals_best_of),
+        settings.max_entrants,
+        settings.registration_ends_at,
+        settings.starts_at,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(Ok(()))
 }
 
 struct TournamentRow {
@@ -319,6 +418,8 @@ struct TournamentRow {
     created_at: OffsetDateTime,
     started_at: Option<OffsetDateTime>,
     ended_at: Option<OffsetDateTime>,
+    hidden_at: Option<OffsetDateTime>,
+    archived_at: Option<OffsetDateTime>,
     entrants: i64,
 }
 
@@ -348,6 +449,8 @@ fn tournament(row: TournamentRow) -> Option<Tournament> {
         created_at: row.created_at,
         started_at: row.started_at,
         ended_at: row.ended_at,
+        hidden_at: row.hidden_at,
+        archived_at: row.archived_at,
         entrants: row.entrants,
     })
 }
@@ -357,7 +460,7 @@ pub async fn get(pool: &PgPool, id: i64) -> Result<Option<Tournament>, sqlx::Err
         TournamentRow,
         r#"SELECT tournament_id, name, organizer, format, state, rule_set, rules, best_of,
                   semifinals_best_of, finals_best_of, max_entrants, registration_ends_at, starts_at,
-                  created_at, started_at, ended_at,
+                  created_at, started_at, ended_at, hidden_at, archived_at,
                   (SELECT count(*) FROM tournament_entrants e
                    WHERE e.tournament_id = t.tournament_id) AS "entrants!"
            FROM tournaments t WHERE tournament_id = $1"#,
@@ -369,20 +472,22 @@ pub async fn get(pool: &PgPool, id: i64) -> Result<Option<Tournament>, sqlx::Err
 }
 
 /// The tournaments open for entries or running, the newest first, then the
-/// last few that ended.
+/// last few that ended; none an admin hid.
 pub async fn list(pool: &PgPool) -> Result<Vec<Tournament>, sqlx::Error> {
     let rows = sqlx::query_as!(
         TournamentRow,
         r#"SELECT tournament_id, name, organizer, format, state, rule_set, rules, best_of,
                   semifinals_best_of, finals_best_of, max_entrants, registration_ends_at, starts_at,
-                  created_at, started_at, ended_at,
+                  created_at, started_at, ended_at, hidden_at, archived_at,
                   (SELECT count(*) FROM tournament_entrants e
                    WHERE e.tournament_id = t.tournament_id) AS "entrants!"
            FROM tournaments t
-           WHERE state IN ('registration', 'running')
-              OR tournament_id IN (
-                  SELECT tournament_id FROM tournaments WHERE state IN ('finished', 'cancelled')
-                  ORDER BY coalesce(ended_at, created_at) DESC LIMIT $1)
+           WHERE hidden_at IS NULL
+             AND (state IN ('registration', 'running')
+                  OR tournament_id IN (
+                      SELECT tournament_id FROM tournaments
+                      WHERE state IN ('finished', 'cancelled') AND hidden_at IS NULL
+                      ORDER BY coalesce(ended_at, created_at) DESC LIMIT $1))
            ORDER BY state IN ('registration', 'running') DESC,
                     coalesce(ended_at, created_at) DESC"#,
         FINISHED_LISTED,
@@ -390,6 +495,69 @@ pub async fn list(pool: &PgPool) -> Result<Vec<Tournament>, sqlx::Error> {
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().filter_map(tournament).collect())
+}
+
+/// Every tournament, drafts and hidden ones too, the newest first.
+pub async fn all(pool: &PgPool) -> Result<Vec<Tournament>, sqlx::Error> {
+    let rows = sqlx::query_as!(
+        TournamentRow,
+        r#"SELECT tournament_id, name, organizer, format, state, rule_set, rules, best_of,
+                  semifinals_best_of, finals_best_of, max_entrants, registration_ends_at, starts_at,
+                  created_at, started_at, ended_at, hidden_at, archived_at,
+                  (SELECT count(*) FROM tournament_entrants e
+                   WHERE e.tournament_id = t.tournament_id) AS "entrants!"
+           FROM tournaments t
+           ORDER BY tournament_id DESC"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().filter_map(tournament).collect())
+}
+
+/// Hides a tournament from the game (its list and its page), or shows it
+/// (publishes a draft). One still taking entries becomes a draft again, one
+/// that is over is put away; a running one stays, as its players play it.
+pub async fn hide(
+    pool: &PgPool,
+    id: i64,
+    hidden: bool,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some((state, _, _)) = lock(&mut transaction, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if hidden && state == "running" {
+        return Ok(Err(Refusal::State(state)));
+    }
+    if !hidden && visibility(&mut transaction, id).await?.archived {
+        return Ok(Err(Refusal::Archived));
+    }
+    sqlx::query!(
+        "UPDATE tournaments
+         SET hidden_at = CASE WHEN $2 THEN coalesce(hidden_at, now()) END
+         WHERE tournament_id = $1",
+        id,
+        hidden,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(Ok(()))
+}
+
+/// The player in first place of each of `ids` that has one (finished).
+pub async fn winners(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, i64>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT tournament_id, player_id AS "player_id!" FROM tournament_entrants
+           WHERE tournament_id = ANY($1) AND place = 1 AND player_id IS NOT NULL"#,
+        ids,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.tournament_id, row.player_id))
+        .collect())
 }
 
 /// Its entrants: by seed once it started, else in the order they joined.
@@ -679,6 +847,73 @@ async fn lock(
     Ok(row.and_then(|row| Some((row.state, Format::parse(&row.format)?, row.max_entrants))))
 }
 
+/// Whether a (locked) tournament is hidden from the game (a draft, hidden,
+/// or archived) and whether it is archived.
+struct Visibility {
+    hidden: bool,
+    archived: bool,
+}
+
+async fn visibility(
+    transaction: &mut Transaction<'_, Postgres>,
+    id: i64,
+) -> Result<Visibility, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"SELECT hidden_at IS NOT NULL AS "hidden!", archived_at IS NOT NULL AS "archived!"
+           FROM tournaments WHERE tournament_id = $1"#,
+        id,
+    )
+    .fetch_one(&mut **transaction)
+    .await?;
+    Ok(Visibility {
+        hidden: row.hidden,
+        archived: row.archived,
+    })
+}
+
+async fn is_hidden(
+    transaction: &mut Transaction<'_, Postgres>,
+    id: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(visibility(transaction, id).await?.hidden)
+}
+
+/// Archives a tournament (docs/tournaments.md, "Drafts, hiding and the
+/// archive"): a draft or one that is over, kept as a record and hidden from
+/// the game; or unarchives it, still hidden, back among the drafts or the
+/// ended ones. One the game shows while it takes entries is unpublished
+/// first; a running one is not archived.
+pub async fn archive(
+    pool: &PgPool,
+    id: i64,
+    archived: bool,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some((state, ..)) = lock(&mut transaction, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if archived {
+        if state == "running" {
+            return Ok(Err(Refusal::State(state)));
+        }
+        if state == "registration" && !is_hidden(&mut transaction, id).await? {
+            return Ok(Err(Refusal::Published));
+        }
+    }
+    sqlx::query!(
+        "UPDATE tournaments
+         SET archived_at = CASE WHEN $2 THEN coalesce(archived_at, now()) END,
+             hidden_at = CASE WHEN $2 THEN coalesce(hidden_at, now()) ELSE hidden_at END
+         WHERE tournament_id = $1",
+        id,
+        archived,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(Ok(()))
+}
+
 /// `player_id` joins a tournament open for entries.
 pub async fn join(
     pool: &PgPool,
@@ -689,6 +924,10 @@ pub async fn join(
     let Some((state, _, max)) = lock(&mut transaction, id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
+    // A draft isn't there for players yet.
+    if is_hidden(&mut transaction, id).await? {
+        return Ok(Err(Refusal::NotFound));
+    }
     if state != "registration" {
         return Ok(Err(Refusal::State(state)));
     }
@@ -754,6 +993,9 @@ pub async fn enter(
     };
     if state != "registration" {
         return Ok(Err(Refusal::State(state)));
+    }
+    if visibility(&mut transaction, id).await?.archived {
+        return Ok(Err(Refusal::Archived));
     }
     let player_id = sqlx::query_scalar!(
         "SELECT player_id FROM player_identities WHERE provider = 'discord' AND external_id = $1",
@@ -963,6 +1205,9 @@ pub async fn start(
     };
     if state != "registration" {
         return Ok(Err(Refusal::State(state)));
+    }
+    if is_hidden(&mut transaction, id).await? {
+        return Ok(Err(Refusal::Draft));
     }
     // Whoever is here by now plays; who never came doesn't.
     seat(&mut transaction, id).await?;
@@ -1791,6 +2036,228 @@ mod tests {
 
     fn game_of(mine: u32, theirs: u32) -> Game {
         game(mine, theirs)
+    }
+
+    fn ids(tournaments: Vec<Tournament>) -> Vec<i64> {
+        tournaments
+            .into_iter()
+            .map(|tournament| tournament.id)
+            .collect()
+    }
+
+    /// The tournaments hidden from the game, drafts too.
+    async fn hidden(pool: &PgPool) -> Vec<Tournament> {
+        all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|tournament| tournament.hidden_at.is_some())
+            .collect()
+    }
+
+    /// A draft, as an admin makes one.
+    async fn draft(pool: &PgPool) -> i64 {
+        let new = NewTournament {
+            name: "Draft Cup".into(),
+            organizer: None,
+            format: Format::Single,
+            rule_set: rules::list(pool).await.unwrap().remove(0),
+            best_of: 3,
+            semifinals_best_of: 3,
+            finals_best_of: 5,
+            max_entrants: None,
+            registration_ends_at: None,
+            starts_at: None,
+        };
+        create_draft(pool, &new).await.unwrap()
+    }
+
+    #[sqlx::test]
+    async fn a_draft_is_published_before_it_is_joined_or_started(pool: PgPool) {
+        // `tournament` makes a published one; this one is made as a draft.
+        let (open, _) = tournament(&pool, Format::Single, &[]).await;
+        let id = draft(&pool).await;
+        assert_eq!(ids(list(&pool).await.unwrap()), [open]);
+        assert_eq!(ids(hidden(&pool).await), [id]);
+        let mario = player(&pool, "Mario").await;
+        assert_eq!(
+            join(&pool, id, mario).await.unwrap(),
+            Err(Refusal::NotFound)
+        );
+        // The admin enters players all the same, and can't start it yet.
+        let entered = enter(&pool, id, "123456789012345678", "kirbo_fan")
+            .await
+            .unwrap();
+        assert!(entered.is_ok());
+        assert_eq!(
+            start(&pool, id, Seeding::Joined).await.unwrap(),
+            Err(Refusal::Draft)
+        );
+
+        // Published, it is listed and joined; a draft again, it is gone again.
+        assert_eq!(hide(&pool, id, false).await.unwrap(), Ok(()));
+        assert_eq!(ids(list(&pool).await.unwrap()), [id, open]);
+        assert_eq!(join(&pool, id, mario).await.unwrap(), Ok(()));
+        assert_eq!(hide(&pool, id, true).await.unwrap(), Ok(()));
+        assert_eq!(ids(list(&pool).await.unwrap()), [open]);
+        assert_eq!(entrants(&pool, id).await.unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn a_running_tournament_is_not_hidden(pool: PgPool) {
+        let (id, _) = tournament(&pool, Format::Single, &["Mario", "Luigi"]).await;
+        assert_eq!(
+            hide(&pool, id + 1, true).await.unwrap(),
+            Err(Refusal::NotFound)
+        );
+        assert_eq!(start(&pool, id, Seeding::Joined).await.unwrap(), Ok(()));
+        assert_eq!(
+            hide(&pool, id, true).await.unwrap(),
+            Err(Refusal::State("running".into()))
+        );
+        assert_eq!(ids(list(&pool).await.unwrap()), [id]);
+
+        // Called off, it is hidden: out of the list, among the hidden.
+        cancel(&pool, id).await.unwrap().unwrap();
+        assert_eq!(hide(&pool, id, true).await.unwrap(), Ok(()));
+        assert!(list(&pool).await.unwrap().is_empty());
+        let hidden_at = hidden(&pool).await[0].hidden_at;
+        assert!(hidden_at.is_some());
+        // Hidden again, it keeps when it was first hidden.
+        assert_eq!(hide(&pool, id, true).await.unwrap(), Ok(()));
+        assert_eq!(hidden(&pool).await[0].hidden_at, hidden_at);
+
+        // Shown again, it is listed again.
+        assert_eq!(hide(&pool, id, false).await.unwrap(), Ok(()));
+        assert!(hidden(&pool).await.is_empty());
+        let listed = list(&pool).await.unwrap();
+        assert_eq!((listed[0].id, listed[0].hidden_at), (id, None));
+    }
+
+    #[sqlx::test]
+    async fn a_draft_or_an_ended_one_is_archived_and_comes_back_hidden(pool: PgPool) {
+        let (id, _) = tournament(&pool, Format::Single, &["Mario", "Luigi"]).await;
+        // The game shows it while it takes entries, then its players play it.
+        assert_eq!(
+            archive(&pool, id, true).await.unwrap(),
+            Err(Refusal::Published)
+        );
+        assert_eq!(start(&pool, id, Seeding::Joined).await.unwrap(), Ok(()));
+        assert_eq!(
+            archive(&pool, id, true).await.unwrap(),
+            Err(Refusal::State("running".into()))
+        );
+        cancel(&pool, id).await.unwrap().unwrap();
+        assert_eq!(archive(&pool, id, true).await.unwrap(), Ok(()));
+        let archived = get(&pool, id).await.unwrap().unwrap();
+        assert!(archived.archived_at.is_some() && archived.hidden_at.is_some());
+        assert!(list(&pool).await.unwrap().is_empty());
+        assert_eq!(
+            hide(&pool, id, false).await.unwrap(),
+            Err(Refusal::Archived)
+        );
+
+        // Unarchived, it is back, still hidden; shown, the game lists it.
+        assert_eq!(archive(&pool, id, false).await.unwrap(), Ok(()));
+        let back = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(back.archived_at, None);
+        assert_eq!(back.hidden_at, archived.hidden_at);
+        assert!(list(&pool).await.unwrap().is_empty());
+        assert_eq!(hide(&pool, id, false).await.unwrap(), Ok(()));
+        assert_eq!(ids(list(&pool).await.unwrap()), [id]);
+
+        // An archived draft is left as it is until it comes back a draft.
+        let draft = draft(&pool).await;
+        assert_eq!(archive(&pool, draft, true).await.unwrap(), Ok(()));
+        let settings = Settings {
+            name: "Later Cup".into(),
+            format: Format::Single,
+            rule_set: None,
+            best_of: 3,
+            semifinals_best_of: 3,
+            finals_best_of: 5,
+            max_entrants: None,
+            registration_ends_at: None,
+            starts_at: None,
+        };
+        assert_eq!(
+            update(&pool, draft, &settings).await.unwrap(),
+            Err(Refusal::Archived)
+        );
+        let entered = enter(&pool, draft, "123456789012345678", "kirbo_fan")
+            .await
+            .unwrap();
+        assert!(matches!(entered, Err(Refusal::Archived)));
+        assert_eq!(archive(&pool, draft, false).await.unwrap(), Ok(()));
+        assert_eq!(update(&pool, draft, &settings).await.unwrap(), Ok(()));
+        // A draft again; the other one is in the game.
+        assert_eq!(ids(hidden(&pool).await), [draft]);
+    }
+
+    #[sqlx::test]
+    async fn settings_change_until_it_starts(pool: PgPool) {
+        let (id, _) = tournament(&pool, Format::Single, &["Mario", "Luigi", "Peach"]).await;
+        let settings = |max_entrants| Settings {
+            name: "Renamed Cup".into(),
+            format: Format::Double,
+            rule_set: None,
+            best_of: 5,
+            semifinals_best_of: 5,
+            finals_best_of: 7,
+            max_entrants,
+            registration_ends_at: None,
+            starts_at: None,
+        };
+        let rules = get(&pool, id).await.unwrap().unwrap().rules;
+        assert_eq!(
+            update(&pool, id, &settings(Some(2))).await.unwrap(),
+            Err(Refusal::Entered(3))
+        );
+        assert_eq!(update(&pool, id, &settings(Some(3))).await.unwrap(), Ok(()));
+        let changed = get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                changed.name.as_str(),
+                changed.format,
+                changed.best_of,
+                changed.finals_best_of,
+                changed.max_entrants
+            ),
+            ("Renamed Cup", Format::Double, 5, 7, Some(3))
+        );
+        // No rule set: the rules it had.
+        assert_eq!(changed.rules, rules);
+        assert_eq!(entrants(&pool, id).await.unwrap().len(), 3);
+        assert_eq!(start(&pool, id, Seeding::Joined).await.unwrap(), Ok(()));
+        assert_eq!(
+            update(&pool, id, &settings(None)).await.unwrap(),
+            Err(Refusal::State("running".into()))
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_hidden_tournament_gives_its_place_among_the_last_ended(pool: PgPool) {
+        // One more ended than the list shows, the newest first.
+        let mut ended = Vec::new();
+        for minutes in 0..=FINISHED_LISTED {
+            let (id, _) = tournament(&pool, Format::Single, &[]).await;
+            cancel(&pool, id).await.unwrap().unwrap();
+            sqlx::query(
+                "UPDATE tournaments SET ended_at = now() - make_interval(mins => $2)
+                 WHERE tournament_id = $1",
+            )
+            .bind(id)
+            .bind(minutes as i32)
+            .execute(&pool)
+            .await
+            .unwrap();
+            ended.push(id);
+        }
+        let shown = FINISHED_LISTED as usize;
+        assert_eq!(ids(list(&pool).await.unwrap()), ended[..shown]);
+        hide(&pool, ended[0], true).await.unwrap().unwrap();
+        assert_eq!(ids(list(&pool).await.unwrap()), ended[1..=shown]);
+        assert_eq!(ids(hidden(&pool).await), [ended[0]]);
     }
 
     #[sqlx::test]

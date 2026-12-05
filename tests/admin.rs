@@ -694,11 +694,52 @@ async fn an_admin_schedules_a_tournament(pool: PgPool) {
         )
         .await;
     assert_eq!(status, 201, "{answer}");
+    let id = answer["id"].as_i64().unwrap();
+    // A draft: on the Drafts tab, not the Live one.
     let (_, _, body) = admin.get("/admin/api/tournaments").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        data["content"]["tournaments"],
+        serde_json::json!([]),
+        "{body}"
+    );
+    assert_eq!(data["content"]["counts"]["drafts"], 1, "{body}");
+    let (_, _, body) = admin.get("/admin/api/tournaments?tab=drafts").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let made = &data["content"]["tournaments"][0];
     assert_eq!(made["registration_ends_at"], 1_800_000_000_i64, "{body}");
     assert_eq!(made["starts_at"], 1_800_003_600_i64, "{body}");
+    assert!(made["hidden_at"].is_i64(), "{body}");
+
+    // Its settings change; no rule set keeps its rules.
+    let mut changed = tournament(1_800_000_000, 1_800_003_600).unwrap();
+    changed["name"] = "Winter Cup".into();
+    changed["rule_set"] = serde_json::Value::Null;
+    let settings = format!("/admin/api/tournaments/{id}/settings");
+    let (status, answer) = admin.post_json(&settings, Some(changed)).await;
+    assert_eq!(status, 204, "{answer}");
+
+    // Published, it is live; the game shows it, so it isn't archived.
+    let hide = format!("/admin/api/tournaments/{id}/hide");
+    let (status, _) = admin
+        .post_json(&hide, Some(serde_json::json!({ "hidden": false })))
+        .await;
+    assert_eq!(status, 204);
+    let (_, _, body) = admin.get("/admin/api/tournaments?tab=live").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        data["content"]["tournaments"][0]["name"], "Winter Cup",
+        "{body}"
+    );
+    assert_eq!(
+        data["content"]["tournaments"][0]["rule_set"], "Competitive",
+        "{body}"
+    );
+    let archive = format!("/admin/api/tournaments/{id}/archive");
+    let (status, answer) = admin
+        .post_json(&archive, Some(serde_json::json!({ "archived": true })))
+        .await;
+    assert_eq!(status, 409, "{answer}");
 }
 
 #[sqlx::test]

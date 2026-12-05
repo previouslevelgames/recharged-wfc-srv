@@ -31,11 +31,75 @@ use crate::profiles::{
     },
 };
 
+/// The page's tabs (docs/tournaments.md, "The admin page"): `live` (open
+/// for entries or running, in the game), `drafts` (still taking entries,
+/// not in the game yet), `ended` (finished or called off, in the game or
+/// hidden) and `archive` (kept as a record, hidden).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tab {
+    Live,
+    Drafts,
+    Ended,
+    Archive,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Live, Tab::Drafts, Tab::Ended, Tab::Archive];
+
+    fn of(tournament: &Tournament) -> Tab {
+        let open = matches!(tournament.state.as_str(), "registration" | "running");
+        if tournament.archived_at.is_some() {
+            Tab::Archive
+        } else if !open {
+            Tab::Ended
+        } else if tournament.hidden_at.is_some() {
+            Tab::Drafts
+        } else {
+            Tab::Live
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Live => "live",
+            Tab::Drafts => "drafts",
+            Tab::Ended => "ended",
+            Tab::Archive => "archive",
+        }
+    }
+}
+
+/// `?tab=`: the tab whose tournaments come in full (`live` without it); in
+/// the archive, `open` names the one whose card is open (the others come as
+/// a line each).
+#[derive(Deserialize)]
+pub struct Query {
+    tab: Option<Tab>,
+    open: Option<i64>,
+}
+
 #[derive(Serialize)]
 pub struct Tournaments {
+    /// The tab shown, and its tournaments with their entrants and brackets
+    /// (in the archive, the open one's).
+    tab: Tab,
     tournaments: Vec<Shown>,
+    /// The archive's lines: each archived tournament and its winner.
+    archived: Vec<Archived>,
+    /// How many each tab has, by name.
+    counts: std::collections::BTreeMap<&'static str, usize>,
     rule_sets: Vec<RuleSet>,
     series: &'static [u8],
+}
+
+/// An archived tournament on its line: what it was, and who won it.
+#[derive(Serialize)]
+struct Archived {
+    #[serde(flatten)]
+    tournament: Tournament,
+    /// The player in first place; none for one called off or a draft.
+    winner: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -79,11 +143,65 @@ struct NamedEntrant {
     name: String,
 }
 
-/// The tournaments; `live` tells the online matches whose games stream.
-pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournaments, sqlx::Error> {
+/// The tournaments of `query`'s tab, and how many each tab has; `live`
+/// tells the online matches whose games stream.
+pub async fn read(
+    pool: &PgPool,
+    query: &Query,
+    live: impl Fn(i64) -> bool,
+) -> Result<Tournaments, sqlx::Error> {
     store::seat_invited(pool).await?;
+    let tab = query.tab.unwrap_or(Tab::Live);
+    let all = store::all(pool).await?;
+    let counts = Tab::ALL
+        .iter()
+        .map(|&each| {
+            (
+                each.name(),
+                all.iter().filter(|t| Tab::of(t) == each).count(),
+            )
+        })
+        .collect();
+    let mut shown: Vec<Tournament> = all.into_iter().filter(|t| Tab::of(t) == tab).collect();
+    // Live: running first, then open for entries; ended: the last ended
+    // first; hidden: the last hidden first; drafts: the newest first.
+    let time = |t: &Tournament| match tab {
+        Tab::Archive => t.archived_at,
+        Tab::Ended => t.ended_at,
+        Tab::Live | Tab::Drafts => None,
+    };
+    shown.sort_by(|a, b| {
+        (b.state == "running")
+            .cmp(&(a.state == "running"))
+            .then(time(b).cmp(&time(a)))
+            .then(b.id.cmp(&a.id))
+    });
+    let mut archived = Vec::new();
+    if tab == Tab::Archive {
+        let ids: Vec<i64> = shown.iter().map(|t| t.id).collect();
+        let mut winners = store::winners(pool, &ids).await?;
+        let mut names = player_names(pool, &winners.values().copied().collect::<Vec<_>>()).await?;
+        let (open, lines): (Vec<_>, Vec<_>) =
+            shown.into_iter().partition(|t| Some(t.id) == query.open);
+        for tournament in lines.iter().chain(&open) {
+            let winner = winners
+                .remove(&tournament.id)
+                .and_then(|player| names.remove(&player));
+            archived.push(Archived {
+                tournament: tournament.clone(),
+                winner,
+            });
+        }
+        archived.sort_by(|a, b| {
+            b.tournament
+                .archived_at
+                .cmp(&a.tournament.archived_at)
+                .then(b.tournament.id.cmp(&a.tournament.id))
+        });
+        shown = open;
+    }
     let mut tournaments = Vec::new();
-    for tournament in store::list(pool).await? {
+    for tournament in shown {
         let listed = store::entrants(pool, tournament.id).await?;
         let ids: Vec<i64> = listed
             .iter()
@@ -142,7 +260,10 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Tournamen
         });
     }
     Ok(Tournaments {
+        tab,
         tournaments,
+        archived,
+        counts,
         rule_sets: rules::list(pool).await?,
         series: &rules::SERIES,
     })
@@ -173,6 +294,22 @@ fn refused(refusal: Refusal) -> Response {
             "a set after this one has a result already".into(),
         ),
         Refusal::Busy => (StatusCode::CONFLICT, "a player has a match to play".into()),
+        Refusal::Draft => (
+            StatusCode::CONFLICT,
+            "it is a draft: publish it first".into(),
+        ),
+        Refusal::Published => (
+            StatusCode::CONFLICT,
+            "the game shows it: unpublish it first".into(),
+        ),
+        Refusal::Archived => (
+            StatusCode::CONFLICT,
+            "it is archived: unarchive it first".into(),
+        ),
+        Refusal::Entered(taken) => (
+            StatusCode::CONFLICT,
+            format!("it has {taken} entrants already (waiting ones counted)"),
+        ),
     };
     error(status, &message)
 }
@@ -218,7 +355,10 @@ fn denied(status: StatusCode) -> Response {
 pub struct NewForm {
     name: String,
     format: String,
-    rule_set: i64,
+    /// The rule set whose rules it copies; none when changing a tournament:
+    /// the rules it has.
+    #[serde(default)]
+    rule_set: Option<i64>,
     best_of: u8,
     semifinals_best_of: u8,
     finals_best_of: u8,
@@ -233,7 +373,70 @@ pub struct NewForm {
     starts_at: Option<i64>,
 }
 
-/// `POST /admin/api/tournaments`: a new tournament, open for entries.
+/// The settings `form` gives, checked; or the answer refusing them.
+async fn settings(pool: &PgPool, form: NewForm) -> Result<store::Settings, Response> {
+    let name = form.name.trim();
+    if !(1..=64).contains(&name.chars().count()) {
+        return Err(error(StatusCode::BAD_REQUEST, "name: 1 to 64 characters"));
+    }
+    let Some(format) = Format::parse(&form.format) else {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "format: single, double or single_ash",
+        ));
+    };
+    if ![form.best_of, form.semifinals_best_of, form.finals_best_of]
+        .iter()
+        .all(|games| rules::SERIES.contains(games))
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "best of 1, 3, 5 or 7"));
+    }
+    if form
+        .max_entrants
+        .is_some_and(|max| !(2..=MAX_ENTRANTS as i32).contains(&max))
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            &format!("max_entrants: 2 to {MAX_ENTRANTS}"),
+        ));
+    }
+    let time = |seconds: Option<i64>| seconds.map(OffsetDateTime::from_unix_timestamp).transpose();
+    let (Ok(registration_ends_at), Ok(starts_at)) =
+        (time(form.registration_ends_at), time(form.starts_at))
+    else {
+        return Err(error(StatusCode::BAD_REQUEST, "a time out of range"));
+    };
+    if let (Some(closes), Some(starts)) = (registration_ends_at, starts_at)
+        && closes > starts
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "entries must close before its games begin",
+        ));
+    }
+    let rule_set = match form.rule_set {
+        None => None,
+        Some(id) => match rules::get(pool, id).await {
+            Ok(Some(rule_set)) => Some(rule_set),
+            Ok(None) => return Err(error(StatusCode::NOT_FOUND, "no such rule set")),
+            Err(failure) => return Err(database(failure)),
+        },
+    };
+    Ok(store::Settings {
+        name: name.to_owned(),
+        format,
+        rule_set,
+        best_of: form.best_of,
+        semifinals_best_of: form.semifinals_best_of,
+        finals_best_of: form.finals_best_of,
+        max_entrants: form.max_entrants,
+        registration_ends_at,
+        starts_at,
+    })
+}
+
+/// `POST /admin/api/tournaments`: a new tournament, a draft open for
+/// entries that the game shows once it is published.
 pub async fn create(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
@@ -244,67 +447,57 @@ pub async fn create(
         Ok(email) => email,
         Err(status) => return denied(status),
     };
-    let name = form.name.trim();
-    if !(1..=64).contains(&name.chars().count()) {
-        return error(StatusCode::BAD_REQUEST, "name: 1 to 64 characters");
-    }
-    let Some(format) = Format::parse(&form.format) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "format: single, double or single_ash",
-        );
+    let settings = match settings(&state.pool, form).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
     };
-    if ![form.best_of, form.semifinals_best_of, form.finals_best_of]
-        .iter()
-        .all(|games| rules::SERIES.contains(games))
-    {
-        return error(StatusCode::BAD_REQUEST, "best of 1, 3, 5 or 7");
-    }
-    if form
-        .max_entrants
-        .is_some_and(|max| !(2..=MAX_ENTRANTS as i32).contains(&max))
-    {
-        return error(
-            StatusCode::BAD_REQUEST,
-            &format!("max_entrants: 2 to {MAX_ENTRANTS}"),
-        );
-    }
-    let time = |seconds: Option<i64>| seconds.map(OffsetDateTime::from_unix_timestamp).transpose();
-    let (Ok(registration_ends_at), Ok(starts_at)) =
-        (time(form.registration_ends_at), time(form.starts_at))
-    else {
-        return error(StatusCode::BAD_REQUEST, "a time out of range");
-    };
-    if let (Some(closes), Some(starts)) = (registration_ends_at, starts_at)
-        && closes > starts
-    {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "entries must close before its games begin",
-        );
-    }
-    let rule_set = match rules::get(&state.pool, form.rule_set).await {
-        Ok(Some(rule_set)) => rule_set,
-        Ok(None) => return error(StatusCode::NOT_FOUND, "no such rule set"),
-        Err(failure) => return database(failure),
+    let Some(rule_set) = settings.rule_set else {
+        return error(StatusCode::BAD_REQUEST, "rule_set: a rule set's id");
     };
     let new = NewTournament {
-        name: name.to_owned(),
+        name: settings.name,
         organizer: None,
-        format,
+        format: settings.format,
         rule_set,
-        best_of: form.best_of,
-        semifinals_best_of: form.semifinals_best_of,
-        finals_best_of: form.finals_best_of,
-        max_entrants: form.max_entrants,
-        registration_ends_at,
-        starts_at,
+        best_of: settings.best_of,
+        semifinals_best_of: settings.semifinals_best_of,
+        finals_best_of: settings.finals_best_of,
+        max_entrants: settings.max_entrants,
+        registration_ends_at: settings.registration_ends_at,
+        starts_at: settings.starts_at,
     };
-    match store::create(&state.pool, &new).await {
+    match store::create_draft(&state.pool, &new).await {
         Ok(id) => {
-            info!(target: "admin", %email, id, name, "tournament made");
+            info!(target: "admin", %email, id, name = %new.name, "tournament made (a draft)");
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
         }
+        Err(failure) => database(failure),
+    }
+}
+
+/// `POST /admin/api/tournaments/<id>/settings`: the settings of one still
+/// taking entries, as [`create`] takes them (no `rule_set`: its rules stay).
+pub async fn update(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<NewForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    let settings = match settings(&state.pool, form).await {
+        Ok(settings) => settings,
+        Err(response) => return response,
+    };
+    match store::update(&state.pool, id, &settings).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, name = %settings.name, "tournament settings changed");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
         Err(failure) => database(failure),
     }
 }
@@ -370,6 +563,66 @@ pub async fn cancel(
     applied(&state, store::cancel(&state.pool, id).await, || {
         info!(target: "admin", %email, id, "tournament called off");
     })
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveForm {
+    archived: bool,
+}
+
+/// `POST /admin/api/tournaments/<id>/archive`: `{"archived": true}` keeps a
+/// draft or one that is over as a record, hidden and off the active tabs
+/// (docs/tournaments.md, "Drafts, hiding and the archive"); `false` brings it
+/// back, still hidden.
+pub async fn archive(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<ArchiveForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::archive(&state.pool, id, form.archived).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, archived = form.archived, "tournament archived or unarchived");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct HideForm {
+    hidden: bool,
+}
+
+/// `POST /admin/api/tournaments/<id>/hide`: `{"hidden": true}` takes a
+/// tournament off the game (docs/tournaments.md, "Drafts, hiding and the
+/// archive": one still taking entries becomes a draft again), `false`
+/// publishes or shows it.
+pub async fn hide(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<HideForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::hide(&state.pool, id, form.hidden).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, hidden = form.hidden, "tournament hidden or shown");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
 }
 
 /// `POST /admin/api/tournaments/<id>/delete`: the first ask of deleting a
@@ -673,4 +926,111 @@ pub async fn decide(
     applied(&state, outcome, || {
         info!(target: "admin", %email, id, set_id, winner = ?form.winner, "tournament set decided");
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::PgPool;
+
+    use super::*;
+    use crate::profiles::tournaments::store::{create, create_draft};
+
+    async fn made(pool: &PgPool, name: &str, draft: bool) -> i64 {
+        let new = NewTournament {
+            name: name.into(),
+            organizer: None,
+            format: Format::Single,
+            rule_set: rules::list(pool).await.unwrap().remove(0),
+            best_of: 3,
+            semifinals_best_of: 3,
+            finals_best_of: 5,
+            max_entrants: None,
+            registration_ends_at: None,
+            starts_at: None,
+        };
+        if draft {
+            create_draft(pool, &new).await.unwrap()
+        } else {
+            create(pool, &new).await.unwrap()
+        }
+    }
+
+    async fn tab(pool: &PgPool, tab: Tab, open: Option<i64>) -> Tournaments {
+        read(
+            pool,
+            &Query {
+                tab: Some(tab),
+                open,
+            },
+            |_| false,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn names(page: &Tournaments) -> Vec<&str> {
+        page.tournaments
+            .iter()
+            .map(|shown| shown.tournament.name.as_str())
+            .collect()
+    }
+
+    #[sqlx::test]
+    async fn each_tournament_is_on_one_tab(pool: PgPool) {
+        made(&pool, "Open Cup", false).await;
+        made(&pool, "Draft Cup", true).await;
+        let ended = made(&pool, "Ended Cup", false).await;
+        store::cancel(&pool, ended).await.unwrap().unwrap();
+        let hidden = made(&pool, "Hidden Cup", false).await;
+        store::cancel(&pool, hidden).await.unwrap().unwrap();
+        store::hide(&pool, hidden, true).await.unwrap().unwrap();
+        let won = made(&pool, "Won Cup", false).await;
+        let winner: i64 = sqlx::query_scalar(
+            "INSERT INTO players (display_name) VALUES ('Mario') RETURNING player_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tournament_entrants (tournament_id, player_id, place) VALUES ($1, $2, 1)",
+        )
+        .bind(won)
+        .bind(winner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE tournaments SET state = 'finished', ended_at = now() WHERE tournament_id = $1",
+        )
+        .bind(won)
+        .execute(&pool)
+        .await
+        .unwrap();
+        store::archive(&pool, won, true).await.unwrap().unwrap();
+
+        let live = tab(&pool, Tab::Live, None).await;
+        assert_eq!(names(&live), ["Open Cup"]);
+        let counts: Vec<(&str, usize)> = live.counts.iter().map(|(k, v)| (*k, *v)).collect();
+        assert_eq!(
+            counts,
+            [("archive", 1), ("drafts", 1), ("ended", 2), ("live", 1)]
+        );
+        assert_eq!(names(&tab(&pool, Tab::Drafts, None).await), ["Draft Cup"]);
+        // The ended ones, whether the game shows them or not.
+        let mut ended = names(&tab(&pool, Tab::Ended, None).await)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        ended.sort();
+        assert_eq!(ended, ["Ended Cup", "Hidden Cup"]);
+
+        // The archive: a line each; a card only for the one opened.
+        let archive = tab(&pool, Tab::Archive, None).await;
+        assert!(archive.tournaments.is_empty());
+        assert_eq!(archive.archived.len(), 1);
+        assert_eq!(archive.archived[0].winner.as_deref(), Some("Mario"));
+        let opened = tab(&pool, Tab::Archive, Some(won)).await;
+        assert_eq!(names(&opened), ["Won Cup"]);
+        assert_eq!(opened.archived.len(), 1);
+    }
 }

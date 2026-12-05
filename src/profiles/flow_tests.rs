@@ -2430,6 +2430,66 @@ async fn the_launcher_shows_the_newest_message_until_it_ends_or_goes(pool: PgPoo
 }
 
 #[sqlx::test]
+async fn a_hidden_tournament_is_gone_from_the_game(pool: PgPool) {
+    use super::tournaments::{bracket::Format, store};
+
+    let world = World::new(pool);
+    let rule_set = super::rules::list(&world.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|set| set.name == "Competitive")
+        .unwrap();
+    let id = store::create(
+        &world.pool,
+        &store::NewTournament {
+            name: "Test Cup".into(),
+            organizer: None,
+            format: Format::Single,
+            rule_set,
+            best_of: 3,
+            semifinals_best_of: 3,
+            finals_best_of: 5,
+            max_entrants: None,
+            registration_ends_at: None,
+            starts_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let uri = format!("/api/v1/tournaments/{id}");
+    let names = |listed: &Value| -> Vec<String> {
+        listed["tournaments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tournament| tournament["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    store::cancel(&world.pool, id).await.unwrap().unwrap();
+    store::hide(&world.pool, id, true).await.unwrap().unwrap();
+    let (_, listed) = world
+        .send("GET", "/api/v1/tournaments", "", Value::Null)
+        .await;
+    assert!(names(&listed).is_empty());
+    let (status, _) = world.send("GET", &uri, "", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    store::hide(&world.pool, id, false).await.unwrap().unwrap();
+    let (_, listed) = world
+        .send("GET", "/api/v1/tournaments", "", Value::Null)
+        .await;
+    assert_eq!(names(&listed), ["Test Cup"]);
+    // The game is never told it was hidden.
+    assert!(listed["tournaments"][0].get("hidden_at").is_none());
+    let (status, page) = world.send("GET", &uri, "", Value::Null).await;
+    assert_eq!(
+        (status, &page["tournament"]["state"]),
+        (StatusCode::OK, &json!("cancelled"))
+    );
+}
+
+#[sqlx::test]
 async fn a_tournament_set_from_join_to_ready(pool: PgPool) {
     use super::tournaments::{bracket::Format, store};
 

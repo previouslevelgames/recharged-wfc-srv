@@ -232,6 +232,15 @@ pub(crate) fn router(
             "/admin/api/tournaments/{id}/cancel",
             post(tournaments::cancel),
         )
+        .route("/admin/api/tournaments/{id}/hide", post(tournaments::hide))
+        .route(
+            "/admin/api/tournaments/{id}/archive",
+            post(tournaments::archive),
+        )
+        .route(
+            "/admin/api/tournaments/{id}/settings",
+            post(tournaments::update),
+        )
         .route(
             "/admin/api/tournaments/{id}/delete",
             post(tournaments::arm_delete),
@@ -951,6 +960,7 @@ async fn api_tournaments(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
     headers: HeaderMap,
+    Query(query): Query<tournaments::Query>,
 ) -> Response {
     let streams = state.streams.clone();
     let live = move |match_id| {
@@ -959,7 +969,7 @@ async fn api_tournaments(
             .is_some_and(|streams| streams.live(match_id))
     };
     state
-        .page_data(&jar, &headers, tournaments::read(&state.pool, live))
+        .page_data(&jar, &headers, tournaments::read(&state.pool, &query, live))
         .await
 }
 

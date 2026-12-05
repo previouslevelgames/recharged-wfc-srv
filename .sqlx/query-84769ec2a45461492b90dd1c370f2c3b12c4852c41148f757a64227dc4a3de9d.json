@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tournaments\n         SET archived_at = CASE WHEN $2 THEN coalesce(archived_at, now()) END,\n             hidden_at = CASE WHEN $2 THEN coalesce(hidden_at, now()) ELSE hidden_at END\n         WHERE tournament_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84769ec2a45461492b90dd1c370f2c3b12c4852c41148f757a64227dc4a3de9d"
+}

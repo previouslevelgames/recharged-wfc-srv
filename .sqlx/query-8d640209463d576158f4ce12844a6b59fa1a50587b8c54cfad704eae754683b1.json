@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tournaments\n         SET name = $2, format = $3, rule_set = coalesce($4, rule_set),\n             rules = coalesce($5, rules), best_of = $6, semifinals_best_of = $7,\n             finals_best_of = $8, max_entrants = $9, registration_ends_at = $10,\n             starts_at = $11\n         WHERE tournament_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8d640209463d576158f4ce12844a6b59fa1a50587b8c54cfad704eae754683b1"
+}

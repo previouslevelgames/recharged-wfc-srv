@@ -113,9 +113,9 @@ then has a `place` (players out in the same round share one).
 
 | Route | |
 |---|---|
-| `GET /api/v1/tournaments` | `{"tournaments": [...]}`: open for entries or running, the newest first, then the last 10 that ended. With a session, each says whether the player `joined`, and their `place` once it ended (`null` before). |
-| `GET /api/v1/tournaments/<id>` | `{"tournament", "entrants", "sets", "me", "poll_interval"}`: the tournament, its entrants (`player`, `seed`, `dropped`, `place`), its sets in the bracket's order (`id`, `index`, `side`, `round`, `position`, `games`, `state`, `home`, `away`, `winner`, `decided_by`, `home_wins`, `away_wins`, `match`, `game_home` (who plays at home in its next game while it is `ready` or `playing`), `played` (the games it played, in their order: `home_captain`, `away_captain`, `home_score`, `away_score`, `stadium`, `interrupted`, `home_stats` and `away_stats` (each team's stats as a [report](profiles.md#results) has them, `null` when no report of the game had them), from its home player's report of each finished match, else its away player's; a game's stats from the other report when that one has none), and `from`, where its two players come from: `{"seed": n}` (from 0; past the entrants, a bye), `{"winner": <set id>}` or `{"loser": <set id>}`; players by id), and with a session `me`: `{"player", "entrant", "eligible", "reason", "dropped", "place", "set"}`, `set` being the player's set to play now (else the next one waiting). Ask again after `poll_interval` seconds while the page is open. |
-| `POST /api/v1/tournaments/<id>/join` | Join one open for entries: its page as above. 409 when it is full, its entries closed (`registration_ends_at`), it is running or the player is in it. |
+| `GET /api/v1/tournaments` | `{"tournaments": [...]}`: open for entries or running, the newest first, then the last 10 that ended; no draft, and none an admin hid (see "Drafts, hiding and the archive"). With a session, each says whether the player `joined`, and their `place` once it ended (`null` before). |
+| `GET /api/v1/tournaments/<id>` | `{"tournament", "entrants", "sets", "me", "poll_interval"}`: the tournament, its entrants (`player`, `seed`, `dropped`, `place`), its sets in the bracket's order (`id`, `index`, `side`, `round`, `position`, `games`, `state`, `home`, `away`, `winner`, `decided_by`, `home_wins`, `away_wins`, `match`, `game_home` (who plays at home in its next game while it is `ready` or `playing`), `played` (the games it played, in their order: `home_captain`, `away_captain`, `home_score`, `away_score`, `stadium`, `interrupted`, `home_stats` and `away_stats` (each team's stats as a [report](profiles.md#results) has them, `null` when no report of the game had them), from its home player's report of each finished match, else its away player's; a game's stats from the other report when that one has none), and `from`, where its two players come from: `{"seed": n}` (from 0; past the entrants, a bye), `{"winner": <set id>}` or `{"loser": <set id>}`; players by id), and with a session `me`: `{"player", "entrant", "eligible", "reason", "dropped", "place", "set"}`, `set` being the player's set to play now (else the next one waiting). Ask again after `poll_interval` seconds while the page is open. `404` for a draft or one an admin hid. |
+| `POST /api/v1/tournaments/<id>/join` | Join one open for entries: its page as above. 404 for a draft; 409 when it is full, its entries closed (`registration_ends_at`), it is running or the player is in it. |
 | `DELETE /api/v1/tournaments/<id>/join` | Leave: before the start, out of it; once it runs, the player gives up (see "Sets"). |
 | `POST /api/v1/tournaments/<id>/sets/<set>/ready` | `{"ready": true}` or `false`: READY for the player's set, or taken back. `{"match": …}`, the set's match as `GET /api/v1/matches/current` shows it, or `null` for a READY taken back before there was one. 404 for a set not the player's, 409 for a set not to be played, a READY before the tournament's `starts_at`, or a player with another match. |
 
@@ -131,33 +131,61 @@ from: `{"stadium", "seconds", "home": "you" | "opponent", "you":
 
 ## The admin page
 
-`/admin/tournaments` lists them like `GET /api/v1/tournaments`, with each
-one's entrants and sets (each with its `from` and `played`, as on the
-tournament's page). The sets are drawn as the bracket, laid out as the
-game's own: the rounds in columns, the losers' or the ash bracket below, a
-line from each set to the one its winner goes to. A set opened shows its
-players, its games, its players' matches on the Matches page (`online`) and
-the organizer's decisions. A set whose two players are known and that is to
-be played (`watchable`) has an eye on its card's corner and **Watch** and
-**Watch (file)** in it: they watch the whole set, from before its first game
-on (see "Watching a set"); the card and the eye are red while one of its
-games streams (`live`). Once the set is over and recorded, a green replay
-button takes the eye's place, and **Replay** and **Replay (file)** the
-buttons': they play its games again (`recorded`: how many). An admin makes one (`POST /admin/api/tournaments`
-with `name`, `format`, `rule_set` (an id), `best_of`, `semifinals_best_of`,
-`finals_best_of`, `max_entrants`, `registration_ends_at`, `starts_at`), starts it (`POST …/<id>/start` with `{"seeding":
-"joined"}`, `"shuffled"` or the players' ids in seed order), calls it off
-(`POST …/<id>/cancel`), disqualifies an entrant (`POST
-…/<id>/entrants/<player>/drop`), and decides a set (`POST
-…/<id>/sets/<set>/decide` with `{"winner": <player id>}`, or `null` to have
-it played again), enters players (`POST …/<id>/entrants` with `{"players":
-[...]}`, see "Entering players": each line answers `{"line", "outcome",
-"name", "message"}`, `outcome` being `joined`, `invited` (waits for their
-first sign-in), `already`, `unknown`, `ambiguous` (more than one has the
-name: give the id) or `refused` (it is full)) and takes back one still
-waiting (`DELETE …/<id>/invites/<discord id>`). A finished set can be changed until a set after it has a
-result; calling off a tournament ends its open matches, and nobody plays its
-sets not played yet.
+`/admin/tournaments` has four tabs (`GET /admin/api/tournaments?tab=`, with
+`counts`, how many each has):
+
+| Tab | |
+|---|---|
+| `live` (the default) | In the game: open for entries or running, the running ones first |
+| `drafts` | Taking entries, not in the game yet (see "Drafts, hiding and the archive"), the newest first |
+| `ended` | Finished or called off, in the game or hidden from it, the last ended first |
+| `archive` | Kept as records: a line each (`archived`, with its `winner`), the last archived first; `&open=<id>` adds that one's full card |
+
+A tab's tournaments come with their entrants and sets (each with its `from`
+and `played`, as on the tournament's page). The sets are drawn as the
+bracket, laid out as the game's own: the rounds in columns, the losers' or
+the ash bracket below, a line from each set to the one its winner goes to. A
+set opened shows its players, its games, its players' matches on the
+Matches page (`online`) and the organizer's decisions. A set whose two
+players are known and that is to be played (`watchable`) has an eye on its
+card's corner and **Watch** and **Watch (file)** in it: they watch the whole
+set, from before its first game on (see "Watching a set"); the card and the
+eye are red while one of its games streams (`live`). Once the set is over
+and recorded, a green replay button takes the eye's place, and **Replay**
+and **Replay (file)** the buttons': they play its games again (`recorded`:
+how many).
+
+An admin makes one, a draft (`POST /admin/api/tournaments` with `name`,
+`format`, `rule_set` (an id), `best_of`, `semifinals_best_of`,
+`finals_best_of`, `max_entrants`, `registration_ends_at`, `starts_at`),
+changes its settings until it starts (**Edit…**: `POST …/<id>/settings`
+with the same fields; `rule_set` `null` keeps its rules, as a rule set may
+have changed since they were copied; 409 once it runs, or for a
+`max_entrants` below its entrants and those still waiting), publishes it
+(**Publish**: `POST …/<id>/hide` with `{"hidden": false}`), starts it (`POST
+…/<id>/start` with `{"seeding": "joined"}`, `"shuffled"` or the players' ids
+in seed order; 409 for a draft), calls it off (`POST …/<id>/cancel`),
+disqualifies an entrant (`POST …/<id>/entrants/<player>/drop`), and decides
+a set (`POST …/<id>/sets/<set>/decide` with `{"winner": <player id>}`, or
+`null` to have it played again), enters players (`POST …/<id>/entrants`
+with `{"players": [...]}`, see "Entering players": each line answers
+`{"line", "outcome", "name", "message"}`, `outcome` being `joined`,
+`invited` (waits for their first sign-in), `already`, `unknown`, `ambiguous`
+(more than one has the name: give the id) or `refused` (it is full)) and
+takes back one still waiting (`DELETE …/<id>/invites/<discord id>`). A
+finished set can be changed until a set after it has a result; calling off a
+tournament ends its open matches, and nobody plays its sets not played yet.
+
+The rarer actions sit in the menu at the end of a tournament's head, by
+where it is:
+
+| It is | Its menu |
+|---|---|
+| A draft | **Edit…**, **Archive**, **Delete…** |
+| Open for entries | **Edit…**, **Unpublish** (back to the drafts; its entrants stay), **Call off…**, **Delete…** |
+| Running | **Call off…**, **Delete…** |
+| Over | **Hide from the game** or **Show in the game again**, **Archive**, **Delete…** |
+| Archived | **Unarchive**, **Delete…** |
 
 While it takes entries the page lists its entrants in the seeds the admin
 gives them: each row's arrows move a player a seed up or down (the order
@@ -167,9 +195,38 @@ and **Start shuffled** at random. **Add players** enters players by their
 Discord accounts, one per line; those still waiting for their first sign-in
 are listed under the entrants, each with Remove.
 
+### Drafts, hiding and the archive
+
+Two switches decide where a tournament is: `hidden_at` (the game doesn't
+show it, since then; null while it does) and `archived_at` (kept as a
+record, since then). Hidden, a tournament is out of the game:
+`GET /api/v1/tournaments` doesn't list it, its page and joining answer
+`404`, and the last 10 that ended are counted without it. Everything else
+stays: its entrants' places, its sets with their recordings and Watch, the
+matches played as its games with their replays and stats.
+
+- **A draft** is a tournament taking entries that is hidden: a new one
+  starts as one, so it can be set up (its settings, its players entered here)
+  before the game shows it. It can't be started. **Publish** (`POST
+  /admin/api/tournaments/<id>/hide` with `{"hidden": false}`) puts it in the
+  game, open for entries; **Unpublish** (`{"hidden": true}`) takes one open
+  for entries back to the drafts, its entrants staying in.
+- **One running** is never hidden (409), as its players have sets to play.
+- **One over** (finished or called off) is hidden with **Hide from the game**
+  and shown again with **Show in the game again**: it is listed once more if
+  it is among the last 10 that ended.
+- **The archive** keeps a draft or one that is over as a record, off the
+  active tabs: **Archive** (`POST …/<id>/archive` with `{"archived": true}`;
+  409 for one running or open for entries in the game) hides it too.
+  **Unarchive** (`{"archived": false}`) brings it back to the drafts or the
+  ended ones, still hidden: showing it again is a step of its own. Nothing
+  archives by itself. Its card on the archive tab shows it as it was,
+  without its tools, and the server refuses its settings, new entrants and
+  showing it (409) until it is unarchived; **Delete…** still removes it.
+
 ### Deleting a tournament
 
-**Delete…** on a tournament's card removes it as if it had never been made,
+**Delete…** in a tournament's menu removes it as if it had never been made,
 for one made to try something out: its settings, entrants and invites, its
 sets with their recordings, the matches its players were paired for with
 their reports, and the online matches played as its games (as its sets count
