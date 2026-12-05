@@ -18,6 +18,7 @@ use tracing::info;
 
 use super::{
     ProfilesState, chat, database_error, friends, json_error,
+    mariostrikers::{self, Look, RankedProfile},
     matches::{self, Game, Match, Refusal},
     mii_sign_in::{ClientAddress, MAX_NAME},
     miis,
@@ -459,7 +460,9 @@ pub(super) async fn search_players(
 /// "mariostrikers.gg"): `{"mariostrikers": null}` for a player without
 /// Discord or a profile there, a profile of nobody, and until the site
 /// answered. One of the player's own profiles also has its RANKED ticket
-/// (`ranked_ticket`, "RANKED tickets"), once its ELO is known.
+/// (`ranked_ticket`, "RANKED tickets"), once its ELO is known; where RANKED
+/// needs Discord, a Discord player the site has no profile for gets
+/// `"ranked_blocked": "mariostrikers_profile"` instead.
 pub(super) async fn profile_standing(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -474,19 +477,30 @@ pub(super) async fn profile_standing(
         Err(error) => return database_error(error),
     };
     // Without Discord, no ELO: known.
-    let (standing, known) = discord_id
+    let look = discord_id
         .as_deref()
-        .map_or((None, true), super::mariostrikers::standing_known);
+        .map(mariostrikers::look)
+        .unwrap_or_else(|| Look {
+            standing: None,
+            known: true,
+            ranked: RankedProfile::Ready,
+        });
     let own = match players::wfc_profiles(&state.pool, player.id).await {
         Ok(profiles) => profiles
             .iter()
             .any(|profile| profile.profile_id == profile_id),
         Err(error) => return database_error(error),
     };
-    let mut body = json!({ "mariostrikers": standing });
-    if own && known {
-        let elo = standing.as_ref().and_then(|standing| standing.elo);
-        body["ranked_ticket"] = state.ranked_ticket(profile_id, elo);
+    let mut body = json!({ "mariostrikers": look.standing });
+    if own && look.known {
+        if look.ranked == RankedProfile::Missing && state.config.ranked_discord_only() {
+            // The site would not rate the player's RANKED results: no ticket,
+            // so their game doesn't search ("RANKED needs Discord").
+            body["ranked_blocked"] = json!("mariostrikers_profile");
+        } else {
+            let elo = look.standing.as_ref().and_then(|standing| standing.elo);
+            body["ranked_ticket"] = state.ranked_ticket(profile_id, elo);
+        }
     }
     Json(body).into_response()
 }

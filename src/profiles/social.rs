@@ -122,12 +122,32 @@ pub(super) async fn discord_token(
         );
     }
     info!(target: "profiles", player_id = player.id, grant = grant_name, "Discord SDK tokens");
-    // A Discord player who signed in before mariostrikers.gg knew our
-    // application gets their profile there now, at the launcher's next start.
-    if let Some(account) = account.filter(|account| signed_in_with.as_ref() == Some(account))
-        && let Some(token) = tokens.identifying_token()
-    {
-        mariostrikers::link(&account, token);
+    // A Discord player whose login never reached mariostrikers.gg (they signed
+    // in before it knew our application, or it failed) gets their profile
+    // there now, at the launcher's next start. A refresh's tokens don't name
+    // their account: Discord's user endpoint does, in the background.
+    if let (Some(signed_in_with), Some(token)) = (signed_in_with, tokens.identifying_token()) {
+        match account {
+            Some(account) if account == signed_in_with => mariostrikers::link(&account, token),
+            None if mariostrikers::wants_login(&signed_in_with) => {
+                let (state, player_id) = (state.clone(), player.id);
+                tokio::spawn(async move {
+                    let client = state.config.discord.as_ref().expect("checked above");
+                    match discord::account(&state.http, client, &token).await {
+                        Ok(found) if found.id == signed_in_with => {
+                            mariostrikers::link(&found.id, token);
+                        }
+                        Ok(_) => {
+                            info!(target: "profiles", player_id, "Discord SDK tokens for another account: no mariostrikers.gg login");
+                        }
+                        Err(error) => {
+                            warn!(target: "profiles", player_id, %error, "no mariostrikers.gg login: Discord did not say whose the tokens are");
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
     }
     Json(tokens).into_response()
 }
