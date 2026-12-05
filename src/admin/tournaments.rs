@@ -15,13 +15,14 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
-use super::{AdminState, error};
+use super::{AdminState, error, maintenance::Operation};
 use crate::profiles::{
     mariostrikers::ladder,
     player_names,
     rules::{self, RuleSet},
     tournaments::{
         bracket::{Format, MAX_ENTRANTS},
+        deletion,
         store::{
             self, Entered, Entrant, Invite, NewTournament, PlayedGame, Refusal, Seeding, Set,
             Tournament,
@@ -369,6 +370,80 @@ pub async fn cancel(
     applied(&state, store::cancel(&state.pool, id).await, || {
         info!(target: "admin", %email, id, "tournament called off");
     })
+}
+
+/// `POST /admin/api/tournaments/<id>/delete`: the first ask of deleting a
+/// tournament with everything of it (docs/tournaments.md, "Deleting a
+/// tournament"): what it would remove, the phrase to type and the token for
+/// the second ask; or why it can't be.
+pub async fn arm_delete(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match deletion::plan(&state.pool, id).await {
+        Ok(Ok(plan)) => {
+            info!(target: "admin", %email, id, "tournament deletion asked");
+            let operation = Operation::DeleteTournament { id };
+            Json(state.confirmations.arm(operation, &email, plan)).into_response()
+        }
+        Ok(Err(deletion::NOT_FOUND)) => error(StatusCode::NOT_FOUND, deletion::NOT_FOUND),
+        Ok(Err(refusal)) => error(StatusCode::CONFLICT, refusal),
+        Err(failure) => database(failure),
+    }
+}
+
+/// The second ask: the first ask's token and the phrase typed out.
+#[derive(Deserialize)]
+pub struct DeleteConfirmation {
+    token: String,
+    phrase: String,
+}
+
+/// `POST /admin/api/tournaments/<id>/delete/confirm`: deletes it, as
+/// [`arm_delete`] listed. Its open matches' pairings end and its replay
+/// files go.
+pub async fn delete(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(confirmation): Json<DeleteConfirmation>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    let operation = Operation::DeleteTournament { id };
+    if let Err(refusal) =
+        state
+            .confirmations
+            .confirm(operation, &email, &confirmation.token, &confirmation.phrase)
+    {
+        return super::refused(operation, refusal);
+    }
+    match deletion::delete(&state.pool, id).await {
+        Ok(Ok(deleted)) => {
+            state.pairings.end_all(deleted.called_off);
+            if let Some(replays) = &state.replays {
+                replays.forget(deleted.replay_files).await;
+            }
+            let gone = &deleted.deletion;
+            warn!(target: "admin", %email, id, name = %gone.name, state = %gone.state,
+                  entrants = gone.entrants, invites = gone.invites, sets = gone.sets,
+                  matches = gone.matches, online_matches = gone.online_matches,
+                  replays = gone.replays, "tournament deleted");
+            Json(deleted.deletion).into_response()
+        }
+        Ok(Err(deletion::NOT_FOUND)) => error(StatusCode::NOT_FOUND, deletion::NOT_FOUND),
+        Ok(Err(refusal)) => error(StatusCode::CONFLICT, refusal),
+        Err(failure) => database(failure),
+    }
 }
 
 /// `POST /admin/api/tournaments/<id>/entrants/<player>/drop`: disqualifies

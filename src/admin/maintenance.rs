@@ -238,6 +238,10 @@ pub enum Operation {
     DeletePlayer {
         profile_id: i32,
     },
+    /// A tournament deleted with everything of it (Tournaments).
+    DeleteTournament {
+        id: i64,
+    },
 }
 
 impl Operation {
@@ -247,6 +251,7 @@ impl Operation {
             Self::WipeLeaderboards => "wipe all leaderboards",
             Self::MergePlayers { .. } => "merge these players",
             Self::DeletePlayer { .. } => "delete and ban this player",
+            Self::DeleteTournament { .. } => "delete this tournament",
         }
     }
 }

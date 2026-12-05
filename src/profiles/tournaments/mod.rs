@@ -3,6 +3,7 @@
 //! who signed in with Discord.
 
 pub mod bracket;
+pub mod deletion;
 pub mod routes;
 #[cfg(test)]
 mod samples;
