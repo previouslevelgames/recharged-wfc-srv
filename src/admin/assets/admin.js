@@ -3164,6 +3164,8 @@ function renderStats(data) {
   const counted = 'games that ended normally';
   const periodMax = Math.max(0, ...content.periods.map((period) => period.games));
   const teams = 2 * games;
+  const played = content.played;
+  const all = (key) => played.reduce((sum, mode) => sum + mode[key], 0);
 
   return [
     content.keeps_replays
@@ -3186,6 +3188,24 @@ function renderStats(data) {
       tile('Profiles', count(totals.profiles), 'WFC profiles that played them'),
       tile('Goals', perOne(totals.goals, games, 2), 'A game, both teams'),
       tile('Length', games ? duration(totals.seconds / games) : '—', 'A game on average, overtime included'),
+    ),
+    card(
+      'Ranked and friends',
+      'Sets begun in this span that played a game, and their games, whatever the mode shown: every game the match reports name counts, with stats or not',
+      table(
+        [
+          { label: 'Mode', cell: (row) => ({ ranked: 'Ranked', friends: 'Friends' })[row.mode] || row.mode },
+          { label: 'Sets', num: true, cell: (row) => integer.format(row.sets) },
+          { label: 'Of all sets', num: true, cell: (row) => share(row.sets, all('sets')) },
+          { label: 'Games', num: true, cell: (row) => integer.format(row.games) },
+          { label: 'Of all games', num: true, cell: (row) => share(row.games, all('games')) },
+          { label: 'Games a set', num: true, cell: (row) => perOne(row.games, row.sets) },
+          { label: 'Time played', num: true, cell: (row) => (row.seconds ? duration(row.seconds) : '—') },
+          { label: 'Of all time', num: true, cell: (row) => share(row.seconds, all('seconds')) },
+        ],
+        all('sets') ? played : [],
+        'No sets begun in this span.',
+      ),
     ),
     card(
       'Periods',
@@ -3521,6 +3541,92 @@ async function tournamentAction(id, method, path, body, confirmText) {
   }
 }
 
+/** Deleting a tournament with everything of it (docs/tournaments.md,
+ * "Deleting a tournament"), in two asks: Delete… arms it on the server, which
+ * says what goes, then the dialog sends back its token with the phrase typed
+ * out. The dialog stays out of the polled page, so typing survives each
+ * refresh; once done it says what went, as the card is gone. */
+const tournamentDeletion = {
+  dialog: null,
+
+  async ask(tournament) {
+    const status = document.getElementById(`tournament-status-${tournament.id}`);
+    try {
+      const asked = await send('POST', `/admin/api/tournaments/${tournament.id}/delete`);
+      if (status) setStatus(status, '');
+      this.open(tournament, asked);
+    } catch (error) {
+      if (status) setStatus(status, error.message, 'critical');
+    }
+  },
+
+  show(...children) {
+    if (!this.dialog) {
+      this.dialog = h('dialog', { class: 'confirm', 'aria-labelledby': 'tournament-delete-title' });
+      document.body.append(this.dialog);
+    }
+    this.dialog.replaceChildren(h('form', { method: 'dialog' }, ...children));
+    if (!this.dialog.open) this.dialog.showModal();
+  },
+
+  open(tournament, asked) {
+    const { phrase, expires_at: expiresAt, impact, token } = asked;
+    const input = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const confirm = h('button', { class: 'button destroy', type: 'submit', disabled: true }, 'Delete tournament');
+    const status = h('span', { class: 'editor-status', role: 'status' });
+    input.addEventListener('input', () => {
+      confirm.disabled = input.value.trim() !== phrase;
+    });
+    confirm.addEventListener('click', async (event) => {
+      event.preventDefault();
+      confirm.disabled = true;
+      try {
+        const deleted = await send('POST', `/admin/api/tournaments/${tournament.id}/delete/confirm`, { token, phrase: input.value.trim() });
+        this.done(deleted);
+      } catch (error) {
+        setStatus(status, `${error.message}`, 'critical');
+      }
+      poll();
+    });
+    const format = FORMAT_NAMES[tournament.format] || tournament.format;
+    const waiting = impact.invites ? [' and ', plural(impact.invites, 'Discord account', 'Discord accounts'), ' still waiting for a first sign-in'] : null;
+    const kept = impact.replays ? [' (', plural(impact.replays, 'replay file', 'replay files'), ')'] : null;
+    this.show(
+      h('h2', { id: 'tournament-delete-title' }, `Delete ${impact.name}?`),
+      h('p', null, 'It goes with everything of it, as if it had never been made:'),
+      h('ul', null,
+        h('li', null, `its settings: ${format}, ${tournament.rule_set}, best of ${tournament.best_of} (semifinals ${tournament.semifinals_best_of}, finals ${tournament.finals_best_of}), its schedule`),
+        h('li', null, plural(impact.entrants, 'entrant', 'entrants'), waiting),
+        impact.sets ? h('li', null, plural(impact.sets, 'set', 'sets'), ' of its bracket, with their results and recordings') : null,
+        impact.matches ? h('li', null, plural(impact.matches, 'match', 'matches'), ' its players were paired for, with what their games reported', impact.open ? ` (${integer.format(impact.open)} still open: their launchers stop waiting)` : null) : null,
+        impact.online_matches ? h('li', null, plural(impact.online_matches, 'online match', 'online matches'), ' played as its games, with their replays', kept, ' and stats: gone from the Matches page and the players’ records') : null,
+      ),
+      h('p', null, 'The players stay, and so do the games they played outside it.'),
+      impact.state === 'running' ? warningNote('It is running: ', 'it vanishes for its players at once.') : null,
+      warningNote('This cannot be undone.'),
+      h('label', { class: 'editor-field' }, h('span', null, 'Type ', h('code', null, phrase), ' to confirm'), input),
+      h('p', { class: 'confirm-expires' }, `This confirmation expires at ${clock.format(new Date(expiresAt))}.`),
+      h('div', { class: 'editor-actions' }, status, h('button', { class: 'button', type: 'button', onclick: () => this.dialog.close() }, 'Cancel'), confirm),
+    );
+    input.focus();
+  },
+
+  /** What went, in the dialog: the card is gone with the tournament. */
+  done(deleted) {
+    const went = [
+      plural(deleted.entrants, 'entrant', 'entrants'),
+      plural(deleted.sets, 'set', 'sets'),
+      plural(deleted.matches, 'match', 'matches'),
+      plural(deleted.online_matches, 'online match', 'online matches'),
+    ].join(', ');
+    this.show(
+      h('h2', { id: 'tournament-delete-title' }, `${deleted.name} is deleted`),
+      h('p', null, `It went with ${went}${deleted.replays ? ` and ${plural(deleted.replays, 'replay file', 'replay files')}` : ''}.`),
+      h('div', { class: 'editor-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Close')),
+    );
+  },
+};
+
 // The seeds an admin gives the entrants of a tournament in registration, by
 // tournament id: its players' ids, best seed first. Kept across polls until
 // the page is left.
@@ -3683,6 +3789,7 @@ function renderTournament(tournament) {
       ),
     ['registration', 'running'].includes(tournament.state) &&
       h('button', { class: 'button danger', type: 'button', onclick: () => tournamentAction(tournament.id, 'POST', `${base}/cancel`, null, `Call ${tournament.name} off? Its open matches end.`) }, 'Call off'),
+    h('button', { class: 'button danger', type: 'button', onclick: () => tournamentDeletion.ask(tournament) }, 'Delete…'),
     h('span', { class: 'editor-status', id: `tournament-status-${tournament.id}`, role: 'status' }),
   ];
   const format = FORMAT_NAMES[tournament.format] || tournament.format;

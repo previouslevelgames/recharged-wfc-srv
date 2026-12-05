@@ -554,10 +554,14 @@ token once to the site (`POST /players`), which asks Discord whose it is and
 finds the account's profile or makes one with its name. The token is not kept,
 and nothing waits for the answer; until the site has registered Recharged's
 Discord application, the site says no and the log says so. A Discord player
-who signed in before gets theirs when their launcher next trades its Discord
-tokens (see "Discord friends"): the server passes that access token on too,
-when it has `identify` (a sign-in's authorization: the SDK's own asks for
-presence only), once a run for each account. With
+who signed in before, or whose login failed, gets theirs when their launcher
+next trades its Discord tokens (see "Discord friends"): the server passes that
+access token on too, when it has `identify` (a sign-in's authorization: the
+SDK's own asks for presence only), once a run for each account the site may
+lack a profile for, and again at the next trade after a login that failed. A
+refresh token's answer doesn't name its account (Discord sends the OpenID
+token for a code only), so the server asks Discord's user endpoint whose the
+token is first. With
 `MARIOSTRIKERS_API_KEY`, the key of the site's Recharged API, every player
 the launcher and the game get has
 
@@ -598,7 +602,11 @@ rows show its opponent's rank and title by it, as the draft knows the
 opponent only by their WFC profile. `null` as above, and for a profile of
 nobody. For one of the asking player's own profiles it also has
 `"ranked_ticket": {"ticket": "<base64>", "key": "<base64>"}` (see "RANKED
-tickets"), from 1.3.17.
+tickets"), from 1.3.17. Where RANKED needs Discord, a Discord player the
+site has no profile for (it answered 404) gets
+`"ranked_blocked": "mariostrikers_profile"` instead of a ticket, from 1.3.20:
+the site would not rate their RANKED results, so their game doesn't search
+(see "RANKED needs Discord").
 
 ## Friend codes
 
@@ -1011,11 +1019,17 @@ games don't count on the RANKED boards ([gamestats2.md](gamestats2.md),
 With Discord sign-in, RANKED outside a set is for Discord players: a ranked
 search by a game in no set lists only the games whose WFC profile plays for a
 player who signed in with Discord (`player_wfc_profiles`), and a game whose
-player has none finds nobody. A test player counts while test sign-in is on.
+player has none finds nobody. With `MARIOSTRIKERS_API_KEY` the player also
+needs their profile on mariostrikers.gg, which rates the RANKED results (see
+"mariostrikers.gg"): a game whose Discord player the site has no profile for,
+or has not answered for yet, is left out the same way, until a login reaches
+the site. While the site fails before its first answer for a player, RANKED
+goes on. A test player counts while test sign-in is on.
 The games of a set meet as above, whoever their players are, and a lookup of
 one host (a friend's game) is no search. The server browser's log and
-`/admin`'s activity say "has no Discord, which RANKED needs" for a game left
-out so. `RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
+`/admin`'s activity say "has no Discord, which RANKED needs", or "has no
+mariostrikers.gg profile (yet)", for a game left out so.
+`RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
 
 ### RANKED tickets
 

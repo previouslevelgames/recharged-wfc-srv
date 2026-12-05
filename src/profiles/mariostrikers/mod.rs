@@ -14,7 +14,8 @@
 //! they have or a new one ([`log_in`]): the server passes the login's access
 //! token on to the site once, which asks Discord whose it is. A player who
 //! signed in before gets theirs when their launcher next trades its Discord
-//! tokens ([`link`]).
+//! tokens ([`link`]). Where RANKED needs Discord, it needs that profile too
+//! ([`ranked_profile`]): the site rates RANKED results by it.
 //!
 //! The season's whole ladder comes from the site's public leaderboard
 //! ([`ladder`]). RANKED results go to the site while an owner has them
@@ -170,10 +171,15 @@ struct SiteError {
 
 /// A player's standing as asked.
 struct Kept {
-    /// None: no profile there.
+    /// None: no profile there, or nothing to show of it.
     standing: Option<Standing>,
-    /// When the site gave it.
+    /// The site has a profile for the account: it answered with one, or
+    /// took its login.
+    profile: bool,
+    /// When the site gave the standing.
     answered: Option<Instant>,
+    /// When the site last took the account's login.
+    logged_in: Option<Instant>,
     /// When it is asked again.
     until: Instant,
     /// An ask is on its way.
@@ -181,6 +187,44 @@ struct Kept {
     /// The site failed before its first answer: none counts as known (no
     /// profile there) until it answers, so a RANKED ticket says no ELO.
     failed: bool,
+}
+
+impl Kept {
+    /// Nothing known yet, asked from `now`.
+    fn new(now: Instant) -> Self {
+        Self {
+            standing: None,
+            profile: false,
+            answered: None,
+            logged_in: None,
+            until: now,
+            asking: false,
+            failed: false,
+        }
+    }
+
+    fn ranked_profile(&self) -> RankedProfile {
+        if self.profile || (self.answered.is_none() && self.failed) {
+            RankedProfile::Ready
+        } else if self.answered.is_some() {
+            RankedProfile::Missing
+        } else {
+            RankedProfile::Unknown
+        }
+    }
+}
+
+/// Whether a Discord account may play RANKED as far as the site goes, where
+/// RANKED needs Discord (docs/profiles.md, "RANKED needs Discord").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankedProfile {
+    /// It has its profile there. Also without a key, and while the site has
+    /// failed before its first answer: RANKED goes on while the site is down.
+    Ready,
+    /// The site answered that it has no profile: no login reached it.
+    Missing,
+    /// The site has not answered yet (it is being asked).
+    Unknown,
 }
 
 #[derive(Default)]
@@ -265,21 +309,41 @@ pub fn ranked_finished() {
 /// The standing of the Discord account `discord_id` as kept, none without a
 /// key, before the first answer, or without a profile there.
 pub fn standing(discord_id: &str) -> Option<Standing> {
-    standing_known(discord_id).0
+    look(discord_id).standing
 }
 
-/// [`standing`], and whether it is known: false before the site's first
-/// answer for the account, when none means "not yet", not "no profile there".
-/// Without a key nobody has one, which is known.
-pub fn standing_known(discord_id: &str) -> (Option<Standing>, bool) {
+/// What is kept of a Discord account; asks the site again when that is
+/// missing or old.
+pub struct Look {
+    pub standing: Option<Standing>,
+    /// Whether the standing is known: false before the site's first answer
+    /// for the account, when none means "not yet", not "no profile there".
+    /// Without a key nobody has one, which is known.
+    pub known: bool,
+    pub ranked: RankedProfile,
+}
+
+/// [`Look`] of the Discord account `discord_id`.
+pub fn look(discord_id: &str) -> Look {
+    let nothing = Look {
+        standing: None,
+        known: true,
+        ranked: RankedProfile::Ready,
+    };
     // A Discord account id is digits, which go into the site's paths.
     if discord_id.is_empty() || !discord_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return (None, true);
+        return nothing;
     }
     match SITE.get() {
-        Some(site) => site.standing(discord_id),
-        None => (None, true),
+        Some(site) => site.look(discord_id),
+        None => nothing,
     }
+}
+
+/// Whether the Discord account `discord_id` may play RANKED as far as the
+/// site goes; asks the site when it has not yet.
+pub fn ranked_profile(discord_id: &str) -> RankedProfile {
+    look(discord_id).ranked
 }
 
 /// Gives the Discord account `discord_id`, which just signed in with `token`
@@ -294,22 +358,30 @@ pub fn log_in(discord_id: &str, token: AccessToken) {
     tokio::spawn(async move { site.log_in(discord_id, token).await });
 }
 
-/// [`log_in`] once a run for each Discord account: for the launcher's Discord
-/// tokens, which it trades at every start, so that a player who signed in
-/// before the site knew our application gets their profile too.
+/// [`log_in`] once a run for each Discord account the site has no profile
+/// for that we know of (again after a login that failed): for the launcher's
+/// Discord tokens, which it trades at every start, so that a player who
+/// signed in before the site knew our application gets their profile too.
 pub fn link(discord_id: &str, token: AccessToken) {
     let Some(site) = SITE.get() else {
         return;
     };
-    if site
-        .cache
-        .lock()
-        .unwrap()
-        .linked
-        .insert(discord_id.to_owned())
+    if site.wants_login(discord_id)
+        && site
+            .cache
+            .lock()
+            .unwrap()
+            .linked
+            .insert(discord_id.to_owned())
     {
         log_in(discord_id, token);
     }
+}
+
+/// Whether [`link`] would pass the Discord account `discord_id`'s token on:
+/// for a trade that has to ask Discord whose its token is first.
+pub fn wants_login(discord_id: &str) -> bool {
+    SITE.get().is_some_and(|site| site.wants_login(discord_id))
 }
 
 /// The ladder read after the standing has the newer ELO and rank: a minute
@@ -346,18 +418,19 @@ impl MarioStrikers {
         }
     }
 
-    /// The standing kept, and whether the site answered for it yet.
-    fn standing(&'static self, discord_id: &str) -> (Option<Standing>, bool) {
+    /// What is kept of `discord_id`; asks the site when it is missing or old.
+    fn look(&'static self, discord_id: &str) -> Look {
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
-        let (mut kept, answered, failed, ask) = match cache.players.get(discord_id) {
+        let (mut kept, answered, failed, ranked, ask) = match cache.players.get(discord_id) {
             Some(kept) => (
                 kept.standing.clone(),
                 kept.answered,
                 kept.failed,
+                kept.ranked_profile(),
                 !kept.asking && now >= kept.until,
             ),
-            None => (None, None, false, true),
+            None => (None, None, false, RankedProfile::Unknown, true),
         };
         if let (Some(standing), Some((ladder, read))) = (kept.as_mut(), &cache.ladder) {
             newer_from_ladder(standing, answered, ladder, *read, discord_id);
@@ -374,18 +447,30 @@ impl MarioStrikers {
         }
         if ask && cache.take_budget(now) {
             cache.make_room(now);
-            let entry = cache.players.entry(discord_id.to_owned()).or_insert(Kept {
-                standing: None,
-                answered: None,
-                until: now,
-                asking: false,
-                failed: false,
-            });
+            let entry = cache
+                .players
+                .entry(discord_id.to_owned())
+                .or_insert_with(|| Kept::new(now));
             entry.asking = true;
             let discord_id = discord_id.to_owned();
             tokio::spawn(async move { self.refresh(discord_id).await });
         }
-        (kept, answered.is_some() || failed)
+        Look {
+            standing: kept,
+            known: answered.is_some() || failed,
+            ranked,
+        }
+    }
+
+    /// Whether the site may lack a profile for `discord_id`, which no login
+    /// in this run reached yet.
+    fn wants_login(&self, discord_id: &str) -> bool {
+        let cache = self.cache.lock().unwrap();
+        !cache.linked.contains(discord_id)
+            && !cache
+                .players
+                .get(discord_id)
+                .is_some_and(|kept| kept.profile)
     }
 
     /// The site took a RANKED result of these players: their standings are
@@ -412,13 +497,7 @@ impl MarioStrikers {
                         cache
                             .players
                             .entry(discord_id.clone())
-                            .or_insert(Kept {
-                                standing: None,
-                                answered: None,
-                                until: now,
-                                asking: false,
-                                failed: false,
-                            })
+                            .or_insert_with(|| Kept::new(now))
                             .asking = true;
                     }
                     self.refresh(discord_id.clone()).await;
@@ -429,32 +508,39 @@ impl MarioStrikers {
 
     /// Asks the site for `discord_id`'s standing and keeps the answer.
     async fn refresh(&self, discord_id: String) {
+        let began = Instant::now();
         let answer = self.ask_standing(&discord_id).await;
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
         // On a failure, the standing kept until now stays.
-        let (kept, kept_answered) = cache
+        let kept = cache
             .players
-            .get(&discord_id)
-            .map_or((None, None), |kept| (kept.standing.clone(), kept.answered));
-        let failed = answer.is_err() && kept_answered.is_none();
-        let (standing, answered, until) = match answer {
-            Ok(Some(standing)) => (Some(standing), Some(now), now + FRESH),
-            Ok(None) => (None, Some(now), now + MISSING_FRESH),
+            .remove(&discord_id)
+            .unwrap_or_else(|| Kept::new(now));
+        // A login the site took while this ask was on its way made the
+        // profile the ask may not have found: asked again at the next look.
+        let logged_in_since = kept.logged_in.is_some_and(|at| at >= began);
+        let failed = answer.is_err() && kept.answered.is_none();
+        let (standing, profile, answered, until) = match answer {
+            Ok(Answer::Profile(standing)) => (standing, true, Some(now), now + FRESH),
+            Ok(Answer::NoProfile) if logged_in_since => (kept.standing, true, kept.answered, now),
+            Ok(Answer::NoProfile) => (None, false, Some(now), now + MISSING_FRESH),
             Err(Failure::Wait(wait)) => {
                 cache.paused_until = Some(now + wait);
-                (kept, kept_answered, now + wait)
+                (kept.standing, kept.profile, kept.answered, now + wait)
             }
             Err(Failure::Other(error)) => {
                 warn!("mariostrikers.gg: no standing for a player: {error}");
-                (kept, kept_answered, now + RETRY)
+                (kept.standing, kept.profile, kept.answered, now + RETRY)
             }
         };
         cache.players.insert(
             discord_id,
             Kept {
                 standing,
+                profile,
                 answered,
+                logged_in: kept.logged_in,
                 until,
                 asking: false,
                 failed,
@@ -462,11 +548,11 @@ impl MarioStrikers {
         );
     }
 
-    /// The standing, none without a profile.
-    async fn ask_standing(&self, discord_id: &str) -> Result<Option<Standing>, Failure> {
+    /// Whether the site has a profile for `discord_id`, and its standing.
+    async fn ask_standing(&self, discord_id: &str) -> Result<Answer, Failure> {
         let path = format!("api/recharged/v1/players/{discord_id}");
         let Some(PlayerAnswer { player }) = self.get(&path, true).await? else {
-            return Ok(None);
+            return Ok(Answer::NoProfile);
         };
         let mut standing = Standing::default();
         if let Some(rating) = player.msc_1v1 {
@@ -486,17 +572,34 @@ impl MarioStrikers {
         if standing.title.is_some() {
             standing.title_style = given(player.title_style);
         }
-        Ok((!standing.is_empty()).then_some(standing))
+        Ok(Answer::Profile((!standing.is_empty()).then_some(standing)))
     }
 
     async fn log_in(&self, discord_id: String, token: AccessToken) {
-        match self.post_player(&token).await {
+        let result = self.post_player(&token).await;
+        let now = Instant::now();
+        let mut cache = self.cache.lock().unwrap();
+        match result {
             Ok(created) => {
                 info!(created, "mariostrikers.gg: a Discord player logged in");
-                // Asked again from the next look: the profile may be new.
-                self.cache.lock().unwrap().players.remove(&discord_id);
+                cache.make_room(now);
+                let kept = cache
+                    .players
+                    .entry(discord_id)
+                    .or_insert_with(|| Kept::new(now));
+                kept.profile = true;
+                kept.logged_in = Some(now);
+                // The standing is asked again from the next look, and is not
+                // known until then: the profile may be new.
+                kept.answered = None;
+                kept.failed = false;
+                kept.until = now;
             }
-            Err(error) => warn!("mariostrikers.gg: a Discord player's login failed: {error}"),
+            Err(error) => {
+                warn!("mariostrikers.gg: a Discord player's login failed: {error}");
+                // The launcher's next trade tries again.
+                cache.linked.remove(&discord_id);
+            }
         }
     }
 
@@ -612,6 +715,14 @@ impl MarioStrikers {
     }
 }
 
+/// What the site says of a Discord account.
+enum Answer {
+    /// No profile there (404).
+    NoProfile,
+    /// Its profile, and its standing (none: nothing to show).
+    Profile(Option<Standing>),
+}
+
 enum Failure {
     /// The site asks to wait this long (429).
     Wait(Duration),
@@ -620,6 +731,10 @@ enum Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use tokio::sync::Semaphore;
+
     use super::*;
 
     #[test]
@@ -709,18 +824,24 @@ mod tests {
             },
             reqwest::Client::new(),
         );
-        let standing = site
-            .ask_standing(&discord_id)
-            .await
-            .ok()
-            .flatten()
-            .expect("a standing");
+        let Ok(Answer::Profile(Some(standing))) = site.ask_standing(&discord_id).await else {
+            panic!("a standing");
+        };
         println!("{standing:?}");
         assert!(standing.rank.is_some() || standing.title.is_some());
         assert!(matches!(
             site.ask_standing("100000000000000001").await,
-            Ok(None)
+            Ok(Answer::NoProfile)
         ));
+    }
+
+    /// What [`MarioStrikers::look`] says of `discord_id`.
+    fn looked(
+        site: &'static MarioStrikers,
+        discord_id: &str,
+    ) -> (Option<Standing>, bool, RankedProfile) {
+        let look = site.look(discord_id);
+        (look.standing, look.known, look.ranked)
     }
 
     #[tokio::test]
@@ -733,9 +854,126 @@ mod tests {
             },
             reqwest::Client::new(),
         )));
-        assert_eq!(site.standing("123"), (None, false));
+        assert_eq!(looked(site, "123"), (None, false, RankedProfile::Unknown));
         site.refresh("123".to_owned()).await;
-        assert_eq!(site.standing("123"), (None, true));
+        // RANKED goes on while the site is down.
+        assert_eq!(looked(site, "123"), (None, true, RankedProfile::Ready));
+    }
+
+    /// A site of our own for one Discord account: no profile until a login
+    /// (`POST /players`) answered with `login`; the profile has no title or
+    /// rating. Each ask of the profile waits for a permit of `gate`.
+    async fn site_with_login(
+        login: axum::http::StatusCode,
+        gate: Arc<tokio::sync::Semaphore>,
+    ) -> (&'static MarioStrikers, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use axum::{
+            Json, Router,
+            routing::{get, post},
+        };
+        use serde_json::json;
+
+        let has_profile = Arc::new(AtomicBool::new(false));
+        let asks = Arc::new(AtomicUsize::new(0));
+        let (made, seen, counted) = (has_profile.clone(), has_profile, asks.clone());
+        let app = Router::new()
+            .route(
+                "/api/recharged/v1/players",
+                post(move || {
+                    if login.is_success() {
+                        made.store(true, Ordering::SeqCst);
+                    }
+                    async move { (login, Json(json!({"code": "INVALID_DISCORD_TOKEN"}))) }
+                }),
+            )
+            .route(
+                "/api/recharged/v1/players/{id}",
+                get(move || {
+                    // Answered as the site was when the ask came.
+                    let found = seen.load(Ordering::SeqCst);
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let gate = gate.clone();
+                    async move {
+                        gate.acquire().await.unwrap().forget();
+                        if found {
+                            (
+                                axum::http::StatusCode::OK,
+                                Json(json!({"player": {"title": ""}})),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::NOT_FOUND,
+                                Json(json!({"code": "PLAYER_NOT_FOUND"})),
+                            )
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let site = MarioStrikers::new(
+            Settings {
+                url: Url::parse(&url).unwrap(),
+                key: "k".into(),
+            },
+            reqwest::Client::new(),
+        );
+        (Box::leak(Box::new(site)), asks)
+    }
+
+    const KIKI: &str = "195905866527014912";
+
+    #[tokio::test]
+    async fn ranked_waits_for_the_site_s_profile() {
+        let open = Arc::new(tokio::sync::Semaphore::new(Semaphore::MAX_PERMITS));
+        let (site, _) = site_with_login(axum::http::StatusCode::CREATED, open).await;
+        site.refresh(KIKI.to_owned()).await;
+        // Asked without a login: none there, which is known.
+        assert_eq!(looked(site, KIKI), (None, true, RankedProfile::Missing));
+        assert!(site.wants_login(KIKI));
+
+        site.log_in(KIKI.to_owned(), AccessToken::for_tests("t"))
+            .await;
+        // The profile is there; its standing is asked again before a RANKED
+        // ticket says its ELO.
+        assert_eq!(looked(site, KIKI), (None, false, RankedProfile::Ready));
+        assert!(!site.wants_login(KIKI));
+        site.refresh(KIKI.to_owned()).await;
+        // A profile with nothing to show still is one.
+        assert_eq!(looked(site, KIKI), (None, true, RankedProfile::Ready));
+    }
+
+    #[tokio::test]
+    async fn an_ask_on_its_way_before_a_login_does_not_undo_it() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (site, asks) = site_with_login(axum::http::StatusCode::OK, gate.clone()).await;
+        let asking = tokio::spawn(site.refresh(KIKI.to_owned()));
+        while asks.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        site.log_in(KIKI.to_owned(), AccessToken::for_tests("t"))
+            .await;
+        // The ask left before the login and finds no profile: it stays.
+        gate.add_permits(1);
+        asking.await.unwrap();
+        assert_eq!(site.look(KIKI).ranked, RankedProfile::Ready);
+        gate.add_permits(Semaphore::MAX_PERMITS - 1);
+    }
+
+    #[tokio::test]
+    async fn a_login_that_failed_is_tried_again() {
+        let open = Arc::new(tokio::sync::Semaphore::new(Semaphore::MAX_PERMITS));
+        let (site, _) = site_with_login(axum::http::StatusCode::UNAUTHORIZED, open).await;
+        site.cache.lock().unwrap().linked.insert(KIKI.to_owned());
+        assert!(!site.wants_login(KIKI));
+        site.log_in(KIKI.to_owned(), AccessToken::for_tests("t"))
+            .await;
+        assert!(site.wants_login(KIKI));
+        site.refresh(KIKI.to_owned()).await;
+        assert_eq!(site.look(KIKI).ranked, RankedProfile::Missing);
     }
 
     #[test]

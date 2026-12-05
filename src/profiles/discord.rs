@@ -91,6 +91,13 @@ impl AccessToken {
     }
 }
 
+#[cfg(test)]
+impl AccessToken {
+    pub fn for_tests(token: &str) -> Self {
+        Self(token.into())
+    }
+}
+
 impl fmt::Debug for AccessToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AccessToken(..)")
@@ -142,20 +149,8 @@ pub async fn exchange(
         .await
         .map_err(|error| SignInError::Exchange(error.to_string()))?;
 
-    let response = http
-        .get(discord.endpoints.user.clone())
-        .bearer_auth(&tokens.access_token)
-        .send()
-        .await
-        .map_err(|error| SignInError::User(error.to_string()))?;
-    if !response.status().is_success() {
-        return Err(SignInError::User(response.status().to_string()));
-    }
-    let user: User = response
-        .json()
-        .await
-        .map_err(|error| SignInError::User(error.to_string()))?;
     let access_token = AccessToken(tokens.access_token.clone());
+    let account = account(http, discord, &access_token).await?;
     let sdk = match tokens.refresh_token {
         Some(refresh_token)
             if tokens
@@ -173,7 +168,30 @@ pub async fn exchange(
         }
         _ => None,
     };
-    Ok((user.account()?, access_token, sdk))
+    Ok((account, access_token, sdk))
+}
+
+/// The Discord account `token` (with `identify`) is for, from Discord's user
+/// endpoint.
+pub async fn account(
+    http: &reqwest::Client,
+    discord: &DiscordClient,
+    token: &AccessToken,
+) -> Result<Account, SignInError> {
+    let response = http
+        .get(discord.endpoints.user.clone())
+        .bearer_auth(token.secret())
+        .send()
+        .await
+        .map_err(|error| SignInError::User(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(SignInError::User(response.status().to_string()));
+    }
+    let user: User = response
+        .json()
+        .await
+        .map_err(|error| SignInError::User(error.to_string()))?;
+    user.account()
 }
 
 /// What the launcher trades for the Discord Social SDK's tokens
@@ -232,7 +250,8 @@ impl SdkTokens {
     /// The Discord account the tokens are for: the `sub` of the OpenID token.
     /// The token comes straight from Discord's token endpoint over TLS, so
     /// its claims are read without checking its signature (OpenID Connect
-    /// Core 1.0, 3.1.3.7).
+    /// Core 1.0, 3.1.3.7). Discord sends it for a code, not for a refresh
+    /// token: none then.
     pub fn account_id(&self) -> Option<String> {
         #[derive(Deserialize)]
         struct Claims {

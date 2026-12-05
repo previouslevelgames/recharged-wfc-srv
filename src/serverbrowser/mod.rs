@@ -41,6 +41,7 @@ use crate::{
 };
 use crypt::CHALLENGE_LEN;
 pub use discord::DiscordGate;
+use discord::RankedPlayers;
 use filter::{Failed, Filter};
 
 /// The game's secret key, which also keys its QR2 challenges.
@@ -148,7 +149,7 @@ async fn discord_players(
     gate: &DiscordGate,
     master: &Master,
     request: &[u8],
-) -> Option<HashSet<i32>> {
+) -> Option<RankedPlayers> {
     if request.get(2) != Some(&LIST_REQUEST) {
         return None;
     }
@@ -180,7 +181,7 @@ fn answer(
     master: &Arc<Master>,
     activity: &Arc<Activity>,
     pairings: &Pairings,
-    discord: Option<HashSet<i32>>,
+    discord: Option<RankedPlayers>,
     request: &[u8],
     peer: SocketAddr,
 ) -> Option<Vec<u8>> {
@@ -294,17 +295,21 @@ enum Steering {
     /// The filter alone: a lookup of one host.
     None,
     /// A search by a game in no match: no game kept for one, and where
-    /// RANKED needs Discord only the games of these profiles, Discord
-    /// players'. A ranked search's: only the games of its `rules` (`RR`;
-    /// none: an older Recharged's, which meets only games without one).
+    /// RANKED needs Discord only the games of these profiles' `ready`,
+    /// Discord players' with their mariostrikers.gg profile. A ranked
+    /// search's: only the games of its `rules` (`RR`; none: an older
+    /// Recharged's, which meets only games without one).
     Unkept {
         kept: Vec<i32>,
-        discord: Option<HashSet<i32>>,
+        discord: Option<RankedPlayers>,
         rules: Option<Option<i64>>,
     },
     /// A ranked search by a game in no match whose player has no Discord,
     /// where RANKED needs it: nothing.
     NoDiscord,
+    /// A ranked search by a game in no match whose Discord player has no
+    /// mariostrikers.gg profile, where RANKED needs it: nothing.
+    NoSiteProfile,
     /// A search by a kept game whose opponent is ready: that game alone,
     /// which may be in another region group (`CO`) of the release.
     Only {
@@ -344,18 +349,24 @@ impl Steering {
         }
     }
 
-    /// A search by `searcher` in no match lists only the profiles of
-    /// `discord` (Discord players'), and nothing when the searcher is none of
-    /// them. Without `discord`, or for a kept game, as it is.
-    fn needing_discord(self, searcher: Option<i32>, discord: Option<HashSet<i32>>) -> Self {
+    /// A search by `searcher` in no match lists only the profiles `discord`
+    /// has ready (Discord players' with their mariostrikers.gg profile), and
+    /// nothing when the searcher is none of them. Without `discord`, or for a
+    /// kept game, as it is.
+    fn needing_discord(self, searcher: Option<i32>, discord: Option<RankedPlayers>) -> Self {
         match (self, discord) {
             (Self::Unkept { kept, rules, .. }, Some(players)) => {
-                if searcher.is_some_and(|profile_id| players.contains(&profile_id)) {
+                let among = |profiles: &HashSet<i32>| {
+                    searcher.is_some_and(|profile_id| profiles.contains(&profile_id))
+                };
+                if among(&players.ready) {
                     Self::Unkept {
                         kept,
                         discord: Some(players),
                         rules,
                     }
+                } else if among(&players.without_site_profile) {
+                    Self::NoSiteProfile
                 } else {
                     Self::NoDiscord
                 }
@@ -592,6 +603,11 @@ enum Skip<'f> {
     NoDiscord,
     /// This game's player has no Discord, which RANKED needs.
     WithoutDiscord,
+    /// The searching game's Discord player has no mariostrikers.gg profile
+    /// (yet), which RANKED needs.
+    NoSiteProfile,
+    /// This game's Discord player has no mariostrikers.gg profile (yet).
+    WithoutSiteProfile,
     /// This game plays RANKED by other rules than the searching game, or
     /// one of the two is an older Recharged (no `RR`).
     OtherRules,
@@ -614,6 +630,12 @@ impl Skip<'_> {
                 "the searching game's player has no Discord, which RANKED needs".to_owned()
             }
             Self::WithoutDiscord => "its player has no Discord, which RANKED needs".to_owned(),
+            Self::NoSiteProfile => "the searching game's player has no mariostrikers.gg profile \
+                                    (yet), which RANKED needs"
+                .to_owned(),
+            Self::WithoutSiteProfile => {
+                "its player has no mariostrikers.gg profile (yet), which RANKED needs".to_owned()
+            }
             Self::OtherRules => {
                 let searched = match steering {
                     Steering::Unkept {
@@ -648,6 +670,7 @@ fn skip<'f>(
             return Some(Skip::KeptFor(*opponent));
         }
         Steering::NoDiscord => return Some(Skip::NoDiscord),
+        Steering::NoSiteProfile => return Some(Skip::NoSiteProfile),
         Steering::Unkept { kept, .. } if profile(session).is_some_and(|p| kept.contains(&p)) => {
             return Some(Skip::Kept);
         }
@@ -660,7 +683,13 @@ fn skip<'f>(
         Steering::Unkept {
             discord: Some(players),
             ..
-        } if !profile(session).is_some_and(|p| players.contains(&p)) => Some(Skip::WithoutDiscord),
+        } if !profile(session).is_some_and(|p| players.ready.contains(&p)) => Some(
+            if profile(session).is_some_and(|p| players.without_site_profile.contains(&p)) {
+                Skip::WithoutSiteProfile
+            } else {
+                Skip::WithoutDiscord
+            },
+        ),
         Steering::Unkept {
             rules: Some(rules), ..
         } if session_rules(session) != *rules => Some(Skip::OtherRules),
@@ -953,14 +982,19 @@ mod tests {
         assert!(!is_ranked_search(
             &ListRequest::parse(LOOKUP).unwrap().filter
         ));
-        let listed = |pairings: &Pairings, discord: &[i32]| {
+        let listed_with = |pairings: &Pairings, discord: &[i32], no_site: &[i32]| {
+            let players = RankedPlayers {
+                ready: discord.iter().copied().collect(),
+                without_site_profile: no_site.iter().copied().collect(),
+            };
             let steering = Steering::search(pairings, Some(1000000002), &sessions)
-                .needing_discord(Some(1000000002), Some(discord.iter().copied().collect()));
+                .needing_discord(Some(1000000002), Some(players));
             request
                 .reply(&sessions, client(), &steering, Some(1000000002))
                 .unwrap()
                 .1
         };
+        let listed = |pairings: &Pairings, discord: &[i32]| listed_with(pairings, discord, &[]);
 
         let pairings = Pairings::default();
         let both = listed(&pairings, &[1000000001, 1000000002]);
@@ -978,6 +1012,20 @@ mod tests {
         assert_eq!(
             searcher_without.missed[0].why,
             "the searching game's player has no Discord, which RANKED needs"
+        );
+        // Discord players without their mariostrikers.gg profile: the same,
+        // with that reason.
+        let without_site = listed_with(&pairings, &[1000000002], &[1000000001]);
+        assert_eq!(without_site.count, 0);
+        assert_eq!(
+            without_site.missed[0].why,
+            "its player has no mariostrikers.gg profile (yet), which RANKED needs"
+        );
+        let searcher_without_site = listed_with(&pairings, &[1000000001], &[1000000002]);
+        assert_eq!(searcher_without_site.count, 0);
+        assert_eq!(
+            searcher_without_site.missed[0].why,
+            "the searching game's player has no mariostrikers.gg profile (yet), which RANKED needs"
         );
 
         // Games kept for a match meet whoever their players are.

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM tournament_sets s\n               JOIN player_wfc_profiles b ON b.player_id IN (s.home, s.away)\n               JOIN online_match_sides side ON side.profile_id = b.profile_id\n               JOIN online_matches m ON m.match_id = side.match_id\n               WHERE s.tournament_id = $1 AND m.state = 'in_progress'\n                 AND m.started_at >= s.players_at\n                 AND (s.state NOT IN ('finished', 'void') OR m.started_at <= s.updated_at)\n           ) AS \"playing!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "playing!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ac8496db2681886418bb17f04e90c50c540a4526aeb0879d59c2c7b963e4890a"
+}

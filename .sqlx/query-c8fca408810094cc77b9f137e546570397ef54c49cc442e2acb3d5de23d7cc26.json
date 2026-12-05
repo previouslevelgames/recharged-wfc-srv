@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT match_id, state IN ('challenged', 'accepted') AS \"open!\" FROM matches\n           WHERE tournament_set_id IN (SELECT tournament_set_id FROM tournament_sets\n                                       WHERE tournament_id = $1)\n           ORDER BY match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "c8fca408810094cc77b9f137e546570397ef54c49cc442e2acb3d5de23d7cc26"
+}

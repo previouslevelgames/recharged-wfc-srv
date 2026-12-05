@@ -284,7 +284,44 @@ async fn game_stats(games: &Games) {
                 .await
                 .unwrap();
         }
+        begun(games, match_id, days_ago).await;
     }
+    // Friends sets, longer and without replays: they count only on the
+    // Stats page's Ranked and friends.
+    for n in 0..15 {
+        let mut home = games.report(games.anosch, 1_820_000_000 + n, "home", "start");
+        let mut away = games.report(games.sam, 1_830_000_000 + n, "away", "start");
+        let best_of = [3, 5][next(2) as usize];
+        for report in [&mut home, &mut away] {
+            report["mode"] = json!("friends");
+            report["best_of"] = json!(best_of);
+        }
+        let match_id = games.send(&home).await;
+        games.send(&away).await;
+        for number in 1..=(best_of / 2 + 1 + next(best_of as u32 / 2 + 1) as i32) {
+            let seconds = 180 + next(120);
+            for report in [&home, &away] {
+                let mut report =
+                    Games::game(report.clone(), number, next(6) as i32, next(6) as i32);
+                report["game"]["seconds"] = json!(seconds);
+                games.send(&report).await;
+            }
+        }
+        begun(games, match_id, next(21)).await;
+    }
+}
+
+/// Dates the start of match `match_id` `days_ago`.
+async fn begun(games: &Games, match_id: i64, days_ago: u32) {
+    sqlx::query(
+        "UPDATE online_matches SET started_at = now() - make_interval(days => $2)
+         WHERE match_id = $1",
+    )
+    .bind(match_id)
+    .bind(days_ago as i32)
+    .execute(&games.pool)
+    .await
+    .unwrap();
 }
 
 /// The finished sets of tournament `name` with both players, recorded as if

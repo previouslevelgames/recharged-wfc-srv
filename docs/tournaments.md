@@ -167,6 +167,18 @@ and **Start shuffled** at random. **Add players** enters players by their
 Discord accounts, one per line; those still waiting for their first sign-in
 are listed under the entrants, each with Remove.
 
+### Deleting a tournament
+
+**Delete…** on a tournament's card removes it as if it had never been made,
+for one made to try something out: its settings, entrants and invites, its
+sets with their recordings, the matches its players were paired for with
+their reports, and the online matches played as its games (as its sets count
+them, unless another tournament counts them too) with their replays and stats.
+The players stay. It takes two asks, as deleting a player does: `POST
+/admin/api/tournaments/<id>/delete` answers what would go, a token and the
+phrase to type; `POST …/<id>/delete/confirm` with `{"token", "phrase"}`
+deletes it. Refused (409) while a game of its sets is played.
+
 A player still in a tournament open or running (not left) can't be deleted,
 nor merged with a player in the same one: take them out of it first. Merged,
 `from`'s places in tournaments become `into`'s; deleted, the entrant stays
