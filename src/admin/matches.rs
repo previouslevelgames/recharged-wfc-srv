@@ -98,6 +98,9 @@ struct Team {
     /// The Recharged player the reporting profile is bound to.
     player: Option<String>,
     captain: String,
+    /// As its own game saw them, else as the other did; empty when neither
+    /// knew them.
+    sidekicks: Vec<String>,
     /// The profile whose game reported this side; none when no game did.
     profile_id: Option<i32>,
     /// The release of the game that reported this side: a match may be
@@ -205,7 +208,7 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Matches, 
     let mut tx = snapshot(pool).await?;
     let mut matches = Matches {
         totals: totals(&mut tx).await?,
-        matches: listed(&mut tx, None, SHOWN).await?,
+        matches: listed(&mut tx, None, false, SHOWN).await?,
         relay_kept_days: relay_store::KEPT_DAYS,
     };
     tx.commit().await?;
@@ -244,7 +247,7 @@ struct SpectatedSide {
 /// The match `match_id` as a spectator sees it, if there is one.
 pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>, sqlx::Error> {
     let mut tx = snapshot(pool).await?;
-    let Some(summary) = listed(&mut tx, Some(match_id), 1).await?.pop() else {
+    let Some(summary) = listed(&mut tx, Some(match_id), false, 1).await?.pop() else {
         tx.commit().await?;
         return Ok(None);
     };
@@ -272,6 +275,83 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
     }))
 }
 
+/// A match in progress as the launcher's Live page lists it
+/// (docs/reports.md, "Live games").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    pub id: i64,
+    pub mode: String,
+    pub release: String,
+    pub best_of: i32,
+    pub started_at: OffsetDateTime,
+    pub sides: Teams<PlayingSide>,
+    /// Games won, of those that count.
+    pub score: Teams<i32>,
+    /// The game under way, and its goals so far.
+    pub playing: Option<(i32, Teams<i32>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayingSide {
+    /// The Recharged player the side's profile is bound to, else its Mii.
+    pub name: String,
+    /// The player's flag, as [`spectated`]'s.
+    pub country: Option<String>,
+    pub captain: String,
+    pub sidekicks: Vec<String>,
+}
+
+/// The matches in progress, the newest first, at most `limit`; with `only`,
+/// those matches, in progress or not.
+pub async fn playing(
+    pool: &PgPool,
+    only: Option<&[i64]>,
+    limit: i64,
+) -> Result<Vec<Playing>, sqlx::Error> {
+    reports::settle_idle(pool).await?;
+    let mut tx = snapshot(pool).await?;
+    let mut listed_matches = Vec::new();
+    match only {
+        None => listed_matches = listed(&mut tx, None, true, limit).await?,
+        Some(ids) => {
+            for &id in ids.iter().take(limit as usize) {
+                listed_matches.extend(listed(&mut tx, Some(id), false, 1).await?);
+            }
+        }
+    }
+    let profiles: Vec<i32> = listed_matches
+        .iter()
+        .flat_map(|listed| [listed.home.profile_id, listed.away.profile_id])
+        .flatten()
+        .collect();
+    let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    tx.commit().await?;
+    let side = |team: Team| PlayingSide {
+        name: team.player.unwrap_or(team.mii),
+        country: team
+            .profile_id
+            .and_then(|profile| countries.get(&profile).cloned()),
+        captain: team.captain,
+        sidekicks: team.sidekicks,
+    };
+    Ok(listed_matches
+        .into_iter()
+        .map(|listed| Playing {
+            id: listed.id,
+            mode: listed.mode,
+            release: listed.release,
+            best_of: listed.best_of,
+            started_at: listed.started_at,
+            score: listed.score,
+            playing: listed.playing.map(|goals| (goals.number, goals.score)),
+            sides: Teams {
+                home: side(listed.home),
+                away: side(listed.away),
+            },
+        })
+        .collect())
+}
+
 pub async fn totals(conn: &mut PgConnection) -> Result<Totals, sqlx::Error> {
     sqlx::query_as!(
         Totals,
@@ -291,10 +371,12 @@ pub async fn totals(conn: &mut PgConnection) -> Result<Totals, sqlx::Error> {
     .await
 }
 
-/// The match `match_id`, or the first `limit` matches.
+/// The match `match_id`, or the first `limit` matches (`in_progress`: of
+/// those in progress).
 async fn listed(
     conn: &mut PgConnection,
     match_id: Option<i64>,
+    in_progress: bool,
     limit: i64,
 ) -> Result<Vec<Listed>, sqlx::Error> {
     let rows = sqlx::query!(
@@ -319,11 +401,12 @@ async fn listed(
            FROM online_matches m
            LEFT JOIN online_match_sides home ON home.match_id = m.match_id AND home.side = 'home'
            LEFT JOIN online_match_sides away ON away.match_id = m.match_id AND away.side = 'away'
-           WHERE $1::bigint IS NULL OR m.match_id = $1
+           WHERE ($1::bigint IS NULL OR m.match_id = $1) AND (NOT $3 OR m.state = 'in_progress')
            ORDER BY (m.state <> 'in_progress'), m.started_at DESC
            LIMIT $2"#,
         match_id,
         limit,
+        in_progress,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -347,6 +430,12 @@ async fn listed(
                     .map_or(&empty, |reporter| &reporter.games)
             };
             let compared = outcome::compare(views(Side::Home), views(Side::Away));
+            let side_sidekicks = |side: Side| {
+                reporters
+                    .get(&row.match_id)
+                    .map(|reporters| sidekicks(reporters, side))
+                    .unwrap_or_default()
+            };
             let games: Vec<Goals> = compared
                 .iter()
                 .filter_map(|game| {
@@ -400,6 +489,7 @@ async fn listed(
                 forfeited_by: row.forfeited_by,
                 forfeited_at: row.forfeited_at,
                 home: Team {
+                    sidekicks: side_sidekicks(Side::Home),
                     mii: row.home_mii,
                     player: player(row.home_profile),
                     captain: row.home_captain,
@@ -407,6 +497,7 @@ async fn listed(
                     release: row.home_release,
                 },
                 away: Team {
+                    sidekicks: side_sidekicks(Side::Away),
                     mii: row.away_mii,
                     player: player(row.away_profile),
                     captain: row.away_captain,
@@ -439,7 +530,7 @@ pub async fn detail(
 ) -> Result<Option<Detail>, sqlx::Error> {
     reports::settle_idle(pool).await?;
     let mut tx = snapshot(pool).await?;
-    let Some(mut summary) = listed(&mut tx, Some(match_id), 1).await?.pop() else {
+    let Some(mut summary) = listed(&mut tx, Some(match_id), false, 1).await?.pop() else {
         tx.commit().await?;
         return Ok(None);
     };

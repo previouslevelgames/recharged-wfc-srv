@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO stream_seats (per_stream, total, per_address, changed_by)\n         VALUES ($1, $2, $3, $4)\n         ON CONFLICT (only_row) DO UPDATE\n         SET per_stream = excluded.per_stream, total = excluded.total,\n             per_address = excluded.per_address, changed_by = excluded.changed_by,\n             changed_at = now()\n         RETURNING changed_by, changed_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "changed_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stream_seats",
+            "name": "changed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "changed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "stream_seats",
+            "name": "changed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "36f37f9d457cddec0c3d355acd2f34a807d9980e827e8f9c1e00c50d77207335"
+}

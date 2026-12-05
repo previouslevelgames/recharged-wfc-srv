@@ -1,0 +1,327 @@
+//! The live games the launcher's Live page lists (docs/reports.md, "Live
+//! games"): the ranked matches whose games stream and the tournament sets
+//! under way, with their players, captains and sidekicks, how far the series
+//! is and the game being played, and a Watch link for anyone. No friends'
+//! matches: only those everyone may watch. Each holder of a link takes a
+//! seat while they watch ([`crate::streams::Seats`]); the list says how many
+//! watch and whether the seats are taken.
+//!
+//! Every launcher with the page open asks every few seconds: the database
+//! is asked at most once in [`FRESH_FOR`], the seats each time.
+
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use tokio::sync::Mutex;
+
+use crate::{
+    admin::{self, Playing, PlayingSide},
+    profiles::tournaments::watched::{self, Named, SetMatch, WatchedSet},
+    reports::report::Teams,
+    streams::{self, Streams, Watched},
+};
+
+/// How long one look at the database answers.
+const FRESH_FOR: Duration = Duration::from_secs(5);
+/// Games listed at most.
+const MOST_GAMES: usize = 100;
+
+/// The list as the launcher gets it.
+#[derive(Serialize)]
+pub struct Live {
+    games: Vec<LiveGame>,
+    /// All the spectators' seats: how many are taken and how many there are
+    /// (none: no limit).
+    seats: SeatCount,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct SeatCount {
+    taken: u32,
+    total: Option<u32>,
+}
+
+/// A game being played, or a tournament set between two of its games.
+#[derive(Clone, Serialize)]
+struct LiveGame {
+    /// `ranked` or `tournament`.
+    kind: &'static str,
+    /// The ranked match; none for a tournament set.
+    #[serde(rename = "match")]
+    match_id: Option<i64>,
+    /// The tournament set; none for a ranked match.
+    set: Option<i64>,
+    tournament: Option<Tournament>,
+    release: String,
+    /// The games of the series (a tournament set's, whatever its matches'
+    /// are).
+    best_of: i32,
+    home: LiveSide,
+    away: LiveSide,
+    /// Games won so far, of those that count.
+    series: Teams<i32>,
+    /// The game being played: its number in the series and its goals; none
+    /// between two games of a set.
+    game: Option<GameNow>,
+    /// When the match under way (or the set's last one) started.
+    #[serde(with = "time::serde::rfc3339")]
+    started_at: OffsetDateTime,
+    /// `recharged://watch/...` or `recharged://watch-set/...`: Recharged
+    /// opens it and watches.
+    watch: String,
+    /// Spectators watching now.
+    watching: u32,
+    /// Its seats; none: no limit.
+    seats: Option<u32>,
+    /// No seat is free (its own, or the server's).
+    full: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Tournament {
+    id: i64,
+    name: String,
+    /// `single`, `double` or `single_ash`, and the set's side, round and the
+    /// side's last round: the launcher names the round from them.
+    format: String,
+    side: String,
+    round: i32,
+    last_round: i32,
+}
+
+#[derive(Clone, Serialize)]
+struct LiveSide {
+    name: String,
+    /// The player's flag (two capital letters), if they show one.
+    country: Option<String>,
+    /// The server's names (`donkey_kong`, `hammer_bro`); none for a side not
+    /// known yet.
+    captain: Option<String>,
+    sidekicks: Vec<String>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct GameNow {
+    number: i32,
+    score: Teams<i32>,
+}
+
+/// The last look at the database: when, its games and what each one's
+/// spectators watch.
+type Looked = (Instant, Vec<LiveGame>, Vec<Watched>);
+
+/// The last look at the database.
+#[derive(Default)]
+pub struct Cache {
+    looked: Mutex<Option<Looked>>,
+}
+
+/// The list, with each game's seats as they are now.
+pub async fn list(pool: &PgPool, streams: &Streams, cache: &Cache) -> Result<Live, sqlx::Error> {
+    let mut looked = cache.looked.lock().await;
+    if looked
+        .as_ref()
+        .is_none_or(|(at, _, _)| at.elapsed() >= FRESH_FOR)
+    {
+        let (games, watched) = look(pool, streams).await?;
+        *looked = Some((Instant::now(), games, watched));
+    }
+    let (_, games, watched) = looked.as_ref().unwrap();
+    let limits = streams.seats.limits();
+    let games = games
+        .iter()
+        .zip(watched)
+        .map(|(game, &watched)| LiveGame {
+            watching: streams.seats.watching(watched),
+            seats: limits.per_stream,
+            full: streams.seats.full(watched),
+            ..game.clone()
+        })
+        .collect();
+    Ok(Live {
+        games,
+        seats: SeatCount {
+            taken: streams.seats.taken(),
+            total: limits.total,
+        },
+    })
+}
+
+/// The games from the database, and what each one's spectators watch.
+async fn look(
+    pool: &PgPool,
+    streams: &Streams,
+) -> Result<(Vec<LiveGame>, Vec<Watched>), sqlx::Error> {
+    let now = streams::now();
+    let mut games = Vec::new();
+    let mut watched = Vec::new();
+    // The tournament sets first: their matches are not listed again.
+    let mut in_sets = HashSet::new();
+    for (set, matches) in watched::under_way(pool).await? {
+        in_sets.extend(matches.iter().map(|set_match| set_match.match_id));
+        if let Some(game) = set_game(pool, streams, &set, &matches, now).await? {
+            games.push(game);
+            watched.push(Watched::Set(set.id));
+        }
+    }
+    for playing in admin::playing(pool, None, MOST_GAMES as i64).await? {
+        if playing.mode != "ranked" || in_sets.contains(&playing.id) || !streams.live(playing.id) {
+            continue;
+        }
+        let ticket = streams.public_ticket(playing.id, now);
+        games.push(LiveGame {
+            kind: "ranked",
+            match_id: Some(playing.id),
+            set: None,
+            tournament: None,
+            watch: streams::watch_link(playing.id, &ticket, &playing.release),
+            release: playing.release,
+            best_of: playing.best_of,
+            home: side(&playing.sides.home),
+            away: side(&playing.sides.away),
+            series: playing.score,
+            game: game_now(streams, playing.id, playing.playing)
+                .map(|(number, score)| GameNow { number, score }),
+            started_at: playing.started_at,
+            watching: 0,
+            seats: None,
+            full: false,
+        });
+        watched.push(Watched::Match(playing.id));
+    }
+    games.truncate(MOST_GAMES);
+    watched.truncate(MOST_GAMES);
+    Ok((games, watched))
+}
+
+/// The game of `match_id` being played and its goals: as a side's game told
+/// them last, else the game streaming, which no goal was told of yet.
+fn game_now(
+    streams: &Streams,
+    match_id: i64,
+    told: Option<(i32, Teams<i32>)>,
+) -> Option<(i32, Teams<i32>)> {
+    told.or_else(|| {
+        let number = streams.streaming(match_id)?;
+        Some((number, Teams { home: 0, away: 0 }))
+    })
+}
+
+fn side(playing: &PlayingSide) -> LiveSide {
+    LiveSide {
+        name: playing.name.clone(),
+        country: playing.country.clone(),
+        captain: Some(playing.captain.clone()),
+        sidekicks: playing.sidekicks.clone(),
+    }
+}
+
+/// A set under way as the list shows it: its players in the set's places,
+/// the captains and sidekicks of the match under way (else of the last one),
+/// the games each won and the game being played.
+async fn set_game(
+    pool: &PgPool,
+    streams: &Streams,
+    set: &WatchedSet,
+    matches: &[SetMatch],
+    now: i64,
+) -> Result<Option<LiveGame>, sqlx::Error> {
+    let Some((home_player, away_player)) = set.players else {
+        return Ok(None);
+    };
+    let Some(current) = matches
+        .iter()
+        .rev()
+        .find(|set_match| set_match.in_progress)
+        .or_else(|| matches.last())
+    else {
+        return Ok(None);
+    };
+    let mut named = watched::named(pool, &[home_player, away_player]).await?;
+    let mut player = |id: i64| {
+        named.remove(&id).unwrap_or(Named {
+            name: String::new(),
+            country: None,
+        })
+    };
+    let (home_named, away_named) = (player(home_player), player(away_player));
+    // The match's sides in the set's places: flipped when the set's home
+    // player played the match's away side.
+    let playing = admin::playing(pool, Some(&[current.match_id]), 1)
+        .await?
+        .pop();
+    let in_places = |sides: Option<&Teams<PlayingSide>>, home: bool| {
+        let sides = sides?;
+        let side = if home != current.flipped {
+            &sides.home
+        } else {
+            &sides.away
+        };
+        Some(side.clone())
+    };
+    let sides = playing.as_ref().map(|playing| &playing.sides);
+    let place = |named: Named, side: Option<PlayingSide>| LiveSide {
+        name: if named.name.is_empty() {
+            side.as_ref()
+                .map(|side| side.name.clone())
+                .unwrap_or_default()
+        } else {
+            named.name
+        },
+        country: named.country,
+        captain: side.as_ref().map(|side| side.captain.clone()),
+        sidekicks: side.map(|side| side.sidekicks).unwrap_or_default(),
+    };
+    let home = place(home_named, in_places(sides, true));
+    let away = place(away_named, in_places(sides, false));
+    let game = playing
+        .as_ref()
+        .filter(|_| current.in_progress)
+        .and_then(|playing| game_now(streams, playing.id, playing.playing))
+        .map(|(number, score)| GameNow {
+            number: watched::number_of(matches, current.match_id, number),
+            score: if current.flipped {
+                Teams {
+                    home: score.away,
+                    away: score.home,
+                }
+            } else {
+                score
+            },
+        });
+    let release = watched::release(pool, set).await?;
+    let started_at = playing.as_ref().map_or(
+        set.since.unwrap_or_else(OffsetDateTime::now_utc),
+        |playing: &Playing| playing.started_at,
+    );
+    let ticket = streams.public_set_ticket(set.id, now);
+    Ok(Some(LiveGame {
+        kind: "tournament",
+        match_id: None,
+        set: Some(set.id),
+        tournament: Some(Tournament {
+            id: set.tournament_id,
+            name: set.tournament.clone(),
+            format: set.format.clone(),
+            side: set.side.clone(),
+            round: set.round,
+            last_round: set.last_round,
+        }),
+        watch: streams::watch_set_link(set.id, &ticket, &release),
+        release,
+        best_of: set.best_of,
+        home,
+        away,
+        series: watched::standing(matches),
+        game,
+        started_at,
+        watching: 0,
+        seats: None,
+        full: false,
+    }))
+}

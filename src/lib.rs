@@ -219,6 +219,20 @@ impl App {
         Ok(joined)
     }
 
+    /// The spectators' seats as an owner set them last (docs/reports.md,
+    /// "Seats"): none set is no limit. Without streams, nothing to do.
+    pub async fn load_stream_seats(&self) -> Result<Option<streams::SeatLimits>, sqlx::Error> {
+        let Some(streams) = &self.streams else {
+            return Ok(None);
+        };
+        let limits = streams::stored_seat_limits(&self.pool)
+            .await?
+            .map(|set| set.limits)
+            .unwrap_or_default();
+        streams.seats.set_limits(limits);
+        Ok(Some(limits))
+    }
+
     /// Samples the players online once a minute, for `/admin`'s Monitoring.
     pub async fn sample_online(&self) -> std::io::Result<()> {
         online::run(self.pool.clone(), self.gpcm.clone()).await

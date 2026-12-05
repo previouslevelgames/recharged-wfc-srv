@@ -390,6 +390,77 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
 }
 
 #[sqlx::test]
+async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_them(pool: PgPool) {
+    const SEATS: &str = "/admin/api/maintenance/stream-seats";
+    let (config, google) = fake_google().await;
+    let replays = || recharged_wfc_srv::replays::Config {
+        games: recharged_wfc_srv::replays::Games::All,
+        dir: std::env::temp_dir().join(format!("wfc-admin-seats-{}", std::process::id())),
+    };
+    let app = recharged_wfc_srv::App::new(pool.clone())
+        .with_replays(Some(replays()))
+        .router(Some(config), None);
+    let mut launcher = Browser::new(app.clone());
+    let mut all_seats = async || {
+        let (status, headers, body) = launcher.get("/api/v1/wfc/live").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["seats"].clone()
+    };
+    assert_eq!(
+        all_seats().await,
+        serde_json::json!({ "taken": 0, "total": null })
+    );
+    let limits = serde_json::json!({ "per_stream": 8, "total": 40, "per_address": 2 });
+
+    // An admin, not an owner, can't.
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.put_json(SEATS, limits.clone()).await.0, 403);
+
+    // None set: no limit.
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/maintenance").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let seats = &data["content"]["stream_seats"];
+    assert_eq!(
+        seats["limits"],
+        serde_json::json!({ "per_stream": null, "total": null, "per_address": null }),
+        "{body}"
+    );
+    assert_eq!(
+        (&seats["set"], &seats["taken"]),
+        (&serde_json::Value::Null, &serde_json::json!(0))
+    );
+
+    // An address watches at least one game; a limit is at most 100,000.
+    for wrong in [
+        serde_json::json!({ "per_address": 0 }),
+        serde_json::json!({ "total": 100_001 }),
+    ] {
+        assert_eq!(owner.put_json(SEATS, wrong).await.0, 400);
+    }
+
+    let (status, seats) = owner.put_json(SEATS, limits.clone()).await;
+    assert_eq!(status, 200, "{seats}");
+    assert_eq!(seats["limits"], limits);
+    assert_eq!(seats["set"]["changed_by"], "owner@example.com");
+    assert_eq!(
+        all_seats().await,
+        serde_json::json!({ "taken": 0, "total": 40 })
+    );
+
+    // A server that starts again keeps them.
+    let restarted = recharged_wfc_srv::App::new(pool).with_replays(Some(replays()));
+    let kept = restarted.load_stream_seats().await.unwrap().unwrap();
+    assert_eq!(
+        (kept.per_stream, kept.total, kept.per_address),
+        (Some(8), Some(40), Some(2))
+    );
+}
+
+#[sqlx::test]
 async fn only_an_owner_posts_the_launcher_message_and_launchers_show_it_at_once(pool: PgPool) {
     const MESSAGE: &str = "/admin/api/maintenance/launcher-message";
     let (config, google) = fake_google().await;
@@ -837,6 +908,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("PUT", "/admin/api/maintenance/test-sign-in"),
         ("POST", "/admin/api/maintenance/launcher-message"),
         ("DELETE", "/admin/api/maintenance/launcher-message"),
+        ("PUT", "/admin/api/maintenance/stream-seats"),
         ("POST", "/admin/api/rules"),
         ("POST", "/admin/api/tournaments"),
         ("POST", "/admin/api/tournaments/1/start"),

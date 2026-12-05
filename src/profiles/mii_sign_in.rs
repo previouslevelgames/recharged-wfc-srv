@@ -86,7 +86,7 @@ impl PerAddress {
 
 /// An IPv6 address counts with its whole /64, which one connection usually
 /// has.
-fn bucket(address: IpAddr) -> IpAddr {
+pub(crate) fn bucket(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),

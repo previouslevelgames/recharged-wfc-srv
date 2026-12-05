@@ -36,6 +36,12 @@ use crate::{
     replays::Replays,
 };
 
+mod seats;
+pub(crate) use seats::{
+    MOST_SEATS, NoSeat, Seat, SeatLimits, Seats, SetLimits, Watched, store as store_seat_limits,
+    stored as stored_seat_limits,
+};
+
 /// A game's stream at most: an hour of a match of four machines fits.
 pub const MAX_GAME_BYTES: usize = 8 * 1024 * 1024;
 /// All the games' streams kept at once, at most.
@@ -52,6 +58,10 @@ const TAG_LEN: usize = 16;
 /// What a ticket lets its holder watch: a match, or a tournament set (its
 /// tag is made with this before it, so neither passes for the other).
 const SET_TICKET: &[u8] = b"tournament set\0";
+/// A ticket of the launcher's Live page (docs/reports.md, "Live games"),
+/// for anyone: its holder takes a seat ([`Seats`]), an admin's does not.
+const PUBLIC_TICKET: &[u8] = b"live list\0";
+const PUBLIC_SET_TICKET: &[u8] = b"live list set\0";
 
 /// What a spectator's stream is made of: frames of a kind byte, a
 /// little-endian length (u32) and that many bytes.
@@ -88,6 +98,8 @@ pub(crate) struct Streams {
     total: AtomicUsize,
     /// Bumped whenever a game starts, for spectators waiting for one.
     started: watch::Sender<u64>,
+    /// The seats of the spectators who came by the Live page.
+    pub seats: Arc<Seats>,
 }
 
 /// One game's stream as the server holds it.
@@ -121,6 +133,7 @@ impl Default for Streams {
             games: Mutex::default(),
             total: AtomicUsize::new(0),
             started: watch::Sender::new(0),
+            seats: Arc::default(),
         }
     }
 }
@@ -200,6 +213,15 @@ impl Streams {
 
     fn game(&self, match_id: i64, game: i32) -> Option<Arc<LiveGame>> {
         self.games.lock().unwrap().get(&(match_id, game)).cloned()
+    }
+
+    /// The game of `match_id` streaming now: the latest it holds, unless
+    /// that one is over.
+    pub fn streaming(&self, match_id: i64) -> Option<i32> {
+        let game = self.latest(match_id)?;
+        let live = self.game(match_id, game)?;
+        let complete = live.state.lock().unwrap().complete;
+        (!complete).then_some(game)
     }
 
     /// The latest game of `match_id` the server holds.
@@ -286,6 +308,25 @@ impl Streams {
     /// Whether `ticket` lets its holder watch the tournament set `set_id`.
     pub fn set_ticket_valid(&self, ticket: &str, set_id: i64, now: i64) -> bool {
         self.valid(SET_TICKET, ticket, set_id, now)
+    }
+
+    /// A ticket of the Live page to watch `match_id`: as [`Self::ticket`],
+    /// but its holder takes a seat.
+    pub fn public_ticket(&self, match_id: i64, now: i64) -> String {
+        self.ticket_of(PUBLIC_TICKET, match_id, now)
+    }
+
+    pub fn public_ticket_valid(&self, ticket: &str, match_id: i64, now: i64) -> bool {
+        self.valid(PUBLIC_TICKET, ticket, match_id, now)
+    }
+
+    /// The same for the tournament set `set_id`.
+    pub fn public_set_ticket(&self, set_id: i64, now: i64) -> String {
+        self.ticket_of(PUBLIC_SET_TICKET, set_id, now)
+    }
+
+    pub fn public_set_ticket_valid(&self, ticket: &str, set_id: i64, now: i64) -> bool {
+        self.valid(PUBLIC_SET_TICKET, ticket, set_id, now)
     }
 
     fn ticket_of(&self, kind: &[u8], id: i64, now: i64) -> String {
@@ -874,6 +915,20 @@ mod tests {
         assert!(!streams.ticket_valid("zz", 12, 1_800_000_000));
         // Another server's key.
         assert!(!Streams::default().ticket_valid(&ticket, 12, 1_800_000_000));
+    }
+
+    #[test]
+    fn a_live_page_ticket_is_no_admins_nor_a_sets() {
+        let streams = Streams::default();
+        let public = streams.public_ticket(12, 1_800_000_000);
+        assert!(streams.public_ticket_valid(&public, 12, 1_800_000_000));
+        assert!(!streams.ticket_valid(&public, 12, 1_800_000_000));
+        assert!(!streams.public_set_ticket_valid(&public, 12, 1_800_000_000));
+        let admin = streams.ticket(12, 1_800_000_000);
+        assert!(!streams.public_ticket_valid(&admin, 12, 1_800_000_000));
+        let set = streams.public_set_ticket(12, 1_800_000_000);
+        assert!(streams.public_set_ticket_valid(&set, 12, 1_800_000_000));
+        assert!(!streams.set_ticket_valid(&set, 12, 1_800_000_000));
     }
 
     #[test]

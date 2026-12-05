@@ -8,6 +8,7 @@
 
 pub(crate) mod dossiers;
 pub(crate) mod errors;
+mod live;
 pub(crate) mod outcome;
 pub(crate) mod record;
 pub(crate) mod report;
@@ -38,8 +39,9 @@ use tracing::{debug, info, trace, warn};
 
 use crate::{
     gpcm::Gpcm,
+    profiles::ClientAddress,
     replays::{self, Header, KeepError, Kept, Replays},
-    streams::{self, Refused, Streams},
+    streams::{self, NoSeat, Refused, Seat, Streams, Watched},
 };
 use report::{Event, Report};
 pub(crate) use store::{join_split, left, settle_idle, sides};
@@ -58,6 +60,8 @@ struct ReportsState {
     replays: Option<Arc<Replays>>,
     /// The games streaming as they are played, with replays.
     streams: Option<Arc<Streams>>,
+    /// The Live page's list, as the database said it last.
+    live: Arc<live::Cache>,
 }
 
 /// `POST /api/v1/wfc/reports`, `POST /api/v1/wfc/errors`,
@@ -77,6 +81,7 @@ pub fn router(
         limits: Arc::default(),
         replays,
         streams,
+        live: Arc::default(),
     };
     // A dossier is bigger than a report: its body is read only from where
     // some profile is logged in.
@@ -109,6 +114,7 @@ pub fn router(
                     .route("/api/v1/wfc/streams/skips", post(receive_skip))
                     .route_layer(middleware::from_fn_with_state(state.clone(), from_a_login)),
             )
+            .route("/api/v1/wfc/live", get(live_games))
             .route("/api/v1/wfc/streams/{match_id}", get(watch_stream))
             .route("/api/v1/wfc/streams/{match_id}/info", get(watch_info))
             .route("/api/v1/wfc/streams/sets/{set_id}", get(watch_set_stream))
@@ -592,23 +598,106 @@ async fn watch_stream(
     State(state): State<ReportsState>,
     Path(match_id): Path<i64>,
     query: Result<Query<WatchQuery>, QueryRejection>,
+    ClientAddress(address): ClientAddress,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    if let Some(refused) = refuse_ticket(streams, &headers, match_id) {
-        return refused;
-    }
+    let holder = match match_ticket(streams, &headers, match_id) {
+        Ok(holder) => holder,
+        Err(refused) => return *refused,
+    };
+    let seat = match take_seat(streams, holder, Watched::Match(match_id), address) {
+        Ok(seat) => seat,
+        Err(refused) => return *refused,
+    };
     let from = query.ok().and_then(|Query(query)| query.game());
-    info!(target: "streams", match_id, ?from, "spectator joins");
+    info!(target: "streams", match_id, ?from, seated = seat.is_some(), "spectator joins");
     let frames = streams.clone().watch(match_id, state.pool.clone(), from);
+    stream_response(frames, seat)
+}
+
+/// The live games anyone may watch, for the launcher's Live page
+/// (docs/reports.md, "Live games").
+async fn live_games(State(state): State<ReportsState>) -> Response {
+    let Some(streams) = &state.streams else {
+        return json_error(StatusCode::NOT_FOUND, "no streams here");
+    };
+    match live::list(&state.pool, streams, &state.live).await {
+        Ok(list) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(list),
+        )
+            .into_response(),
+        Err(error) => {
+            warn!(target: "streams", %error, "database error");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the server's database failed",
+            )
+        }
+    }
+}
+
+/// Who a watch ticket is from: the dashboard (an admin's) or the launcher's
+/// Live page (anyone's, who takes a seat).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    Admin,
+    Public,
+}
+
+/// A seat of `watched` for a spectator of the Live page at `address`; none
+/// for an admin's ticket. The refusal's answer when the seats are taken.
+fn take_seat(
+    streams: &Streams,
+    holder: Holder,
+    watched: Watched,
+    address: IpAddr,
+) -> Result<Option<Seat>, Box<Response>> {
+    if holder == Holder::Admin {
+        return Ok(None);
+    }
+    match streams.seats.take(watched, address) {
+        Ok(seat) => Ok(Some(seat)),
+        Err(refused) => {
+            info!(target: "streams", ?watched, ?refused, "spectator without a seat");
+            let mut response = json_error(StatusCode::TOO_MANY_REQUESTS, &refused.message());
+            if refused == NoSeat::TooOften {
+                response.headers_mut().insert(
+                    axum::http::header::RETRY_AFTER,
+                    axum::http::HeaderValue::from(60),
+                );
+            }
+            Err(Box::new(response))
+        }
+    }
+}
+
+/// A spectator's stream of `frames`, which holds `seat` while it runs and
+/// ends when another connection of the address takes the seat over.
+fn stream_response(
+    frames: impl futures_util::Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static,
+    seat: Option<Seat>,
+) -> Response {
+    use futures_util::StreamExt;
+    let body = match seat {
+        None => Body::from_stream(frames),
+        Some(seat) => {
+            let taken_over = seat.taken_over();
+            Body::from_stream(frames.take_until(taken_over).map(move |frame| {
+                let _held = &seat;
+                frame
+            }))
+        }
+    };
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
             (axum::http::header::CACHE_CONTROL, "no-store"),
         ],
-        Body::from_stream(frames),
+        body,
     )
         .into_response()
 }
@@ -624,8 +713,8 @@ async fn watch_info(
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    if let Some(refused) = refuse_ticket(streams, &headers, match_id) {
-        return refused;
+    if let Err(refused) = match_ticket(streams, &headers, match_id) {
+        return *refused;
     }
     match crate::admin::spectated(&state.pool, match_id).await {
         Ok(Some(spectated)) => (
@@ -652,27 +741,26 @@ async fn watch_set_stream(
     State(state): State<ReportsState>,
     Path(set_id): Path<i64>,
     query: Result<Query<WatchQuery>, QueryRejection>,
+    ClientAddress(address): ClientAddress,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    if let Some(refused) = refuse_set_ticket(streams, &headers, set_id) {
-        return refused;
-    }
+    let holder = match set_ticket(streams, &headers, set_id) {
+        Ok(holder) => holder,
+        Err(refused) => return *refused,
+    };
+    let seat = match take_seat(streams, holder, Watched::Set(set_id), address) {
+        Ok(seat) => seat,
+        Err(refused) => return *refused,
+    };
     let from = query.ok().and_then(|Query(query)| query.set_game());
-    info!(target: "streams", set_id, ?from, "spectator joins a tournament set");
+    info!(target: "streams", set_id, ?from, seated = seat.is_some(), "spectator joins a tournament set");
     let frames = streams
         .clone()
         .watch_set(set_id, state.pool.clone(), state.replays.clone(), from);
-    (
-        [
-            (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
-            (axum::http::header::CACHE_CONTROL, "no-store"),
-        ],
-        Body::from_stream(frames),
-    )
-        .into_response()
+    stream_response(frames, seat)
 }
 
 /// What a spectator shows over a tournament set (docs/tournaments.md,
@@ -685,8 +773,8 @@ async fn watch_set_info(
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    if let Some(refused) = refuse_set_ticket(streams, &headers, set_id) {
-        return refused;
+    if let Err(refused) = set_ticket(streams, &headers, set_id) {
+        return *refused;
     }
     match crate::profiles::tournaments::watched::view(&state.pool, set_id).await {
         Ok(Some(view)) => (
@@ -718,14 +806,42 @@ fn refuse_ticket(
     })
 }
 
-/// The same for a tournament set's ticket, from the Tournaments page.
-fn refuse_set_ticket(
+/// Who holds the ticket of a request to watch `match_id`: one of the
+/// dashboard's Matches page or of the launcher's Live page; else the answer
+/// that refuses it.
+fn match_ticket(
+    streams: &Streams,
+    headers: &axum::http::HeaderMap,
+    match_id: i64,
+) -> Result<Holder, Box<Response>> {
+    let now = streams::now();
+    holder_of(headers, "match", |ticket| {
+        if streams.ticket_valid(ticket, match_id, now) {
+            Some(Holder::Admin)
+        } else {
+            streams
+                .public_ticket_valid(ticket, match_id, now)
+                .then_some(Holder::Public)
+        }
+    })
+}
+
+/// The same for a tournament set's ticket, from the Tournaments page or the
+/// Live page.
+fn set_ticket(
     streams: &Streams,
     headers: &axum::http::HeaderMap,
     set_id: i64,
-) -> Option<Response> {
-    refuse_unless(headers, "set", |ticket| {
-        streams.set_ticket_valid(ticket, set_id, streams::now())
+) -> Result<Holder, Box<Response>> {
+    let now = streams::now();
+    holder_of(headers, "set", |ticket| {
+        if streams.set_ticket_valid(ticket, set_id, now) {
+            Some(Holder::Admin)
+        } else {
+            streams
+                .public_set_ticket_valid(ticket, set_id, now)
+                .then_some(Holder::Public)
+        }
     })
 }
 
@@ -734,23 +850,34 @@ fn refuse_unless(
     what: &str,
     valid: impl Fn(&str) -> bool,
 ) -> Option<Response> {
+    holder_of(headers, what, |ticket| {
+        valid(ticket).then_some(Holder::Admin)
+    })
+    .err()
+    .map(|refused| *refused)
+}
+
+fn holder_of(
+    headers: &axum::http::HeaderMap,
+    what: &str,
+    holder: impl Fn(&str) -> Option<Holder>,
+) -> Result<Holder, Box<Response>> {
     let Some(ticket) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
     else {
-        return Some(json_error(
+        return Err(Box::new(json_error(
             StatusCode::UNAUTHORIZED,
-            "a ticket from the dashboard",
-        ));
+            "a ticket from the dashboard or the launcher's Live page",
+        )));
     };
-    if !valid(ticket.trim()) {
-        return Some(json_error(
+    holder(ticket.trim()).ok_or_else(|| {
+        Box::new(json_error(
             StatusCode::FORBIDDEN,
             &format!("the ticket does not let you watch this {what}"),
-        ));
-    }
-    None
+        ))
+    })
 }
 
 /// A game's kept replay for a spectator (docs/reports.md, "Watching"): the
@@ -3206,6 +3333,269 @@ mod tests {
             (&info["over"], info["games"].as_array().unwrap().len()),
             (&json!(true), 3)
         );
+    }
+
+    impl Server {
+        /// The launcher's Live page asks for its list.
+        async fn live(&self) -> Value {
+            let (status, list) = self.get("/api/v1/wfc/live", [192, 0, 2, 50]).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+            list
+        }
+
+        /// A spectator at `address` follows `link`, a Live page's Watch link:
+        /// the status, and the body to read frames from (or the refusal).
+        async fn tune_in(&self, link: &str, address: [u8; 4]) -> (StatusCode, Body) {
+            let (path, query) = link
+                .strip_prefix("recharged://")
+                .unwrap()
+                .split_once('?')
+                .unwrap();
+            let ticket = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("ticket="))
+                .unwrap();
+            let path = match path.split_once('/').unwrap() {
+                ("watch", id) => format!("/api/v1/wfc/streams/{id}"),
+                ("watch-set", id) => format!("/api/v1/wfc/streams/sets/{id}"),
+                other => panic!("{other:?}"),
+            };
+            let app = router(
+                self.pool.clone(),
+                self.gpcm.clone(),
+                self.replays.clone(),
+                self.streams.clone(),
+            )
+            .layer(MockConnectInfo(SocketAddr::from((address, 51000))));
+            let request = Request::get(path)
+                .header(header::AUTHORIZATION, format!("Bearer {ticket}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            (response.status(), response.into_body())
+        }
+    }
+
+    /// The error a refusal answers.
+    async fn refusal(body: Body) -> String {
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        answer["error"].as_str().unwrap().to_owned()
+    }
+
+    #[sqlx::test]
+    async fn the_live_page_lists_ranked_streams_whose_spectators_take_seats(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let streams = server.streams.clone().unwrap();
+        assert_eq!(server.live().await["games"], json!([]));
+
+        // A RANKED best of three, in its first game.
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        home["replays"] = json!(true);
+        let match_id = server.report(ANOSCH_HOME, &home).await.1["match_id"]
+            .as_i64()
+            .unwrap();
+        let mut away = as_sam(sam);
+        away["replays"] = json!(true);
+        assert_eq!(
+            server.report(SAM_HOME, &away).await.1["match_id"],
+            json!(match_id)
+        );
+        // Not before it streams.
+        assert_eq!(server.live().await["games"], json!([]));
+        streams.feed(match_id, 1, 0, b"one").unwrap();
+
+        // A friends' match streams too, but is not for everyone.
+        let kim_home = [203, 0, 113, 9];
+        let kim = server.log_in(3, "Kim", kim_home).await;
+        let mut friends = start();
+        friends["profile_id"] = json!(kim);
+        friends["series"] = json!(1_792_000_500);
+        friends["mode"] = json!("friends");
+        friends["mii"] = json!("Kim");
+        friends["opponent_mii"] = json!("Lou");
+        let friends_match = server.report(kim_home, &friends).await.1["match_id"]
+            .as_i64()
+            .unwrap();
+        streams.feed(friends_match, 1, 0, b"theirs").unwrap();
+
+        let list = server.live().await;
+        let games = list["games"].as_array().unwrap();
+        assert_eq!(games.len(), 1, "{list}");
+        let game = &games[0];
+        assert_eq!(
+            (
+                &game["kind"],
+                &game["match"],
+                &game["set"],
+                &game["best_of"]
+            ),
+            (&json!("ranked"), &json!(match_id), &json!(null), &json!(3)),
+            "{game}"
+        );
+        assert_eq!(
+            (&game["home"]["captain"], &game["home"]["sidekicks"]),
+            (&json!("mario"), &json!(["toad", "koopa", "boo"])),
+            "{game}"
+        );
+        assert_eq!(
+            (&game["away"]["captain"], &game["away"]["sidekicks"]),
+            (&json!("bowser"), &json!(["birdo", "boo", "dry_bones"])),
+            "{game}"
+        );
+        assert_eq!(game["series"], json!({"home": 0, "away": 0}));
+        // Game 1 streams, no goal told yet.
+        assert_eq!(
+            game["game"],
+            json!({"number": 1, "score": {"home": 0, "away": 0}})
+        );
+        assert_eq!(
+            (&game["watching"], &game["seats"], &game["full"]),
+            (&json!(0), &json!(null), &json!(false))
+        );
+        assert_eq!(list["seats"], json!({"taken": 0, "total": null}));
+        let link = game["watch"].as_str().unwrap().to_owned();
+        assert!(
+            link.starts_with(&format!("recharged://watch/{match_id}?ticket=")),
+            "{link}"
+        );
+        // Its goals as a side's game tells them.
+        let mut score = home.clone();
+        score["event"] = json!("score");
+        score["game"] = json!({"number": 1, "score": {"home": 1, "away": 0}});
+        assert_eq!(server.report(ANOSCH_HOME, &score).await.0, StatusCode::OK);
+        assert_eq!(
+            server.live().await["games"][0]["game"],
+            json!({"number": 1, "score": {"home": 1, "away": 0}})
+        );
+        assert!(link.ends_with("&release=R4QE"), "{link}");
+
+        // The link is anyone's, for this match alone and not the dashboard's
+        // kept replays.
+        let (status, mut first) = server.tune_in(&link, [192, 0, 2, 10]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frames(&mut first, 1).await[0].0, streams::FRAME_GAME);
+        let other = link.replace(
+            &format!("watch/{match_id}"),
+            &format!("watch/{friends_match}"),
+        );
+        assert_eq!(
+            server.tune_in(&other, [192, 0, 2, 11]).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let ticket = link
+            .split("ticket=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        assert_eq!(
+            server.kept(match_id, 1, Some(ticket)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let list = server.live().await;
+        assert_eq!(list["games"][0]["watching"], json!(1));
+        assert_eq!(list["seats"]["taken"], json!(1));
+
+        // One seat a game: the next spectator is turned away, but one more
+        // connection of the same address takes its own seat over, and the
+        // dashboard always watches.
+        streams.seats.set_limits(streams::SeatLimits {
+            per_stream: Some(1),
+            ..Default::default()
+        });
+        let list = server.live().await;
+        assert_eq!(
+            (&list["games"][0]["seats"], &list["games"][0]["full"]),
+            (&json!(1), &json!(true))
+        );
+        let (status, body) = server.tune_in(&link, [192, 0, 2, 12]).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(refusal(body).await.contains("seat"));
+        let (status, mut again) = server.tune_in(&link, [192, 0, 2, 10]).await;
+        assert_eq!(status, StatusCode::OK);
+        // The old connection gives its seat up.
+        ends(first).await;
+        assert_eq!(frames(&mut again, 1).await[0].0, streams::FRAME_GAME);
+        assert_eq!(server.live().await["games"][0]["watching"], json!(1));
+        let admin = streams.ticket(match_id, streams::now());
+        assert_eq!(server.watch(match_id, &admin).await.0, StatusCode::OK);
+        assert_eq!(server.live().await["games"][0]["watching"], json!(1));
+
+        // A seat frees when its spectator leaves.
+        drop(again);
+        tokio::task::yield_now().await;
+        let list = server.live().await;
+        assert_eq!(
+            (&list["games"][0]["watching"], &list["games"][0]["full"]),
+            (&json!(0), &json!(false))
+        );
+        let (status, _held) = server.tune_in(&link, [192, 0, 2, 12]).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test]
+    async fn the_live_page_lists_a_tournament_set_under_way_once(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let streams = server.streams.clone().unwrap();
+        let (set_id, _mario, _luigi) = tournament_set(&pool, anosch, sam).await;
+        assert_eq!(server.live().await["games"], json!([]));
+
+        // Game 1: Sam's game hosts it, so Luigi (the set's away player) is
+        // at home.
+        let first = server.best_of_one(anosch, sam, 1_792_000_100, true).await;
+        streams.feed(first, 1, 0, b"one").unwrap();
+        let list = server.live().await;
+        let games = list["games"].as_array().unwrap();
+        assert_eq!(games.len(), 1, "{list}");
+        let game = &games[0];
+        assert_eq!(
+            (
+                &game["kind"],
+                &game["set"],
+                &game["match"],
+                &game["best_of"]
+            ),
+            (
+                &json!("tournament"),
+                &json!(set_id),
+                &json!(null),
+                &json!(3)
+            ),
+            "{game}"
+        );
+        assert_eq!(game["tournament"]["name"], json!("Cup"));
+        assert_eq!(
+            (&game["home"]["name"], &game["away"]["name"]),
+            (&json!("Mario"), &json!("Luigi")),
+            "{game}"
+        );
+        // Sam's side of the match is the set's away player: in the set's
+        // places, Luigi is Sam's captain (the match's home one).
+        assert_eq!(
+            (&game["home"]["captain"], &game["away"]["captain"]),
+            (&json!("bowser"), &json!("mario")),
+            "{game}"
+        );
+        assert_eq!(game["game"]["number"], json!(1), "{game}");
+        let link = game["watch"].as_str().unwrap();
+        assert!(
+            link.starts_with(&format!("recharged://watch-set/{set_id}?ticket=")),
+            "{link}"
+        );
+
+        let (status, mut body) = server.tune_in(link, [192, 0, 2, 10]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frames(&mut body, 1).await[0].0, streams::FRAME_GAME);
+        assert_eq!(server.live().await["games"][0]["watching"], json!(1));
     }
 
     #[sqlx::test]

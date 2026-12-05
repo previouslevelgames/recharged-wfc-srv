@@ -543,6 +543,82 @@ the file from
 and plays it, then the match's later kept games: `X-Next-Game` names the next
 one. `404` for a game whose replay the server does not keep.
 
+### Live games
+
+From server 1.3.22, anyone may watch the RANKED matches and tournament sets
+being played, from the Live page of Recharged's launcher. It asks every few
+seconds, without signing in,
+
+`GET /api/v1/wfc/live`
+
+```json
+{"games": [
+  {"kind": "ranked", "match": 12, "set": null, "tournament": null,
+   "release": "R4QE", "best_of": 3,
+   "home": {"name": "Anosch", "country": "CH", "captain": "mario",
+            "sidekicks": ["toad", "koopa", "boo"]},
+   "away": {"name": "Sam", "country": null, "captain": "bowser",
+            "sidekicks": ["birdo", "boo", "dry_bones"]},
+   "series": {"home": 1, "away": 0},
+   "game": {"number": 2, "score": {"home": 0, "away": 1}},
+   "started_at": "2026-12-05T20:14:03Z",
+   "watch": "recharged://watch/12?ticket=...&release=R4QE",
+   "watching": 3, "seats": 50, "full": false}],
+ "seats": {"taken": 3, "total": 200}}
+```
+
+A ranked match is listed while its games stream; a tournament set
+(`"kind": "tournament"`, `set` and `tournament`: its `id`, `name`, `format`,
+`side`, `round` and the side's `last_round`, to name the round) while one of its
+games is played or between two of them, until it is decided, in the set's
+places (its matches are friends' matches and not listed again). Friends'
+matches outside a set are never listed. `series` is the games each side won,
+`game` the game being played (its number in the series and its goals as a
+side's game told them last, see [Live score](#live-score); 0-0 while its
+stream runs and no goal was told), none between games. `captain` and
+`sidekicks` are of the match being played (a set's last one between games), by
+the server's names; none for a set whose first game has not started.
+`watching` is the spectators who took a seat of it, `seats` its seats (none: no
+limit), `full` whether no seat is free for it, its own or the server's. `watch`
+is the link the launcher opens, with a ticket anyone may use, for this match or
+set alone, for four hours; it lets no one download kept replays. At most 100
+games; the database is asked at most every 5 seconds, the seats every time.
+`404` on a server without replays.
+
+### Seats
+
+Every spectator who came by a Live page's link takes a seat while their stream
+runs, so that the streams cannot take all of the server's upload, which the
+matches being played need. The admins' own Watch takes none and is never
+refused. An owner sets three limits on the Maintenance page of `/admin`, which
+hold at once for the next spectator and are kept across restarts
+(`stream_seats`); a limit not set is no limit, the default:
+
+| Limit | | |
+|---|---|---|
+| `per_stream` | seats a game | spectators of one match or set; 0: only admins watch |
+| `total` | seats in all | spectators of every game together |
+| `per_address` | streams an address | games one address watches at once, from 1 |
+
+(`PUT /admin/api/maintenance/stream-seats` with the three, `null` for none, at
+most 100,000 each; `stream_seats` in `GET /admin/api/maintenance` gives them,
+who set them last and the seats taken.) An address (an IPv6 one with its /64)
+holds one seat of a stream: a new connection of it to the same stream takes its
+seat over and the old connection's stream ends, so a spectator whose connection
+broke comes back at once, and a computer that starts many games fills one seat.
+An address that comes more than 12 times in a minute waits: each time the game
+comes from its start. Lowering a limit turns no one out; it holds for those
+who come next. When no seat is free, the stream answers
+
+| Status | Body |
+|---|---|
+| 429 | `{"error": "all 50 seats of this game are taken"}` |
+| 429 | `{"error": "all 200 seats of the server's live games are taken"}` |
+| 429 | `{"error": "you watch another live game already"}` |
+| 429 | `{"error": "you joined too often in the last minute: wait a moment"}`, with `Retry-After: 60` |
+
+and Recharged shows the reason and stops.
+
 ## Trust
 
 As for gamestats2's puts ([gamestats2.md](gamestats2.md#trust)), a report
