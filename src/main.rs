@@ -172,6 +172,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Ok(joined) => info!("Matches of two releases joined: {joined} (each side had opened one)"),
         Err(error) => warn!("Matches of two releases not joined: {error}"),
     }
+    match app.load_stream_seats().await {
+        Ok(None) => {}
+        Ok(Some(limits)) => info!(
+            "Spectators' seats: {} a game, {} in all, {} streams an address",
+            seats(limits.per_stream),
+            seats(limits.total),
+            seats(limits.per_address),
+        ),
+        Err(error) => warn!("Spectators' seats not read, none limited: {error}"),
+    }
     let router = app.router(admin, profiles);
     // HTTP stops gracefully on a signal; the others stop with it.
     tokio::select! {
@@ -187,6 +197,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         result = app.record_sets() => result?,
     }
     Ok(())
+}
+
+/// A seat limit for the log: its number, or "no limit".
+fn seats(limit: Option<u32>) -> String {
+    limit.map_or_else(|| "no limit".into(), |limit| limit.to_string())
 }
 
 /// The port in the variable `name`, or `default`.

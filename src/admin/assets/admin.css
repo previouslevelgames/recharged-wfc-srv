@@ -1687,6 +1687,11 @@ td.actions .button + .button {
   font-size: 12px;
 }
 
+.editor-field small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .editor-check {
   display: flex;
   gap: 8px;

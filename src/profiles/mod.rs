@@ -68,7 +68,10 @@ use crate::{
 
 pub use config::{Config, DiscordClient, DiscordEndpoints, VARIABLES};
 use discord::SignInError;
-use mii_sign_in::ClientAddress;
+pub(crate) use mii_sign_in::ClientAddress;
+/// Where a request comes from and how often each address asks, for the
+/// spectators' seats (src/streams/seats.rs).
+pub(crate) use mii_sign_in::{PerAddress, bucket as address_bucket};
 pub(crate) use players::names as player_names;
 use players::{Identity, LinkRefusal, Player};
 use sign_in::{Link, Outcome, Poll, SIGN_IN_TTL, SignIns};

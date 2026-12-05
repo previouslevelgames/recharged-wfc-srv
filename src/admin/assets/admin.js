@@ -4811,6 +4811,7 @@ function renderMaintenance(data) {
   const boards = data.content.leaderboards;
   const empty = boards.entries + boards.past_entries === 0;
   launcherMessage.load(data.content.launcher_message);
+  streamSeats.load(data.content.stream_seats);
   return [
     testSignInCard(data.content.test_sign_in),
     mariostrikersReportsCard(data.content.mariostrikers_reports),
@@ -5107,6 +5108,103 @@ const launcherMessage = {
       this.say('Removed.', 'good');
     } catch (error) {
       this.say(error.message, 'critical');
+    }
+    this.busy = false;
+    this.show();
+  },
+};
+
+/** The spectators' seats of the launcher's Live page (docs/reports.md,
+ * "Seats"): how many may watch one game, all games together and from one
+ * address. They take effect at once, for the next spectator. Like the
+ * launcher's message, the card stays out of the polled page so typing
+ * survives each refresh. None on a server without replays, whose games do
+ * not stream. */
+const streamSeats = {
+  node: null,
+  state: null,
+  busy: false,
+
+  load(state) {
+    if (!state) {
+      if (this.node) this.node.remove();
+      this.node = null;
+      return;
+    }
+    if (!this.node) this.build(state);
+    this.state = state;
+    this.show();
+  },
+
+  build(state) {
+    const limit = (least, label, about) => {
+      const input = h('input', { type: 'number', min: String(least), max: String(state.most), step: '1', placeholder: 'no limit' });
+      return [input, h('label', { class: 'editor-field' }, h('span', null, label), input, h('small', null, about))];
+    };
+    const [perStream, perStreamField] = limit(0, 'Seats a game', 'Spectators of one match or tournament set. 0: only admins watch.');
+    const [total, totalField] = limit(0, 'Seats in all', 'Spectators of every game together, what the server sends at most.');
+    const [perAddress, perAddressField] = limit(1, 'Streams an address', 'Games one address watches at once (an IPv6 address with its /64).');
+    this.inputs = { per_stream: perStream, total, per_address: perAddress };
+    this.fill(state.limits);
+    this.saveButton = h('button', { class: 'button primary', type: 'submit' }, 'Save');
+    this.status = h('span', { class: 'editor-status', role: 'status' });
+    this.badge = h('span');
+    this.shown = h('p', { class: 'message-meta' });
+    this.node = h(
+      'section',
+      { class: 'card' },
+      h('header', { class: 'card-head' }, h('h2', null, 'Live streams'), this.badge),
+      h(
+        'div',
+        { class: 'operation' },
+        h('p', null, "Anyone may watch the RANKED matches and tournament sets that the launcher's Live page lists, and each spectator takes a seat while they watch. When the seats are taken, the next spectator is turned away until one leaves. Watching from the dashboard takes no seat."),
+        h('p', null, 'An empty field is no limit. One address that opens the same game again takes over its own seat.'),
+        this.shown,
+      ),
+      h(
+        'form',
+        { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
+        h('div', { class: 'editor-row' }, perStreamField, totalField, perAddressField),
+        h('div', { class: 'editor-actions' }, this.saveButton, this.status),
+      ),
+    );
+    document.getElementById('body').before(this.node);
+  },
+
+  /** `limits` into the fields. */
+  fill(limits) {
+    for (const [key, input] of Object.entries(this.inputs)) input.value = limits[key] ?? '';
+  },
+
+  show() {
+    const { limits, set, taken } = this.state;
+    const limited = Object.values(limits).some((limit) => limit != null);
+    this.badge.replaceChildren(badge(limited ? 'accent' : null, limited ? 'Limited' : 'No limit'));
+    const seats = (limit) => (limit == null ? 'no limit' : count(limit));
+    const how = set
+      ? `Set by ${set.changed_by}, ${dateTime.format(new Date(set.changed_at))}.`
+      : 'No limit set yet.';
+    this.shown.textContent = `${count(taken)} ${taken === 1 ? 'seat' : 'seats'} taken now · a game: ${seats(limits.per_stream)} · in all: ${seats(limits.total)} · an address: ${seats(limits.per_address)}. ${how}`;
+    this.saveButton.disabled = this.busy;
+  },
+
+  async save() {
+    const limits = {};
+    for (const [key, input] of Object.entries(this.inputs)) {
+      limits[key] = input.value === '' ? null : Number(input.value);
+    }
+    this.busy = true;
+    this.status.textContent = 'Saving…';
+    this.status.dataset.tone = '';
+    this.show();
+    try {
+      this.state = await send('PUT', '/admin/api/maintenance/stream-seats', limits);
+      this.fill(this.state.limits);
+      this.status.textContent = 'Saved: the next spectator gets a seat by them.';
+      this.status.dataset.tone = 'good';
+    } catch (error) {
+      this.status.textContent = error.message;
+      this.status.dataset.tone = 'critical';
     }
     this.busy = false;
     this.show();

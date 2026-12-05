@@ -612,7 +612,7 @@ pub struct TournamentPart {
     pub format: String,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Named {
     pub name: String,
     /// The player's flag (two capital letters, as the menus show it), if
@@ -645,26 +645,7 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
         .players
         .map(|(home, away)| vec![home, away])
         .unwrap_or_default();
-    let mut named: HashMap<i64, Named> = sqlx::query!(
-        "SELECT player_id, display_name,
-                CASE country_choice WHEN 'auto' THEN country WHEN 'none' THEN NULL
-                     ELSE country_choice END AS country
-         FROM players WHERE player_id = ANY($1)",
-        &ids,
-    )
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .map(|row| {
-        (
-            row.player_id,
-            Named {
-                name: row.display_name,
-                country: row.country,
-            },
-        )
-    })
-    .collect();
+    let mut named = named(pool, &ids).await?;
     let (home, away) = set.players.map_or((None, None), |(home, away)| {
         (named.remove(&home), named.remove(&away))
     });
@@ -685,6 +666,61 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
         away,
         games,
     }))
+}
+
+/// The players `ids` by name, with their flags.
+pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sqlx::Error> {
+    Ok(sqlx::query!(
+        "SELECT player_id, display_name,
+                CASE country_choice WHEN 'auto' THEN country WHEN 'none' THEN NULL
+                     ELSE country_choice END AS country
+         FROM players WHERE player_id = ANY($1)",
+        ids,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| {
+        (
+            row.player_id,
+            Named {
+                name: row.display_name,
+                country: row.country,
+            },
+        )
+    })
+    .collect())
+}
+
+/// The sets being played now, for the launcher's Live page
+/// (docs/reports.md, "Live games"): of a tournament that runs, a game of
+/// theirs under way, or one played and the set not decided yet. With their
+/// matches; the first of the tournament's bracket first.
+pub async fn under_way(pool: &PgPool) -> Result<Vec<(WatchedSet, Vec<SetMatch>)>, sqlx::Error> {
+    let ids = sqlx::query_scalar!(
+        r#"SELECT s.tournament_set_id FROM tournament_sets s JOIN tournaments t USING (tournament_id)
+           WHERE t.state = 'running' AND t.hidden_at IS NULL AND s.players_at IS NOT NULL
+             AND s.state IN ('ready', 'playing', 'disputed')
+           ORDER BY s.tournament_id, s.index"#
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut sets = Vec::new();
+    for id in ids {
+        let Some(set) = set(pool, id).await? else {
+            continue;
+        };
+        if !set.watchable() {
+            continue;
+        }
+        let matches = matches(pool, &set).await?;
+        let started =
+            matches.iter().any(|set_match| set_match.in_progress) || !counted(&matches).is_empty();
+        if started && !over(&set, &matches) {
+            sets.push((set, matches));
+        }
+    }
+    Ok(sets)
 }
 
 /// The game release a spectator of the set starts: the one the set's

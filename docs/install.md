@@ -281,7 +281,11 @@ switches RANKED results to mariostrikers.gg on or off, for the matches that
 end from then on, and shows the latest reports and how the site answered
 ([reports.md](reports.md#mariostrikersgg)): every report counts in the
 site's ratings, so switch it on on the public server only. It needs
-`MARIOSTRIKERS_API_KEY`. Without the four `/admin`
+`MARIOSTRIKERS_API_KEY`. **Live streams** limits how many spectators of the
+launcher's Live page watch one game, all games together and from one address
+([reports.md](reports.md#seats)), so the streams leave upload for the matches;
+the limits hold at once and stay across restarts, and an empty field is no
+limit. It needs `REPLAYS`. Without the four `/admin`
 variables, the server runs as before and `/admin` answers 404. With only some of
 them, the container stops at start and its log names the missing ones.
 

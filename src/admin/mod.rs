@@ -43,6 +43,8 @@ pub(crate) use matches::spectated;
 /// Reported matches for tests elsewhere, e.g. a player's stats.
 #[cfg(test)]
 pub(crate) use matches::tests::Games;
+/// The matches in progress, for the launcher's Live page.
+pub(crate) use matches::{Playing, PlayingSide, playing};
 
 use std::{fmt::Display, future::Future, sync::Arc, time::Duration};
 
@@ -298,6 +300,7 @@ pub(crate) fn router(
             "/admin/api/maintenance/launcher-message",
             post(post_launcher_message).delete(remove_launcher_message),
         )
+        .route("/admin/api/maintenance/stream-seats", put(set_stream_seats))
         .route("/admin/api/wfc-profiles/{id}/player", put(link_profile))
         .route("/admin/api/players/merge", post(arm_merge_players))
         .route("/admin/api/players/merge/confirm", post(merge_players))
@@ -1215,6 +1218,7 @@ async fn api_maintenance(State(state): State<Arc<AdminState>>, jar: CookieJar) -
                 &state.gpcm,
                 state.test_sign_in,
                 state.mariostrikers,
+                state.streams.as_deref(),
             ),
         )
         .await
@@ -1628,6 +1632,49 @@ async fn switch_mariostrikers_reports(
     }
     match maintenance::mariostrikers_reports(&state.pool).await {
         Ok(reports) => Json(reports).into_response(),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
+}
+
+/// Sets the spectators' seats (docs/reports.md, "Seats"): at once, for the
+/// next spectator, and kept across restarts.
+async fn set_stream_seats(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(limits): Json<crate::streams::SeatLimits>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    let Some(streams) = &state.streams else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "the server keeps no replays: no game streams",
+        );
+    };
+    if !limits.valid() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "a limit is a number of seats up to {}, an address's at least 1; empty for none",
+                crate::streams::MOST_SEATS
+            ),
+        );
+    }
+    if let Err(failure) = crate::streams::store_seat_limits(&state.pool, limits, &owner.email).await
+    {
+        warn!(target: "admin", error = %failure, "database error");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+    }
+    streams.seats.set_limits(limits);
+    info!(target: "admin", email = %owner.email, ?limits, "spectators' seats set");
+    match maintenance::stream_seats(&state.pool, streams).await {
+        Ok(seats) => Json(seats).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")

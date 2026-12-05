@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.tournament_set_id FROM tournament_sets s JOIN tournaments t USING (tournament_id)\n           WHERE t.state = 'running' AND t.hidden_at IS NULL AND s.players_at IS NOT NULL\n             AND s.state IN ('ready', 'playing', 'disputed')\n           ORDER BY s.tournament_id, s.index",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tournament_set_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_sets",
+            "name": "tournament_set_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "858b66924ae2d0676fd16f187edf1dadcf39c353fec3c94e3f0012393d1db3c1"
+}
