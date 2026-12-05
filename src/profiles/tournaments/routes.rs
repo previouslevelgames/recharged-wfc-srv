@@ -67,6 +67,12 @@ fn refused(refusal: Refusal) -> Response {
             StatusCode::CONFLICT,
             "you or your opponent already have a match to play",
         ),
+        // Neither comes from the players' own requests.
+        Refusal::Draft | Refusal::Archived => {
+            json_error(StatusCode::NOT_FOUND, "no such tournament")
+        }
+        Refusal::Published => json_error(StatusCode::CONFLICT, "it is open for entries"),
+        Refusal::Entered(_) => json_error(StatusCode::CONFLICT, "the tournament is full"),
     }
 }
 

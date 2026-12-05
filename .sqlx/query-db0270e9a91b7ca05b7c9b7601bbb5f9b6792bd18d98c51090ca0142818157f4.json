@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tournament_id, player_id AS \"player_id!\" FROM tournament_entrants\n           WHERE tournament_id = ANY($1) AND place = 1 AND player_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tournament_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_entrants",
+            "name": "tournament_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "player_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tournament_entrants",
+            "name": "player_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "db0270e9a91b7ca05b7c9b7601bbb5f9b6792bd18d98c51090ca0142818157f4"
+}

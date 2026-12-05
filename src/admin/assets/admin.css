@@ -2284,30 +2284,77 @@ dialog.set-dialog {
 }
 
 /* The tournaments hidden from the game: a line each, its menu at the end. */
-.hidden-tournaments {
+.tournament-tabs {
+  justify-self: start;
+}
+
+.tab-count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The archive: a line each, its name opening its card. */
+.archive-list {
   margin: 0;
   padding: 0 20px 12px;
   list-style: none;
 }
 
-.hidden-tournaments > li {
+.archive-list > li {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 52px;
   padding: 10px 0;
   border-top: 1px solid var(--hairline);
 }
 
-.hidden-tournament {
+.archive-line {
   display: grid;
   flex: 1;
   gap: 2px;
   min-width: 0;
 }
 
-.hidden-tournament .sub {
+.archive-line .sub {
   color: var(--muted);
   font-size: 12px;
+}
+
+.archive-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.archive-open:hover {
+  text-decoration: underline;
+}
+
+.archive-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.archive-list > li.open .archive-open {
+  color: var(--accent-ink);
+}
+
+/* Edit…: a tournament's settings, in a dialog. */
+.settings-dialog input {
+  font-family: inherit;
+}
+
+.settings-dialog input:focus-visible {
+  outline-color: var(--accent);
 }
 
 /* Players entered by an admin who haven't signed in yet, under the entrants;
