@@ -1,7 +1,8 @@
 //! The Stats page: what the characters did in the online games whose replays
 //! the server keeps (`game_stats`, docs/stats.md), over a span of UTC days,
 //! by day, week, month or season; and the span's rows as CSV, to work on
-//! elsewhere.
+//! elsewhere. Beside them, from the match reports, the sets and games of
+//! ranked and friends.
 //!
 //! Captains, sidekicks and stadiums count the games that ended normally:
 //! a game cut short by a disconnect or a desync says little about who
@@ -150,6 +151,8 @@ pub struct Stats {
     keeps_replays: bool,
     pending: i64,
     totals: Totals,
+    /// Ranked and friends, whatever `mode` shows: their sets and games.
+    played: [Played; 2],
     periods: Vec<Period>,
     captains: Vec<Captain>,
     sidekicks: Vec<Sidekick>,
@@ -182,6 +185,17 @@ struct Totals {
     /// The CSVs' rows: a row per character of each game, and the moments.
     rows: i64,
     moments: i64,
+}
+
+/// A mode's sets begun in the span that played a game, and those games
+/// and their seconds of play, as the match reports say: every reported
+/// game counts, with stats or not.
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct Played {
+    mode: &'static str,
+    sets: i64,
+    games: i64,
+    seconds: i64,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -351,6 +365,35 @@ async fn read_on(
     totals.moments = counts.moments;
     totals.reported = counts.reported;
 
+    // Both modes: each set's games once, though both its sides report them.
+    let mut played = ["ranked", "friends"].map(|mode| Played {
+        mode,
+        ..Played::default()
+    });
+    let modes = sqlx::query!(
+        r#"SELECT m.mode AS "mode!",
+                  count(DISTINCT m.match_id) AS "sets!",
+                  count(*) AS "games!",
+                  sum(g.seconds) AS "seconds!"
+           FROM online_matches m
+           CROSS JOIN LATERAL (SELECT number, max(seconds) AS seconds
+                               FROM online_match_games
+                               WHERE match_id = m.match_id GROUP BY number) g
+           WHERE m.started_at >= $1 AND m.started_at < $2
+           GROUP BY m.mode"#,
+        start,
+        end,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in modes {
+        if let Some(mode) = played.iter_mut().find(|played| played.mode == row.mode) {
+            mode.sets = row.sets;
+            mode.games = row.games;
+            mode.seconds = row.seconds;
+        }
+    }
+
     // Each team once (its five rows summed), then by captain.
     let captains = sqlx::query_as!(
         Captain,
@@ -469,6 +512,7 @@ async fn read_on(
         keeps_replays,
         pending: counts.pending,
         totals,
+        played,
         periods,
         captains,
         sidekicks,
@@ -922,6 +966,84 @@ mod tests {
             })
         );
         assert_eq!(stats.totals.shutouts, 1);
+    }
+
+    /// A set of Anosch (home) and Sam in `mode`, begun `at`, whose games
+    /// both sides report: `seconds` each, as the home side saw it (the
+    /// away side saw 10 seconds fewer).
+    async fn set(games: &Games, series: i64, mode: &str, seconds: &[i64], at: &str) {
+        let mut home = games.report(games.anosch, series, "home", "start");
+        let mut away = games.report(games.sam, series + 1, "away", "start");
+        for report in [&mut home, &mut away] {
+            report["mode"] = mode.into();
+            report["best_of"] = 5.into();
+        }
+        let match_id = games.send(&home).await;
+        games.send(&away).await;
+        for (number, &length) in (1..).zip(seconds) {
+            for (report, length) in [(&home, length), (&away, length - 10)] {
+                let mut report = Games::game(report.clone(), number, 1, 0);
+                report["game"]["seconds"] = length.into();
+                games.send(&report).await;
+            }
+        }
+        sqlx::query("UPDATE online_matches SET started_at = $2::timestamptz WHERE match_id = $1")
+            .bind(match_id)
+            .bind(at)
+            .execute(&games.pool)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn ranked_and_friends_count_their_sets_and_games(pool: PgPool) {
+        let games = Games::new(pool.clone()).await;
+        let at = "2026-12-02 20:00:00+00";
+        set(&games, 10, "ranked", &[180], at).await;
+        set(&games, 20, "ranked", &[180, 200], at).await;
+        set(&games, 30, "friends", &[180, 190, 300], at).await;
+        // No game played, and begun before the span: not counted.
+        set(&games, 40, "friends", &[], at).await;
+        set(&games, 50, "friends", &[180], "2026-11-29 23:59:59+00").await;
+
+        // Whatever the mode shown, and with no game stats.
+        for mode in ["ranked", "friends", "all"] {
+            let stats = read_on(
+                &pool,
+                &query("2026-11-30", "2026-12-04", mode, "day"),
+                true,
+                date(2026, 12, 4),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                stats.played,
+                [
+                    Played {
+                        mode: "ranked",
+                        sets: 2,
+                        games: 3,
+                        seconds: 180 + 180 + 200,
+                    },
+                    Played {
+                        mode: "friends",
+                        sets: 1,
+                        games: 3,
+                        seconds: 180 + 190 + 300,
+                    },
+                ]
+            );
+            assert_eq!(stats.totals.games, 0);
+        }
+        let empty = read_on(
+            &pool,
+            &query("2026-12-03", "2026-12-04", "ranked", "day"),
+            true,
+            date(2026, 12, 4),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty.played.map(|mode| mode.sets), [0, 0]);
     }
 
     #[sqlx::test]

@@ -251,7 +251,8 @@ Mii, Recharged player, profile number, friend code, console or address
 the one of **Leaderboards** finds a Mii, player, profile or friend code on
 every board, with its rank. **Stats** sums the game stats of any span of days
 (captains, sidekicks, stadiums, games won to 0 and the biggest win, by day,
-week, month or season) and downloads them, and the games' moments, as CSV ([stats.md](stats.md#the-stats-page)); it refreshes every minute. **Monitoring** starts with the last 48 hours as a timeline that moves
+week, month or season), compares the ranked and friends sets played, and
+downloads them, and the games' moments, as CSV ([stats.md](stats.md#the-stats-page)); it refreshes every minute. **Monitoring** starts with the last 48 hours as a timeline that moves
 with the clock: the players online (logged in to WFC, and of them with
 Recharged open; the server counts them every minute and keeps 30 days), the
 matches in progress, and below them what went wrong in each half hour, with a

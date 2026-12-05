@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.mode AS \"mode!\",\n                  count(DISTINCT m.match_id) AS \"sets!\",\n                  count(*) AS \"games!\",\n                  sum(g.seconds) AS \"seconds!\"\n           FROM online_matches m\n           CROSS JOIN LATERAL (SELECT number, max(seconds) AS seconds\n                               FROM online_match_games\n                               WHERE match_id = m.match_id GROUP BY number) g\n           WHERE m.started_at >= $1 AND m.started_at < $2\n           GROUP BY m.mode",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mode!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sets!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "games!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "seconds!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "6d07cf0673113e29bc00805e972ab5b29c9d2f06762c631c85f572d0df3cf412"
+}

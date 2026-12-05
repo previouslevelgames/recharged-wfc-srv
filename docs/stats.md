@@ -108,6 +108,12 @@ leaderboards), this month and everything. It shows ranked games, friends or both
 - **Games**, how many of the games the match reports name have stats, how
   many were won to 0 (the loser scored none; a 0–0 draw is not one), and the
   biggest win (the most goals between the teams) and how many games ended so.
+- **Ranked and friends**: for each mode, the sets begun in the span that
+  played a game, their games, the games a set and the time played, each with
+  its share of both modes. Unlike the rest of the page, this comes from the
+  match reports, not the replays: it counts every reported game, with stats or
+  not, whichever mode the page shows. A set's game counts once, though both
+  sides report it; its length is the longer of the two the sides reported.
 - **Periods**: the games, games won to 0, profiles, goals and length by day,
   week (from Monday), month or season.
 - **Captains**: how often picked, won and lost, won to 0 and lost to 0, goals

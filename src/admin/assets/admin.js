@@ -3164,6 +3164,8 @@ function renderStats(data) {
   const counted = 'games that ended normally';
   const periodMax = Math.max(0, ...content.periods.map((period) => period.games));
   const teams = 2 * games;
+  const played = content.played;
+  const all = (key) => played.reduce((sum, mode) => sum + mode[key], 0);
 
   return [
     content.keeps_replays
@@ -3186,6 +3188,24 @@ function renderStats(data) {
       tile('Profiles', count(totals.profiles), 'WFC profiles that played them'),
       tile('Goals', perOne(totals.goals, games, 2), 'A game, both teams'),
       tile('Length', games ? duration(totals.seconds / games) : '—', 'A game on average, overtime included'),
+    ),
+    card(
+      'Ranked and friends',
+      'Sets begun in this span that played a game, and their games, whatever the mode shown: every game the match reports name counts, with stats or not',
+      table(
+        [
+          { label: 'Mode', cell: (row) => ({ ranked: 'Ranked', friends: 'Friends' })[row.mode] || row.mode },
+          { label: 'Sets', num: true, cell: (row) => integer.format(row.sets) },
+          { label: 'Of all sets', num: true, cell: (row) => share(row.sets, all('sets')) },
+          { label: 'Games', num: true, cell: (row) => integer.format(row.games) },
+          { label: 'Of all games', num: true, cell: (row) => share(row.games, all('games')) },
+          { label: 'Games a set', num: true, cell: (row) => perOne(row.games, row.sets) },
+          { label: 'Time played', num: true, cell: (row) => (row.seconds ? duration(row.seconds) : '—') },
+          { label: 'Of all time', num: true, cell: (row) => share(row.seconds, all('seconds')) },
+        ],
+        all('sets') ? played : [],
+        'No sets begun in this span.',
+      ),
     ),
     card(
       'Periods',
