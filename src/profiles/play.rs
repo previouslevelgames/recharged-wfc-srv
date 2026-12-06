@@ -491,7 +491,13 @@ pub(super) async fn profile_standing(
             .any(|profile| profile.profile_id == profile_id),
         Err(error) => return database_error(error),
     };
-    let mut body = json!({ "mariostrikers": look.standing });
+    // The flag beside the name on the game's own player rows (RANKED search,
+    // DOMINATION DRAFT), like in the menus.
+    let country = match players::countries_of_profiles(&state.pool, &[profile_id]).await {
+        Ok(mut countries) => countries.remove(&profile_id),
+        Err(error) => return database_error(error),
+    };
+    let mut body = json!({ "mariostrikers": look.standing, "country": country });
     if own && look.known {
         if look.ranked == RankedProfile::Missing && state.config.ranked_discord_only() {
             // The site would not rate the player's RANKED results: no ticket,
@@ -1155,8 +1161,10 @@ impl ProfilesState {
                 "friend_code": opponent.friend_code,
                 "wfc": opponent_wfc,
                 "mariostrikers": opponent.mariostrikers,
+                "country": opponent.country,
             })),
             "you_mariostrikers": player.mariostrikers,
+            "you_country": player.country,
             "rule_set": found.rule_set,
             "rules": found.rules,
             "rules_hash": found.rules_hash,
