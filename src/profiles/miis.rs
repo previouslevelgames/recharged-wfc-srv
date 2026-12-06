@@ -30,7 +30,7 @@ pub struct MiiProfile {
     /// `match`, from DWC's status.
     pub status: Option<&'static str>,
     /// While matchmaking or in a match: `ranked` (matched with anybody) or
-    /// `friends`.
+    /// `friends` (a friend room, or a Recharged set's match: unranked).
     #[serde(rename = "match")]
     pub match_kind: Option<&'static str>,
     /// Its last login, in Unix seconds.
@@ -59,6 +59,9 @@ fn match_kind(presence: &Presence) -> Option<&'static str> {
     match presence.matchmaking? {
         Matchmaking::Anybody => Some("ranked"),
         Matchmaking::Friends => Some("friends"),
+        // A Recharged set's games search as for RANKED, but find only each
+        // other: no RANKED search, and an unranked match, as they report it.
+        Matchmaking::Set(_) => (presence.status == Some(2)).then_some("friends"),
     }
 }
 
@@ -344,6 +347,15 @@ mod tests {
         );
         assert_eq!(
             shown(2, Some(Matchmaking::Friends), None),
+            ("match", Some("friends"))
+        );
+        // A Recharged set: its search is no RANKED one, its match unranked.
+        assert_eq!(
+            shown(3, Some(Matchmaking::Set(7)), None),
+            ("matchmaking", None)
+        );
+        assert_eq!(
+            shown(2, Some(Matchmaking::Set(7)), None),
             ("match", Some("friends"))
         );
         // A game that logged in playing (the server restarted) doesn't say.

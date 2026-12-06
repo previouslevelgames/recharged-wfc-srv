@@ -256,7 +256,7 @@ heartbeat (`NULL` for the launcher); a changed activity is written at once.
 The lists show it, and nobody can challenge a player in a match.
 
 In a match, games from Recharged 1.2.0 (test builds since 2026-11-02) also
-say its kind in a `Recharged-Match` header: `ranked` and `friends` (online, or friends on a LAN), `tournament`
+say its kind in a `Recharged-Match` header: `ranked` and `friends` (online, or friends on a LAN; a Recharged set's match is `friends`, unranked, which Recharged up to 1.2.5 said as `ranked`), `tournament`
 (an online tournament), `cpu` (Domination against the computer, or the
 computer against itself), `local` (Domination with players on both teams at
 one computer), `cup` (Road to the Striker Cup), `challenge` (a Striker
@@ -414,8 +414,11 @@ the game shows for it (`0868-9934-5920`), `status` while logged in what the
 game does (`menu`, `matchmaking` or `match`, from DWC's status), `match`
 whom that matchmaking or match is with (`ranked`: the game matches with
 anybody only for ranked matches; `friends`: in a room one of them hosts,
-whose host plays once a friend has joined; `null` otherwise, and for a game
-that was already playing when the server started) and `last_online` the last
+whose host plays once a friend has joined, or a Recharged set's match, which
+is unranked; `null` otherwise, for a set's games while they look for each
+other (they search as for RANKED, but each finds only its opponent; up to
+1.3.23 `ranked`) and for a game that was already playing when the server
+started) and `last_online` the last
 login in Unix seconds.
 
 `GET /api/v1/players` has them as `mii_friends`: the Mii profiles the

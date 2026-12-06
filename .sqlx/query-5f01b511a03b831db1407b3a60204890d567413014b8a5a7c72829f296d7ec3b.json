@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, random)\n                     VALUES ('test', 'accepted', $1, $2, 'Casual', '{}', 'hash', $3)\n                     RETURNING match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5f01b511a03b831db1407b3a60204890d567413014b8a5a7c72829f296d7ec3b"
+}

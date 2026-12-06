@@ -30,11 +30,27 @@ const STATUSES = {
   5: ["Joining a friend's room", 'warning', 'Joining the friend match another player hosts'],
   6: ['Hosting a friend room', 'warning', 'Its game hosts a friend match: friends join its room'],
 };
+// A Recharged set's match by the set's kind (docs/profiles.md, "Matches"):
+// unranked, as its games report it, though they meet in RANKED's search.
+const SET_MATCHES = {
+  challenge: ['In a friend match', 'a challenge or a rematch'],
+  random: ['In a random match', 'from a search for a random opponent'],
+  tournament: ['In a tournament set', "a tournament's set"],
+};
 // A login's status as STATUSES names it, a match by whom it is with (the
 // game matches with anybody only for RANKED; friends meet in a room one of
-// them hosts), and a hosted room with who is in it.
+// them hosts; a Recharged set's games search as for RANKED, but the server
+// lets each find only its opponent), and a hosted room with who is in it.
 function statusOf(online) {
   const [name, tone, about] = STATUSES[online.status] || ['Logged in', 'good', 'Logged in to WFC'];
+  if (online.matchmaking === 'set' && online.set) {
+    const id = online.set.match_id;
+    if (online.status === 3) return ['Finding its set opponent', tone, `Set ${id}: in the game's RANKED search, which finds only the set's opponent`];
+    if (online.status === 2) {
+      const [setName, kind] = SET_MATCHES[online.set.kind] || ['In a set', 'a Recharged set'];
+      return [setName, tone, `Playing set ${id}, ${kind}: unranked`];
+    }
+  }
   if (online.status === 2 && online.matchmaking === 'anybody') return ['In a RANKED match', tone, 'Playing a RANKED match against anybody'];
   if (online.status === 2 && online.matchmaking === 'friends') return ['In a friend match', tone, 'Playing a match with friends'];
   if (online.status === 6 && online.room_players >= 2) {
