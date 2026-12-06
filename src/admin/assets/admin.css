@@ -1983,6 +1983,12 @@ dialog.confirm::backdrop {
   overflow-wrap: anywhere;
 }
 
+/* A new API key, shown once. */
+
+.key-made[hidden] {
+  display: none;
+}
+
 .operation p.message-meta {
   color: var(--muted);
   font-size: 13px;

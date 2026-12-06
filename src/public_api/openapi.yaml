@@ -1,0 +1,409 @@
+openapi: 3.1.0
+info:
+  title: Recharged WFC public API
+  version: "{{version}}"
+  summary: Replays of ranked online games of Mario Strikers Charged, for holders of an API key.
+  description: |
+    The public API of a Recharged WFC server: what the server offers outside it, to whoever
+    has an API key. The server's owners make keys on its dashboard (`/admin/keys`), each with
+    the actions it may take, and may revoke them there at any time.
+
+    **Replays** (action `replays`): the server keeps the replays of online games that
+    Recharged 1.2 and later record. The API lists those of **ranked** games only, by the time
+    the server kept them, within the **last 7 days**, and gives each one's file. Games
+    between friends are never listed or given.
+
+    A replay file (`.msc`) plays again in Recharged with the game's disc of its `release`.
+
+    **Use**
+    - HTTPS only. A request over plain HTTP is refused (403, `https_required`), whatever
+      its key.
+    - Send the key in every request: `Authorization: Bearer rwfc_…`.
+    - A key makes 60 requests a minute at most; more get 429 with `Retry-After`.
+    - The server notes the address each request with a key comes from.
+
+    **Errors** are problem details (RFC 9457, `application/problem+json`) with a `code`
+    that tells them apart.
+  license:
+    name: CC0-1.0
+    identifier: CC0-1.0
+servers:
+  - url: /
+    description: The server that serves this description, over HTTPS.
+security:
+  - apiKey: []
+tags:
+  - name: Replays
+    description: Replays of ranked games (action `replays`).
+  - name: About
+    description: The API itself.
+paths:
+  /api/public/v1/replays:
+    get:
+      tags: [Replays]
+      operationId: listReplays
+      summary: List the replays of ranked games kept in a span of time
+      description: |
+        The replays the server kept of ranked games with their time of keeping in
+        [`from`, `to`), oldest first, a page at a time. The span lies within the last 7
+        days: an earlier `from` counts from 7 days ago, a later `to` from now; the answer
+        says the span it listed. Without `from` and `to`, the last 24 hours.
+
+        A page holds `limit` replays at most. When more are left, `next_cursor` is set: ask
+        again with only `cursor` (and `limit`) for the next page, until it is `null`. The
+        cursor keeps the first page's span.
+
+        To keep a collection up to date, ask from the newest `kept_at` you have: a replay
+        is kept once and listed again in every span that holds its `kept_at`.
+      parameters:
+        - name: from
+          in: query
+          description: Start of the span, included (RFC 3339). Default `to` minus 24 hours.
+          schema:
+            type: string
+            format: date-time
+          example: "2026-12-05T00:00:00Z"
+        - name: to
+          in: query
+          description: End of the span, excluded (RFC 3339). Default now.
+          schema:
+            type: string
+            format: date-time
+          example: "2026-12-06T00:00:00Z"
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the page before. With it, `from` and `to` are not read.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Replays in the page at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: A page of the list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplayPage"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoReplays"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/ServerError"
+  /api/public/v1/replays/{match_id}/{game}:
+    get:
+      tags: [Replays]
+      operationId: getReplay
+      summary: Download the replay file of a ranked game
+      description: |
+        The replay file of game `game` of match `match_id`, as the list names it in `url`:
+        the replay of a ranked game kept within the last 7 days. Its `ETag` is the file's
+        SHA-256 (the list's `sha256`); with `If-None-Match` the server answers 304 when it
+        is the same.
+      parameters:
+        - name: match_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 5092
+        - name: game
+          in: path
+          required: true
+          description: The game's number in its match, from 1.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9
+          example: 1
+        - name: If-None-Match
+          in: header
+          description: The `ETag` of a copy you have.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The replay file.
+          headers:
+            ETag:
+              description: The file's SHA-256 in hexadecimal, quoted.
+              schema:
+                type: string
+              example: '"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"'
+            Content-Disposition:
+              description: "`attachment; filename=\"match-<match_id>-game-<game>.msc\"`"
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "304":
+          description: The copy named by `If-None-Match` is the same file.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: |
+            No replay of a ranked game with this match and game was kept in the last 7 days
+            (`not_found`), or the server keeps no replays (`no_replays`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: no replay of a ranked game with this match and game was kept in the last 7 days
+                code: not_found
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/ServerError"
+  /api/public/v1/openapi.yaml:
+    get:
+      tags: [About]
+      operationId: getOpenApi
+      summary: This description
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI description of the server's public API, for its version.
+          content:
+            application/yaml:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: An API key from the server's owners, `rwfc_` and 40 letters and digits.
+  headers:
+    NoStore:
+      description: "`no-store`"
+      schema:
+        type: string
+  schemas:
+    ReplayPage:
+      type: object
+      required: [from, to, replays, next_cursor]
+      properties:
+        from:
+          type: string
+          format: date-time
+          description: Start of the span listed, included.
+        to:
+          type: string
+          format: date-time
+          description: End of the span listed, excluded.
+        replays:
+          type: array
+          description: The replays kept in the span, oldest first.
+          items:
+            $ref: "#/components/schemas/Replay"
+        next_cursor:
+          type: [string, "null"]
+          description: For the next page; `null` on the last.
+      example:
+        from: "2026-12-05T12:00:00Z"
+        to: "2026-12-06T12:00:00Z"
+        replays:
+          - match_id: 5092
+            game: 1
+            kept_at: "2026-12-05T20:14:03.512Z"
+            release: R4QE
+            best_of: 3
+            stadium: the_palace
+            seconds: 182
+            ending: normal
+            home: { name: Anosch, captain: mario, goals: 3 }
+            away: { name: Sam, captain: bowser, goals: 1 }
+            steps: 9100
+            bytes: 41213
+            sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+            url: /api/public/v1/replays/5092/1
+        next_cursor: null
+    Replay:
+      type: object
+      required: [match_id, game, kept_at, release, best_of, stadium, seconds, ending, home, away, steps, bytes, sha256, url]
+      properties:
+        match_id:
+          type: integer
+          format: int64
+          description: The online match (a series of `best_of` games).
+        game:
+          type: integer
+          minimum: 1
+          maximum: 9
+          description: The game's number in its match.
+        kept_at:
+          type: string
+          format: date-time
+          description: When the server kept the replay, right after the game.
+        release:
+          type: [string, "null"]
+          enum: [R4QE, R4QP, R4QJ, R4QK, null]
+          description: The game code of the game that recorded it (USA, Europe, Japan, Korea), which plays it again.
+        best_of:
+          type: integer
+          enum: [1, 3, 5, 7, 9]
+        stadium:
+          type: [string, "null"]
+          description: The stadium, e.g. `the_palace`, or `unknown`.
+        seconds:
+          type: [integer, "null"]
+          description: The game's length on its clock, in seconds.
+        ending:
+          type: [string, "null"]
+          enum: [normal, disconnect, desync, null]
+          description: How the game ended.
+        home:
+          $ref: "#/components/schemas/Team"
+        away:
+          $ref: "#/components/schemas/Team"
+        steps:
+          type: [integer, "null"]
+          description: The game steps the replay holds.
+        bytes:
+          type: integer
+          description: The file's size.
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The file's SHA-256, in hexadecimal.
+        url:
+          type: string
+          description: The file's path on this server (getReplay).
+    Team:
+      type: object
+      required: [name, captain, goals]
+      properties:
+        name:
+          type: string
+          description: The player's name as their game showed it.
+        captain:
+          type: string
+          description: The team's captain, e.g. `mario`.
+        goals:
+          type: [integer, "null"]
+          description: Goals in this game.
+    Problem:
+      type: object
+      description: Problem details (RFC 9457).
+      required: [type, title, status, detail, code]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+          description: The HTTP status's title.
+        status:
+          type: integer
+        detail:
+          type: string
+          description: What went wrong, for people.
+        code:
+          type: string
+          description: What went wrong, for programs.
+          enum:
+            - https_required
+            - missing_key
+            - invalid_key
+            - key_revoked
+            - key_expired
+            - action_not_allowed
+            - invalid_parameter
+            - not_found
+            - no_replays
+            - rate_limited
+            - server_error
+  responses:
+    InvalidParameter:
+      description: A parameter is wrong (`invalid_parameter`); `detail` says which.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: "limit: a number from 1 to 500"
+            code: invalid_parameter
+    Unauthorized:
+      description: |
+        No key (`missing_key`), a key the server never made (`invalid_key`), or a key that
+        was revoked (`key_revoked`) or expired (`key_expired`).
+      headers:
+        WWW-Authenticate:
+          description: '`Bearer realm="Recharged WFC"`, with `error="invalid_token"` once a key came.'
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: the key was revoked
+            code: key_revoked
+    Forbidden:
+      description: |
+        The request came over plain HTTP (`https_required`), or the key may not take this
+        action (`action_not_allowed`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: "the public API answers over HTTPS only: a key sent over plain HTTP travels in the clear"
+            code: https_required
+    NoReplays:
+      description: The server keeps no replays (`no_replays`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    RateLimited:
+      description: The key made 60 requests in the last minute (`rate_limited`).
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ServerError:
+      description: The server failed (`server_error`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"

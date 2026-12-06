@@ -21,7 +21,7 @@
 
 mod chat;
 mod config;
-mod countries;
+pub(crate) mod countries;
 mod discord;
 #[cfg(test)]
 mod flow_tests;
@@ -30,7 +30,7 @@ mod leaderboard;
 pub(crate) mod mariostrikers;
 mod matches;
 mod mii_data;
-mod mii_sign_in;
+pub(crate) mod mii_sign_in;
 mod miis;
 mod name_search;
 mod names;
@@ -114,7 +114,7 @@ struct ProfilesState {
     /// Matches' games kept for RANKED, which the server browser reads.
     pairings: Arc<Pairings>,
     /// The country of an address, for players' flags.
-    countries: countries::Countries,
+    countries: Arc<countries::Countries>,
     /// [`PAGE`] with the server's label.
     page: String,
     /// The key that signs RANKED tickets.
@@ -125,6 +125,7 @@ pub(crate) fn router(
     pool: PgPool,
     gpcm: Arc<Gpcm>,
     pairings: Arc<Pairings>,
+    countries: Arc<countries::Countries>,
     config: Config,
 ) -> Router {
     let http = reqwest::Client::builder()
@@ -144,11 +145,6 @@ pub(crate) fn router(
         }
     };
     info!(target: "profiles", public_key = %ranked_ticket::hex(&ranked_tickets.public_key()), "RANKED tickets signed");
-    let countries = config
-        .countries
-        .as_deref()
-        .map(countries::Countries::open)
-        .unwrap_or_default();
     let state = Arc::new(ProfilesState {
         config,
         pool,

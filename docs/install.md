@@ -71,8 +71,8 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `GOOGLE_CLIENT_ID` | for `/admin` | Client ID of the Google OAuth client. |
 | `GOOGLE_CLIENT_SECRET` | for `/admin` | Client secret of the Google OAuth client. Set **Password Mask: Yes**. |
 | `ADMIN_GOOGLE_EMAILS` | for `/admin` | Google addresses allowed in, comma-separated, e.g. `you@gmail.com, teammate@gmail.com`. |
-| `OWNER_GOOGLE_EMAILS` | no | Owners, above admins: Google addresses, comma-separated, e.g. `you@gmail.com`. They sign in too, and only they see **Maintenance**. Unset, no one does. |
-| `ADMIN_DIAGNOSTICS_TOKEN` | no | A secret of at least 32 characters without spaces. Sent as `Authorization: Bearer <token>`, it reads the dashboard's data without a Google sign-in, for diagnosing from a script; see [Diagnosing a set](#diagnosing-a-set). It reads every page but **Maintenance** and changes nothing. Set **Password Mask: Yes**. Unset, there is none. |
+| `OWNER_GOOGLE_EMAILS` | no | Owners, above admins: Google addresses, comma-separated, e.g. `you@gmail.com`. They sign in too, and only they see **Maintenance** and **API keys**. Unset, no one does. |
+| `ADMIN_DIAGNOSTICS_TOKEN` | no | A secret of at least 32 characters without spaces. Sent as `Authorization: Bearer <token>`, it reads the dashboard's data without a Google sign-in, for diagnosing from a script; see [Diagnosing a set](#diagnosing-a-set). It reads every page but **Maintenance** and **API keys** and changes nothing. Set **Password Mask: Yes**. Unset, there is none. |
 | `DISCORD_CLIENT_ID` | for profiles | Client ID of the Discord app players sign in with. See [profiles.md](profiles.md). |
 | `DISCORD_CLIENT_SECRET` | for profiles | Its client secret. Set **Password Mask: Yes**. |
 | `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Maintenance** wins over it. |
@@ -285,7 +285,11 @@ site's ratings, so switch it on on the public server only. It needs
 launcher's Live page watch one game, all games together and from one address
 ([reports.md](reports.md#seats)), so the streams leave upload for the matches;
 the limits hold at once and stay across restarts, and an empty field is no
-limit. It needs `REPLAYS`. Without the four `/admin`
+limit. It needs `REPLAYS`. Owners also make the keys of the server's
+[public API](public-api.md) on **API keys** (`/admin/keys`): a key for
+someone outside, with the actions it may take (so far, downloading the
+replays of ranked games of the last 7 days), shown once; the page lists every
+address each key came from, and revokes it for good. Without the four `/admin`
 variables, the server runs as before and `/admin` answers 404. With only some of
 them, the container stops at start and its log names the missing ones.
 
@@ -294,7 +298,8 @@ Google signs in only on an HTTPS address (plain HTTP works only for
 open your tunnel → **Public Hostname** → **Add**: for example subdomain `wfc`,
 Service Type `HTTP`, URL `<unraid-ip>:80` (the HTTP Host Port). Then sign in at
 `https://wfc.example.com/admin`, never at `http://<unraid-ip>/admin`. The tunnel
-carries only the dashboard; the game still needs the five ports above.
+carries the dashboard and the [public API](public-api.md); the game still
+needs the five ports above.
 
 1. In [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials),
    **Create credentials → OAuth client ID**, type **Web application**. Under

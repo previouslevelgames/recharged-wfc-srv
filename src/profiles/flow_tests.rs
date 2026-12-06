@@ -37,7 +37,13 @@ impl World {
         ));
         let pairings = Arc::<Pairings>::default();
         let config = Config::new("http://127.0.0.1:8080", None, true).unwrap();
-        let app = router(pool.clone(), gpcm.clone(), pairings.clone(), config);
+        let app = router(
+            pool.clone(),
+            gpcm.clone(),
+            pairings.clone(),
+            Arc::default(),
+            config,
+        );
         Self {
             app,
             gpcm,

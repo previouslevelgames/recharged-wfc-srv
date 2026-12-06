@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.file AS \"file!\", r.sha256 AS \"sha256!\"\n               FROM replays r JOIN online_matches m ON m.match_id = r.match_id\n               WHERE r.match_id = $1 AND r.game = $2 AND r.file IS NOT NULL\n                 AND m.mode = 'ranked' AND r.received_at >= $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "file"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sha256!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "6caac91e2b088867b4a84512a4885f8f8c74b466dfc8bfe5623406005357e46d"
+}

@@ -6,20 +6,22 @@
 //! static page; its script shows the section for its path and polls that
 //! section's JSON under `/admin/api/` ([`page`]): [`overview`], [`players`],
 //! [`matchmaking`], [`matches`], [`monitoring`], [`leaderboards`], [`stats`],
-//! [`competitive`], [`database`], [`logs`] and [`maintenance`]. The other sections are
+//! [`competitive`], [`database`], [`logs`], [`maintenance`] and [`keys`]. The other sections are
 //! planned with the services they need. A section's rows may open a page of
 //! their own, its path and an id ([`DETAILS`]). The Competitive page also
 //! edits the rule sets matches are played by.
 //!
 //! Owners, in `OWNER_GOOGLE_EMAILS`, are above admins: they alone see the
-//! pages in [`OWNER_PAGES`], whose operations cannot be undone. Those ask
-//! twice ([`maintenance::Confirmations`]).
+//! pages in [`OWNER_PAGES`]: Maintenance, whose operations that cannot be
+//! undone ask twice ([`maintenance::Confirmations`]), and the public API's
+//! keys.
 
 mod competitive;
 mod config;
 mod database;
 mod deletion;
 mod google;
+mod keys;
 mod leaderboards;
 mod logs;
 mod maintenance;
@@ -83,7 +85,7 @@ use session::{SESSION_TTL, Sessions};
 
 /// The dashboard's pages, Overview first. The script in `assets/admin.js`
 /// knows the same list.
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 14] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
@@ -97,10 +99,11 @@ const PAGES: [&str; 13] = [
     "/admin/database",
     "/admin/logs",
     "/admin/maintenance",
+    "/admin/keys",
 ];
 
 /// The pages for owners only: anyone else gets a 404.
-const OWNER_PAGES: [&str; 1] = ["/admin/maintenance"];
+const OWNER_PAGES: [&str; 2] = ["/admin/maintenance", "/admin/keys"];
 
 /// The sections whose rows open a page of their own: `/admin/matches/12`.
 const DETAILS: [&str; 2] = ["/admin/players", "/admin/matches"];
@@ -301,6 +304,8 @@ pub(crate) fn router(
             post(post_launcher_message).delete(remove_launcher_message),
         )
         .route("/admin/api/maintenance/stream-seats", put(set_stream_seats))
+        .route("/admin/api/keys", get(api_keys_page).post(create_api_key))
+        .route("/admin/api/keys/{id}/revoke", post(revoke_api_key))
         .route("/admin/api/wfc-profiles/{id}/player", put(link_profile))
         .route("/admin/api/players/merge", post(arm_merge_players))
         .route("/admin/api/players/merge/confirm", post(merge_players))
@@ -1222,6 +1227,80 @@ async fn api_maintenance(State(state): State<Arc<AdminState>>, jar: CookieJar) -
             ),
         )
         .await
+}
+
+/// The API keys page, for owners only.
+async fn api_keys_page(State(state): State<Arc<AdminState>>, jar: CookieJar) -> Response {
+    if state.signed_in(&jar).is_some_and(|viewer| !viewer.owner) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // An owner's sign-in only: not the diagnostics token.
+    state
+        .page_data(
+            &jar,
+            &HeaderMap::new(),
+            keys::read(&state.pool, state.replays.is_some()),
+        )
+        .await
+}
+
+/// Makes a key of the public API. The answer holds the key itself, which
+/// nothing shows again.
+async fn create_api_key(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<crate::api_keys::NewKey>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if let Some(problem) = form.problem(OffsetDateTime::now_utc()) {
+        return error(StatusCode::BAD_REQUEST, &problem);
+    }
+    match crate::api_keys::create(&state.pool, &form, &owner.email).await {
+        Ok((key, id)) => {
+            info!(target: "admin", email = %owner.email, id, name = form.name.trim(),
+                  actions = ?form.actions, expires_at = ?form.expires_at, "API key made");
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({ "id": id, "key": key })),
+            )
+                .into_response()
+        }
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
+}
+
+/// Revokes a key of the public API for good: its next request is refused.
+async fn revoke_api_key(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    match crate::api_keys::revoke(&state.pool, id, &owner.email).await {
+        Ok(crate::api_keys::Revoked::Now) => {
+            info!(target: "admin", email = %owner.email, id, "API key revoked");
+            Json(serde_json::json!({ "revoked": true })).into_response()
+        }
+        Ok(crate::api_keys::Revoked::Before) => {
+            error(StatusCode::CONFLICT, "the key was revoked before")
+        }
+        Ok(crate::api_keys::Revoked::Unknown) => error(StatusCode::NOT_FOUND, "no such key"),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
 }
 
 /// The first ask: arms the wipe and answers with what it would delete, the
