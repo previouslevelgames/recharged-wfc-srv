@@ -40,6 +40,7 @@ use crate::{
     activity::{Activity, Via},
     bans,
     nas::{TicketError, Tickets},
+    pairing::Pairings,
     reports,
 };
 use message::{Message, split};
@@ -80,6 +81,8 @@ pub struct Gpcm {
     tickets: Arc<Tickets>,
     /// Where the match commands relayed are told.
     activity: Arc<Activity>,
+    /// The games kept for a Recharged set: their ranked search is the set's.
+    pairings: Arc<Pairings>,
     /// The connection logged in to each profile, to log out by a new login.
     sessions: Mutex<HashMap<i32, Session>>,
     next_connection: AtomicU64,
@@ -123,11 +126,16 @@ struct Session {
 }
 
 /// Whom a game's matchmaking is with, by its DWC status: anybody (3), or
-/// friends (4), in a room one of them hosts (6) and the others join (5).
+/// friends (4), in a room one of them hosts (6) and the others join (5). A
+/// Recharged set's games search as for RANKED (3), but the server keeps
+/// them for their set: each finds only its opponent (docs/profiles.md,
+/// "Meeting in RANKED").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Matchmaking {
     Anybody,
     Friends,
+    /// The set (its match id) that keeps the game.
+    Set(i64),
 }
 
 /// The players of a friend room from its host's status string
@@ -227,16 +235,18 @@ impl Session {
     }
 
     /// Records the DWC status of a `\status\` and its status string, and
-    /// when the status changed.
-    fn set_dwc_status(&mut self, status: Option<u8>, statstring: &str) {
+    /// when the status changed. `set` is the set that keeps the game, if one
+    /// does.
+    fn set_dwc_status(&mut self, status: Option<u8>, statstring: &str, set: Option<i64>) {
         if self.status_since.is_none() || status != self.dwc_status {
             self.status_since = Some(OffsetDateTime::now_utc());
         }
         self.dwc_status = status;
-        // Playing (2) keeps the matchmaking that led to it.
+        // Playing (2) keeps the matchmaking that led to it, a set's too
+        // after the set ended (the results).
         self.matchmaking = match status {
             Some(2) => self.matchmaking,
-            Some(3) => Some(Matchmaking::Anybody),
+            Some(3) => Some(set.map_or(Matchmaking::Anybody, Matchmaking::Set)),
             Some(4..=6) => Some(Matchmaking::Friends),
             _ => None,
         };
@@ -252,8 +262,27 @@ impl Gpcm {
             pool,
             tickets,
             activity,
+            pairings: Arc::default(),
             sessions: Mutex::default(),
             next_connection: AtomicU64::new(1),
+        }
+    }
+
+    /// Tells a set's search from RANKED by `pairings`, the games kept for
+    /// sets.
+    pub fn with_pairings(mut self, pairings: Arc<Pairings>) -> Self {
+        self.pairings = pairings;
+        self
+    }
+
+    /// `profile_id`'s game said it is ready for the set `match_id`: a ranked
+    /// search it began before that (or the match it found) is the set's.
+    pub fn plays_set(&self, profile_id: i32, match_id: i64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(session) = sessions.get_mut(&profile_id)
+            && (session.matchmaking == Some(Matchmaking::Anybody) || session.dwc_status == Some(3))
+        {
+            session.matchmaking = Some(Matchmaking::Set(match_id));
         }
     }
 
@@ -802,6 +831,7 @@ impl Gpcm {
             value("statstring"),
             value("locstring")
         );
+        let set = self.pairings.set_of(profile_id);
         let mut sessions = self.sessions.lock().unwrap();
         let Some(session) = sessions
             .get_mut(&profile_id)
@@ -813,6 +843,7 @@ impl Gpcm {
         session.set_dwc_status(
             message.get("status").and_then(|status| status.parse().ok()),
             message.get("statstring").unwrap_or_default(),
+            set,
         );
         for friend in session.mutual.clone() {
             if let Some(friend) = sessions
@@ -1045,8 +1076,9 @@ impl Gpcm {
 
     /// The `\status\` of `profile_id`'s fake login: DWC's `status`.
     pub(crate) fn fake_status(&self, profile_id: i32, status: u8) {
+        let set = self.pairings.set_of(profile_id);
         if let Some(session) = self.sessions.lock().unwrap().get_mut(&profile_id) {
-            session.set_dwc_status(Some(status), "");
+            session.set_dwc_status(Some(status), "", set);
         }
     }
 }
@@ -1070,7 +1102,7 @@ mod tests {
         );
         session.add_friend(1_000_000_001);
         session.mutual.insert(1_000_000_001);
-        session.set_dwc_status(Some(2), "");
+        session.set_dwc_status(Some(2), "", None);
         let status_since = session.status_since;
         gpcm.sessions.lock().unwrap().insert(1_000_000_000, session);
 
@@ -1098,22 +1130,28 @@ mod tests {
             String::new(),
         );
         let mut seen = vec![];
-        for (status, statstring) in [
-            (1, ""),
-            (3, ""),
-            (2, ""),
-            (1, ""),
-            (2, ""),
-            (5, ""),
-            (2, ""),
-            (6, "/SCM/2/SCN/1/VER/3"),
-            (6, "/SCM/2/SCN/2/VER/3"),
-            (1, ""),
+        // The set that keeps the game at each status, if one does.
+        for (status, statstring, set) in [
+            (1, "", None),
+            (3, "", None),
+            (2, "", None),
+            (1, "", None),
+            (2, "", None),
+            (5, "", None),
+            (2, "", None),
+            (6, "/SCM/2/SCN/1/VER/3", None),
+            (6, "/SCM/2/SCN/2/VER/3", None),
+            (1, "", None),
+            // A set's search, its match, and its results after it ended.
+            (3, "", Some(7)),
+            (2, "", Some(7)),
+            (2, "", None),
+            (1, "", None),
         ] {
-            session.set_dwc_status(Some(status), statstring);
+            session.set_dwc_status(Some(status), statstring, set);
             seen.push((session.matchmaking, session.room_players));
         }
-        use Matchmaking::{Anybody, Friends};
+        use Matchmaking::{Anybody, Friends, Set};
         assert_eq!(
             seen,
             [
@@ -1127,10 +1165,53 @@ mod tests {
                 (Some(Friends), Some(1)),
                 (Some(Friends), Some(2)),
                 (None, None),
+                (Some(Set(7)), None),
+                (Some(Set(7)), None),
+                (Some(Set(7)), None),
+                (None, None),
             ]
         );
         assert_eq!(room_players("/SCM/4/SCN/x/VER/3"), None);
         assert_eq!(room_players(""), None);
+    }
+
+    #[tokio::test]
+    async fn a_sets_search_is_not_ranked() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+        let pairings = Arc::<Pairings>::default();
+        let gpcm = Gpcm::new(pool, Arc::default(), Arc::default()).with_pairings(pairings.clone());
+        let matchmaking = |profile_id| gpcm.presence()[&profile_id].matchmaking;
+        let (kept, searched_first, ranked) = (1_000_000_000, 1_000_000_001, 1_000_000_002);
+        for profile_id in [kept, searched_first, ranked] {
+            gpcm.fake_login(profile_id, IpAddr::from([10, 0, 0, 1]));
+        }
+
+        // Kept for set 7 before it searches: the search and the match are
+        // the set's.
+        pairings.ready(7, 0, kept, "R4QE");
+        gpcm.fake_status(kept, 3);
+        assert_eq!(matchmaking(kept), Some(Matchmaking::Set(7)));
+        gpcm.fake_status(kept, 2);
+        pairings.end(7);
+        assert_eq!(matchmaking(kept), Some(Matchmaking::Set(7)));
+
+        // Searching before its first ready: the ready says whose it is.
+        gpcm.fake_status(searched_first, 3);
+        assert_eq!(matchmaking(searched_first), Some(Matchmaking::Anybody));
+        gpcm.plays_set(searched_first, 8);
+        assert_eq!(matchmaking(searched_first), Some(Matchmaking::Set(8)));
+        gpcm.fake_status(searched_first, 2);
+        assert_eq!(matchmaking(searched_first), Some(Matchmaking::Set(8)));
+
+        // RANKED, kept by no set.
+        gpcm.fake_status(ranked, 3);
+        gpcm.fake_status(ranked, 2);
+        assert_eq!(matchmaking(ranked), Some(Matchmaking::Anybody));
+        // A ready in the menus changes nothing.
+        gpcm.fake_status(kept, 1);
+        gpcm.plays_set(kept, 9);
+        assert_eq!(matchmaking(kept), None);
     }
 
     #[test]
@@ -1163,12 +1244,12 @@ mod tests {
             String::new(),
         );
         assert_eq!(session.status_since, None);
-        session.set_dwc_status(Some(2), "");
+        session.set_dwc_status(Some(2), "", None);
         let playing = OffsetDateTime::UNIX_EPOCH;
         session.status_since = Some(playing);
-        session.set_dwc_status(Some(2), "");
+        session.set_dwc_status(Some(2), "", None);
         assert_eq!(session.status_since, Some(playing));
-        session.set_dwc_status(Some(1), "");
+        session.set_dwc_status(Some(1), "", None);
         assert!(session.status_since > Some(playing));
         assert_eq!(session.dwc_status, Some(1));
     }

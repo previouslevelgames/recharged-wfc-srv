@@ -229,8 +229,13 @@ and the reports as they came. **Players** lists the profiles online first:
 logged in to WFC, then those whose Recharged player has the launcher or game
 open without that login (**In the launcher**, **In the game**, **In a match**:
 a heartbeat in the last minute), each on the Mii that player plays with (one
-of the game their Recharged says it plays, else the one that logged in last);
-its **In Recharged** tile counts every player with Recharged open, on WFC or
+of the game their Recharged says it plays, else the one that logged in last).
+A login in a match says whom with: **In a RANKED match**, **In a friend
+match** (the game's own friend rooms, or a Recharged challenge or rematch),
+**In a random match** (a search's set) or **In a tournament set**; a set's
+games meet through the game's RANKED search but play unranked, and while they
+look for each other the login is **Finding its set opponent** (from server
+1.3.24; before, a set's games showed as RANKED). Its **In Recharged** tile counts every player with Recharged open, on WFC or
 not, as Monitoring does. A profile on **Players** opens
 its own page too (e.g. `/admin/players/1000000000`): its friend code and
 console, its release and the Recharged build and system its game reported

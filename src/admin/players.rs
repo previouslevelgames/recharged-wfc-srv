@@ -220,30 +220,91 @@ struct Online {
     /// When `status` began.
     #[serde(with = "time::serde::rfc3339::option")]
     status_since: Option<OffsetDateTime>,
-    /// Whom the matchmaking (and the match it led to) is with: `anybody` or
-    /// `friends`.
+    /// Whom the matchmaking (and the match it led to) is with: `anybody`
+    /// (RANKED), `friends` (the game's friend rooms) or `set` (a Recharged
+    /// set, whose search finds only its opponent).
     matchmaking: Option<&'static str>,
+    /// With `set`: which set, and its kind.
+    set: Option<PlayedSet>,
     /// A friend room it hosts: its players, the host too.
     room_players: Option<u8>,
     friend_requests: usize,
     mutual_friends: usize,
 }
 
-impl From<&Presence> for Online {
-    fn from(presence: &Presence) -> Self {
+/// The Recharged set a login searches for or plays.
+#[derive(Serialize)]
+struct PlayedSet {
+    match_id: i64,
+    /// `challenge` (a challenge or a rematch), `random` (a search's) or
+    /// `tournament` (a tournament's set); none for a set no longer there.
+    kind: Option<&'static str>,
+}
+
+impl Online {
+    /// `presence`, with the kinds of the sets [`set_kinds`] found.
+    fn new(presence: &Presence, kinds: &HashMap<i64, &'static str>) -> Self {
+        let (matchmaking, set) = match presence.matchmaking {
+            None => (None, None),
+            Some(Matchmaking::Anybody) => (Some("anybody"), None),
+            Some(Matchmaking::Friends) => (Some("friends"), None),
+            Some(Matchmaking::Set(match_id)) => (
+                Some("set"),
+                Some(PlayedSet {
+                    match_id,
+                    kind: kinds.get(&match_id).copied(),
+                }),
+            ),
+        };
         Self {
             since: presence.logged_in_at,
             status: presence.status,
             status_since: presence.status_since,
-            matchmaking: presence.matchmaking.map(|matchmaking| match matchmaking {
-                Matchmaking::Anybody => "anybody",
-                Matchmaking::Friends => "friends",
-            }),
+            matchmaking,
+            set,
             room_players: presence.room_players,
             friend_requests: presence.friend_requests,
             mutual_friends: presence.mutual_friends,
         }
     }
+}
+
+/// The kind of each set the logins of `presence` search for or play:
+/// `challenge`, `random` or `tournament`, by match id.
+async fn set_kinds<'a>(
+    conn: &mut PgConnection,
+    presence: impl IntoIterator<Item = &'a Presence>,
+) -> Result<HashMap<i64, &'static str>, sqlx::Error> {
+    let ids: Vec<i64> = presence
+        .into_iter()
+        .filter_map(|presence| match presence.matchmaking? {
+            Matchmaking::Set(match_id) => Some(match_id),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query!(
+        r#"SELECT match_id, random, tournament_set_id IS NOT NULL AS "tournament!"
+           FROM matches WHERE match_id = ANY($1)"#,
+        &ids,
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let kind = if row.tournament {
+                "tournament"
+            } else if row.random {
+                "random"
+            } else {
+                "challenge"
+            };
+            (row.match_id, kind)
+        })
+        .collect())
 }
 
 pub async fn read(pool: &PgPool, gpcm: &Gpcm, search: &Search) -> Result<Players, sqlx::Error> {
@@ -321,7 +382,8 @@ async fn profiles(
     .fetch_all(&mut *conn)
     .await?;
     let ids: Vec<i32> = rows.iter().map(|row| row.profile_id).collect();
-    let bound = crate::profiles::players::names_of_profiles(conn, &ids).await?;
+    let bound = crate::profiles::players::names_of_profiles(&mut *conn, &ids).await?;
+    let kinds = set_kinds(conn, presence.values()).await?;
     let mut players: Vec<Player> = rows
         .into_iter()
         .map(|row| Player {
@@ -330,7 +392,9 @@ async fn profiles(
                 row.gsbrcd.get(..4).unwrap_or_default(),
             ),
             cpu_buddy: row.profile_id == accounts::CPU_BUDDY,
-            online: presence.get(&row.profile_id).map(Online::from),
+            online: presence
+                .get(&row.profile_id)
+                .map(|presence| Online::new(presence, &kinds)),
             recharged: recharged.get(&row.profile_id).cloned(),
             player: bound.get(&row.profile_id).cloned(),
             profile_id: row.profile_id,
@@ -577,7 +641,7 @@ pub async fn detail(
     now: &Now<'_>,
     profile_id: i32,
 ) -> Result<Option<Detail>, sqlx::Error> {
-    let online = gpcm.presence().get(&profile_id).map(Online::from);
+    let presence = gpcm.presence().remove(&profile_id);
     let addresses = gpcm.login_addresses(profile_id);
     let sessions = now.master.sessions();
     let live = matchup::live(&sessions, now.pairings, profile_id);
@@ -631,6 +695,10 @@ pub async fn detail(
     }
     let ban = bans::of_console(&mut tx, row.user_id).await?;
     let recharged = in_recharged(&mut tx).await?.remove(&row.profile_id);
+    let kinds = set_kinds(&mut tx, &presence).await?;
+    let online = presence
+        .as_ref()
+        .map(|presence| Online::new(presence, &kinds));
     let profile = Profile {
         profile_id: row.profile_id,
         user_id: row.user_id,
@@ -1238,6 +1306,86 @@ mod tests {
             Some("launcher")
         );
         assert!(page(eu).await.unwrap().unwrap().profile.recharged.is_none());
+    }
+
+    #[sqlx::test]
+    async fn a_sets_match_shows_as_the_set_not_ranked(pool: PgPool) {
+        // Mario challenged Luigi; Bowser found Wario by a search; Peach plays
+        // RANKED. All their games searched as for RANKED (3), then played (2).
+        let mut profiles = vec![];
+        for (account, game, mii) in [
+            (1, "R4QEaaaaaaa", "Mario"),
+            (2, "R4QEbbbbbbb", "Bowser"),
+            (3, "R4QEccccccc", "Peach"),
+        ] {
+            accounts::log_in(&pool, account).await.unwrap();
+            let profile = accounts::profile_login(&pool, account, game, Some(mii), "10.0.0.1")
+                .await
+                .unwrap();
+            profiles.push(profile.profile_id);
+        }
+        let [mario, bowser, peach] = profiles[..] else {
+            unreachable!()
+        };
+        let players: Vec<i64> = sqlx::query_scalar!(
+            "INSERT INTO players (display_name) VALUES ('Mario'), ('Luigi') RETURNING player_id"
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let set = |random: bool| {
+            let pool = pool.clone();
+            let (home, away) = (players[0], players[1]);
+            async move {
+                sqlx::query_scalar!(
+                    "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, random)
+                     VALUES ('test', 'accepted', $1, $2, 'Casual', '{}', 'hash', $3)
+                     RETURNING match_id",
+                    home,
+                    away,
+                    random,
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let (challenge, search) = (set(false).await, set(true).await);
+        let pairings = Arc::<Pairings>::default();
+        let gpcm = Gpcm::new(pool.clone(), Arc::new(Tickets::default()), Arc::default())
+            .with_pairings(pairings.clone());
+        pairings.ready(challenge, 0, mario, "R4QE");
+        pairings.ready(search, 0, bowser, "R4QE");
+        for profile_id in profiles.iter().copied() {
+            gpcm.fake_login(profile_id, std::net::IpAddr::from([10, 0, 0, 1]));
+            gpcm.fake_status(profile_id, 3);
+            gpcm.fake_status(profile_id, 2);
+        }
+
+        let listed = read(&pool, &gpcm, &Search::default()).await.unwrap();
+        let online = |profile_id| {
+            let player = listed.profiles.iter().find(|p| p.profile_id == profile_id);
+            serde_json::to_value(&player.unwrap().online).unwrap()
+        };
+        assert_eq!(online(mario)["matchmaking"], "set");
+        assert_eq!(
+            online(mario)["set"],
+            serde_json::json!({"match_id": challenge, "kind": "challenge"})
+        );
+        assert_eq!(online(bowser)["set"]["kind"], "random");
+        assert_eq!(online(peach)["matchmaking"], "anybody");
+        assert!(online(peach)["set"].is_null());
+
+        // A profile's page says the same.
+        let (master, activity) = (Master::default(), Activity::default());
+        let now = Now {
+            master: &master,
+            activity: &activity,
+            pairings: &pairings,
+        };
+        let page = detail(&pool, &gpcm, &now, mario).await.unwrap().unwrap();
+        let online = serde_json::to_value(&page.profile.online).unwrap();
+        assert_eq!(online["set"]["kind"], "challenge");
     }
 
     async fn detail_of(games: &crate::admin::matches::tests::Games, profile_id: i32) -> Detail {

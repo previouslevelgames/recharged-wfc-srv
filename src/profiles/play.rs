@@ -987,6 +987,9 @@ pub(super) async fn ready(
     let pairing = state
         .pairings
         .ready(found.id, side, profile.profile_id, &profile.game);
+    // Its ranked search (and the match it finds) is the set's, not RANKED,
+    // also when it began before this ready.
+    state.gpcm.plays_set(profile.profile_id, found.id);
     // Another game of the player's took the set: this one leaves it.
     if pairing != Pairing::Replaced
         && let Err(error) =

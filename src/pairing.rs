@@ -250,6 +250,24 @@ impl Pairings {
     pub fn kept(&self, profile_id: i32) -> bool {
         self.visible_to(profile_id) != Visible::Everyone
     }
+
+    /// The match `profile_id`'s game is kept for, if it is: its ranked
+    /// search and the match it finds are that set's, not RANKED.
+    pub fn set_of(&self, profile_id: i32) -> Option<i64> {
+        let now = Instant::now();
+        let matches = self.matches.lock().unwrap();
+        matches
+            .iter()
+            .find(|(_, sides)| {
+                sides
+                    .ready
+                    .iter()
+                    .flatten()
+                    .chain(sides.replaced.iter().flatten())
+                    .any(|ready| ready.profile_id == profile_id && ready.live(now))
+            })
+            .map(|(&match_id, _)| match_id)
+    }
 }
 
 fn pairing(sides: &[Option<Ready>; 2], now: Instant) -> Pairing {
@@ -327,8 +345,12 @@ mod tests {
         assert_eq!(view.sides[0].ready.as_ref().unwrap().profile_id, 3);
         assert_eq!(view.sides[0].replaced[0].profile_id, 1);
         assert_eq!(view.sides[1].ready.as_ref().unwrap().profile_id, 2);
+        // The replaced game is still the set's: it finds nobody else.
+        assert_eq!(pairings.set_of(1), Some(7));
+        assert_eq!(pairings.set_of(3), Some(7));
         pairings.end(7);
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
+        assert_eq!(pairings.set_of(1), None);
         assert_eq!(pairings.view(7).pairing, "waiting");
     }
 
@@ -341,5 +363,8 @@ mod tests {
         assert_eq!(pairings.visible_to(1), Visible::Nobody);
         assert_eq!(pairings.visible_to(2), Visible::Nobody);
         assert_eq!(pairings.pairing(7), Pairing::Waiting);
+        assert_eq!(pairings.set_of(1), Some(8));
+        assert_eq!(pairings.set_of(2), Some(7));
+        assert_eq!(pairings.set_of(3), None);
     }
 }

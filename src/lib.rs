@@ -67,15 +67,15 @@ impl App {
     pub fn new(pool: sqlx::PgPool) -> Self {
         let tickets = Arc::<nas::Tickets>::default();
         let activity = Arc::<activity::Activity>::default();
+        let pairings = Arc::<pairing::Pairings>::default();
         Self {
-            gpcm: Arc::new(gpcm::Gpcm::new(
-                pool.clone(),
-                tickets.clone(),
-                activity.clone(),
-            )),
+            gpcm: Arc::new(
+                gpcm::Gpcm::new(pool.clone(), tickets.clone(), activity.clone())
+                    .with_pairings(pairings.clone()),
+            ),
             master: Arc::default(),
             activity,
-            pairings: Arc::default(),
+            pairings,
             replays: None,
             streams: None,
             ranked_discord: None,
