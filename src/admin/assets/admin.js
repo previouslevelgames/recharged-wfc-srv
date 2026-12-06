@@ -346,6 +346,7 @@ const ICONS = {
   database: 'M12 8c4.97 0 9-1.34 9-3s-4.03-3-9-3-9 1.34-9 3 4.03 3 9 3zM21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5',
   logs: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8',
   maintenance: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
+  keys: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
   good: 'M20 6 9 17l-5-5',
   warning: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
   serious: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
@@ -492,6 +493,16 @@ const SECTIONS = [
     intro: "For owners only: the launcher's message and switches, which take effect at once, and operations on the server's data that cannot be undone, which ask twice.",
     api: 'maintenance',
     render: renderMaintenance,
+    owner: true,
+  },
+  {
+    path: '/admin/keys',
+    group: 'System',
+    name: 'API keys',
+    icon: 'keys',
+    intro: 'For owners only: keys for the public API, what each may do, and every address that used it.',
+    api: 'keys',
+    render: renderKeys,
     owner: true,
   },
 ];
@@ -5596,6 +5607,245 @@ function renderPlanned() {
     ),
   ];
 }
+
+// --- API keys ------------------------------------------------------------
+
+const regionNames = new Intl.DisplayNames(undefined, { type: 'region' });
+
+/** A country's name, from its two letters. */
+function regionName(code) {
+  try {
+    return regionNames.of(code) || code;
+  } catch {
+    // Not a region the browser knows: the letters alone.
+    return code;
+  }
+}
+
+function countryCell(code) {
+  if (!code) return '—';
+  return `${regionName(code)} (${code})`;
+}
+
+const KEY_STATES = {
+  active: ['good', 'Active'],
+  expired: [null, 'Expired'],
+  revoked: ['critical', 'Revoked'],
+};
+
+/** The API keys page: the form for a new key above the polled page, then
+ * a card per key with the addresses it came from. */
+function renderKeys(data, now) {
+  if (!data.content) return [unreachable(data.error)];
+  const content = data.content;
+  newKey.load(content);
+  const keys = content.keys;
+  const active = keys.filter((key) => key.state === 'active');
+  const addresses = new Set(keys.flatMap((key) => key.addresses.map((address) => address.address)));
+  return [
+    !content.replays &&
+      warningNote('This server keeps no replays (REPLAYS is off): keys with Replays get none.'),
+    h(
+      'section',
+      { class: 'tiles', 'aria-label': 'The keys' },
+      tile('Active keys', count(active.length), `${count(keys.length)} made`),
+      tile('Requests', count(keys.reduce((sum, key) => sum + key.requests, 0)), 'With any key'),
+      tile('Downloads', count(keys.reduce((sum, key) => sum + key.downloads, 0)), 'Replay files'),
+      tile('Addresses', count(addresses.size), 'That used a key'),
+    ),
+    ...(keys.length ? keys.map((key) => keyCard(key, now)) : [card('Keys', null, h('p', { class: 'empty' }, 'No key yet: make one above.'))]),
+  ];
+}
+
+function keyCard(key, now) {
+  const [tone, state] = KEY_STATES[key.state] || [null, key.state];
+  const countries = [...new Set(key.addresses.map((address) => address.country).filter(Boolean))];
+  const facts = [
+    `Made by ${key.created_by}, ${dateTime.format(new Date(key.created_at))}`,
+    key.expires_at ? `${key.state === 'expired' ? 'Expired' : 'Expires'} ${dateTime.format(new Date(key.expires_at))}` : 'Never expires',
+    key.revoked_at && `Revoked by ${key.revoked_by}, ${dateTime.format(new Date(key.revoked_at))}`,
+  ].filter(Boolean);
+  const columns = [
+    { label: 'Address', cell: (row) => h('code', null, row.address) },
+    { label: 'Country', cell: (row) => countryCell(row.country) },
+    { label: 'First', cell: (row) => ago(row.first_at, now) },
+    { label: 'Last', cell: (row) => ago(row.last_at, now) },
+    { label: 'Requests', num: true, cell: (row) => count(row.requests) },
+    { label: 'Downloads', num: true, cell: (row) => count(row.downloads) },
+  ];
+  const revoke =
+    key.state !== 'revoked' &&
+    h('button', { class: 'button danger', type: 'button', disabled: keyRevoke.busy === key.id, onclick: () => keyRevoke.ask(key) }, 'Revoke…');
+  return h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, key.name),
+      badge(tone, state),
+    ),
+    h(
+      'div',
+      { class: 'operation' },
+      h('p', null, h('code', null, `${key.prefix}…`), ' · ', key.actions.map((action) => actionName(action)).join(', ')),
+      key.note && h('p', null, key.note),
+      h('p', { class: 'message-meta' }, facts.join(' · ')),
+      h(
+        'p',
+        { class: 'message-meta' },
+        key.last_used_at ? ['Last used ', ago(key.last_used_at, now)] : 'Never used',
+        ` · ${plural(key.addresses.length, 'address', 'addresses')}`,
+        countries.length ? ` · ${countries.map((code) => regionName(code)).join(', ')}` : '',
+      ),
+      revoke && h('div', { class: 'editor-actions' }, revoke, keyRevoke.result && keyRevoke.result[2] === key.id
+        ? h('span', { class: 'editor-status', role: 'status', 'data-tone': keyRevoke.result[1] }, keyRevoke.result[0])
+        : null),
+    ),
+    h('div', { class: 'table-wrap' }, table(columns, key.addresses, 'No request with this key yet.')),
+  );
+}
+
+/** An action's name, as the form shows it. */
+function actionName(id) {
+  const action = (newKey.actions || []).find((candidate) => candidate.id === id);
+  return action ? action.name : id;
+}
+
+/** Revoking a key: for good, after the browser's confirmation. */
+const keyRevoke = {
+  busy: null, // The key being revoked.
+  result: null, // [text, tone, key id] of the last attempt.
+
+  async ask(key) {
+    if (!window.confirm(`Revoke the key "${key.name}" (${key.prefix}…)? Its next request is refused, and it cannot work again.`)) return;
+    this.busy = key.id;
+    this.result = null;
+    render(lastData);
+    try {
+      await send('POST', `/admin/api/keys/${key.id}/revoke`);
+      this.result = ['Revoked.', 'good', key.id];
+    } catch (error) {
+      this.result = [error.message, 'critical', key.id];
+    }
+    this.busy = null;
+    poll();
+  },
+};
+
+/** The form for a new key. Like the launcher's message, it stays out of the
+ * polled page so typing survives each refresh; so does the new key, which
+ * the server shows only once. */
+const newKey = {
+  node: null,
+  actions: null,
+
+  load(content) {
+    this.actions = content.actions;
+    if (!this.node) this.build(content);
+  },
+
+  build(content) {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const field = (label, control) => h('label', { class: 'editor-field' }, label, control);
+    this.name = h('input', { maxlength: '80', required: true, placeholder: 'Who it is for' });
+    this.note = h('input', { maxlength: '500', placeholder: 'What it is for, how to reach them' });
+    this.expires = h('input', { type: 'datetime-local' });
+    this.checks = content.actions.map((action) =>
+      h('input', { type: 'checkbox', value: action.id, checked: true }),
+    );
+    this.button = h('button', { class: 'button primary', type: 'submit' }, 'Make key');
+    this.status = h('span', { class: 'editor-status', role: 'status' });
+    this.made = h('div', { class: 'operation key-made', hidden: true });
+    this.node = h(
+      'section',
+      { class: 'card' },
+      h('header', { class: 'card-head' }, h('h2', null, 'New key'), h('p', null, 'Shown once · revoke it any time')),
+      h(
+        'div',
+        { class: 'operation' },
+        h(
+          'p',
+          null,
+          `A key gives its holder the actions chosen here, over HTTPS, ${content.per_minute} requests a minute at most. The API's reference: `,
+          h('a', { href: content.openapi, target: '_blank', rel: 'noopener' }, 'OpenAPI description'),
+          '.',
+        ),
+      ),
+      h(
+        'form',
+        { class: 'editor message-editor', onsubmit: (event) => { event.preventDefault(); this.post(); } },
+        h('div', { class: 'editor-row' }, field(h('span', null, 'Name'), this.name), field(h('span', null, 'Note (optional)'), this.note)),
+        h(
+          'fieldset',
+          { class: 'editor-field' },
+          h('legend', null, 'Actions'),
+          content.actions.map((action, index) =>
+            h('label', { class: 'editor-check' }, this.checks[index], h('span', null, h('strong', null, action.name), ` · ${action.about}`)),
+          ),
+        ),
+        field(h('span', null, `Expires (optional, your time: ${zone})`), this.expires),
+        h('div', { class: 'editor-actions' }, this.button, this.status),
+      ),
+      this.made,
+    );
+    document.getElementById('body').before(this.node);
+  },
+
+  say(text, tone) {
+    this.status.textContent = text;
+    this.status.dataset.tone = tone || '';
+  },
+
+  async post() {
+    const actions = this.checks.filter((check) => check.checked).map((check) => check.value);
+    if (!actions.length) {
+      this.say('Choose at least one action.', 'critical');
+      return;
+    }
+    this.button.disabled = true;
+    this.say('Making…');
+    try {
+      const until = this.expires.value;
+      const form = {
+        name: this.name.value,
+        note: this.note.value,
+        actions,
+        expires_at: until ? new Date(until).toISOString() : null,
+      };
+      const made = await send('POST', '/admin/api/keys', form);
+      this.show(form.name, made.key);
+      this.name.value = '';
+      this.note.value = '';
+      this.expires.value = '';
+      this.say('Made.', 'good');
+      poll();
+    } catch (error) {
+      this.say(error.message, 'critical');
+    }
+    this.button.disabled = false;
+  },
+
+  /** The new key, once: the server keeps only its hash. */
+  show(name, key) {
+    const copy = h('button', { class: 'button', type: 'button' }, 'Copy');
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(key);
+        copy.textContent = 'Copied';
+      } catch {
+        copy.textContent = 'Select and copy it';
+      }
+    });
+    const forget = h('button', { class: 'button', type: 'button', onclick: () => { this.made.replaceChildren(); this.made.hidden = true; } }, 'Done');
+    this.made.hidden = false;
+    this.made.replaceChildren(
+      warningNote(`The key for ${name}. Copy it now: the server keeps only its hash and cannot show it again.`),
+      h('pre', { class: 'message-text' }, key),
+      h('div', { class: 'editor-actions' }, copy, forget),
+    );
+  },
+};
 
 // --- Page ----------------------------------------------------------------
 

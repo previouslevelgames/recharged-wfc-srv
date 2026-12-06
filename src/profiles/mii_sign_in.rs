@@ -110,7 +110,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientAddress {
     }
 }
 
-fn client_address(peer: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
+pub(crate) fn client_address(peer: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
     let peer = peer.map(|peer| peer.to_canonical());
     if peer.is_none_or(is_local) {
         let header = |name: &str| {
@@ -130,7 +130,7 @@ fn client_address(peer: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
 }
 
 /// An address of the server's own network, where a proxy runs.
-fn is_local(address: IpAddr) -> bool {
+pub(crate) fn is_local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
             let [first, second, ..] = v4.octets();

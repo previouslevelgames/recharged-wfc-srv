@@ -346,11 +346,16 @@ impl Replays {
         )
         .fetch_one(pool)
         .await?;
-        let path = self.config.dir.join(file);
-        let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
-            .await
-            .map_err(|error| KeepError::Io(io::Error::other(error)))??;
+        let bytes = self.read(&file).await?;
         Ok(Some(KeptFile { bytes, next }))
+    }
+
+    /// The kept file `file`, as the `replays` table names it.
+    pub async fn read(&self, file: &str) -> io::Result<Vec<u8>> {
+        let path = self.config.dir.join(file);
+        tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .map_err(io::Error::other)?
     }
 
     /// Deletes kept files the server no longer lists (`file` as the

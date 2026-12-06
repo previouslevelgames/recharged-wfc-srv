@@ -1,0 +1,249 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.match_id, r.game, r.received_at AS \"kept_at!\", r.bytes AS \"bytes!\",\n                      r.sha256 AS \"sha256!\", r.steps, s.release AS \"release?\", m.best_of,\n                      m.home_mii, m.away_mii, m.home_captain, m.away_captain,\n                      g.home_score AS \"home_goals?\", g.away_score AS \"away_goals?\",\n                      g.home_captain AS \"game_home_captain?\", g.away_captain AS \"game_away_captain?\",\n                      g.stadium AS \"stadium?\", g.ending AS \"ending?\", g.seconds AS \"seconds?\"\n               FROM replays r\n               JOIN online_matches m ON m.match_id = r.match_id\n               LEFT JOIN online_match_sides s ON s.match_id = r.match_id AND s.side = r.side\n               -- The game as the recording side reported it, else as the other.\n               LEFT JOIN LATERAL (\n                   SELECT g.* FROM online_match_games g\n                   WHERE g.match_id = r.match_id AND g.number = r.game\n                   ORDER BY g.side = r.side DESC LIMIT 1\n               ) g ON true\n               WHERE r.file IS NOT NULL AND m.mode = 'ranked'\n                 AND r.received_at >= $1 AND r.received_at < $2\n                 AND ($3::TIMESTAMPTZ IS NULL\n                      OR (r.received_at, r.match_id, r.game) > ($3, $4::BIGINT, $5::INTEGER))\n               ORDER BY r.received_at, r.match_id, r.game\n               LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "game",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kept_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "received_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "bytes!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "sha256!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "steps",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "replays",
+            "name": "steps"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "release?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "release"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "best_of",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "best_of"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "home_mii",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "home_mii"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "away_mii",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "away_mii"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "home_captain",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "home_captain"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "away_captain",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "away_captain"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "home_goals?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "home_score"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "away_goals?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "away_score"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "game_home_captain?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "home_captain"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "game_away_captain?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "away_captain"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "stadium?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "stadium"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "ending?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "ending"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "seconds?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_games",
+            "name": "seconds"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cf82d5204c3b0cdd739cea71928b7c47144211e737f5cdd99d0df148e60ada80"
+}

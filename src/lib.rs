@@ -8,6 +8,7 @@ use tower_http::trace::TraceLayer;
 mod accounts;
 mod activity;
 pub mod admin;
+mod api_keys;
 mod bans;
 mod game_stats;
 mod gamestats;
@@ -20,6 +21,7 @@ mod natneg;
 mod online;
 mod pairing;
 pub mod profiles;
+mod public_api;
 pub mod relay;
 mod relay_store;
 pub mod replays;
@@ -105,8 +107,9 @@ impl App {
     }
 
     /// The HTTP routes: status, players online, NAS, gamestats2, match
-    /// reports, and `/admin` and the profile service with their
-    /// configurations. NAS, gamestats2 and the reports need the caller's
+    /// reports, the public API, and `/admin` and the profile service with
+    /// their configurations. NAS, gamestats2, the reports and the public API
+    /// need the caller's
     /// address: serve them with
     /// `into_make_service_with_connect_info::<SocketAddr>()`.
     pub fn router(
@@ -129,6 +132,20 @@ impl App {
                 self.streams.clone(),
             ))
             .merge(online::router(self.pool.clone(), self.gpcm.clone()));
+        // Players' flags and the addresses of the public API's keys, from
+        // the country database profiles name.
+        let countries = Arc::new(
+            profiles
+                .as_ref()
+                .and_then(|config| config.countries.as_deref())
+                .map(profiles::countries::Countries::open)
+                .unwrap_or_default(),
+        );
+        router = router.merge(public_api::router(
+            self.pool.clone(),
+            self.replays.clone(),
+            countries.clone(),
+        ));
         // The Maintenance page switches test sign-in and posts the launcher's
         // message while profiles run.
         let test_sign_in = profiles.as_ref().map(|config| config.test_sign_in);
@@ -155,6 +172,7 @@ impl App {
                 self.pool.clone(),
                 self.gpcm.clone(),
                 self.pairings.clone(),
+                countries,
                 config,
             ));
         }

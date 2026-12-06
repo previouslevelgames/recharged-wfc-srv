@@ -46,6 +46,7 @@ const EMAIL: &str = "preview@example.com";
 #[ignore = "serves the dashboard until stopped: just preview"]
 async fn preview_the_dashboard(pool: PgPool) {
     seed(&pool).await;
+    seed_api_keys(&pool).await;
     serve(pool).await;
 }
 
@@ -62,6 +63,8 @@ async fn serve(pool: PgPool) {
     let mut config =
         Config::new(&format!("http://{ADDRESS}"), "preview", "preview", EMAIL).unwrap();
     config.google = google;
+    // The preview's admin is an owner, for the owners' pages too.
+    config.owners = vec![EMAIL.into()];
     let router = crate::App::new(pool).router(Some(config), None);
     let listener = tokio::net::TcpListener::bind(ADDRESS).await.unwrap();
     println!(
@@ -84,6 +87,37 @@ const WINE: System = (
     "Windows 11 (26100), x86_64, Wine 9.0 on Linux",
     "windows x86_64",
 );
+
+/// Two keys of the public API: one in use from two addresses, one revoked.
+async fn seed_api_keys(pool: &PgPool) {
+    sqlx::query(
+        "WITH made AS (
+             INSERT INTO api_keys (name, note, prefix, sha256, actions, created_by, created_at,
+                                   expires_at, revoked_by, revoked_at)
+             VALUES ('Kestrel training', 'Ranked replays for the bot', 'rwfc_Kx7Qa2B',
+                     sha256('preview-1'), '{replays}', 'owner@example.com',
+                     now() - interval '3 days', now() + interval '90 days', NULL, NULL),
+                    ('Old test key', '', 'rwfc_T3stK3y', sha256('preview-2'), '{replays}',
+                     'owner@example.com', now() - interval '20 days', NULL,
+                     'owner@example.com', now() - interval '12 days')
+             RETURNING api_key_id, name)
+         INSERT INTO api_key_addresses (api_key_id, address, country, first_at, last_at,
+                                        requests, downloads)
+         SELECT api_key_id, address, country, now() - first, now() - last, requests, downloads
+         FROM made
+         JOIN (VALUES ('Kestrel training', '203.0.113.7', 'CH', interval '3 days',
+                       interval '4 minutes', 412, 380),
+                      ('Kestrel training', '2001:db8::17', 'DE', interval '1 day',
+                       interval '2 hours', 35, 31),
+                      ('Old test key', '198.51.100.20', NULL, interval '20 days',
+                       interval '12 days', 3, 0))
+             AS used (name, address, country, first, last, requests, downloads)
+             USING (name)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
 
 /// One match for each thing the Desync dossiers card tells apart. Each goes
 /// as a Recharged build's would: the start, the game that went out of sync,

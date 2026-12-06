@@ -24,7 +24,8 @@ const CLIENT_ID: &str = "client.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = "client-secret";
 const CODE: &str = "the-code";
 
-/// The pages every admin sees: all but the owners' Maintenance page.
+/// The pages every admin sees: all but the owners' Maintenance and API keys
+/// pages.
 const PAGES: [&str; 12] = [
     "/admin",
     "/admin/players",
@@ -225,6 +226,119 @@ async fn only_an_owner_wipes_the_leaderboards_and_only_when_asked_twice(pool: Pg
     assert_eq!(status, 200, "{wiped}");
     assert_eq!(wiped, serde_json::json!({ "scores": 2, "past_scores": 0 }));
     assert_eq!(scores().await, 0);
+}
+
+#[sqlx::test]
+async fn only_an_owner_makes_and_revokes_api_keys_and_sees_where_they_came_from(pool: PgPool) {
+    const KEYS: &str = "/admin/api/keys";
+    let (config, google) = fake_google().await;
+    let dir = std::env::temp_dir().join(format!("wfc-admin-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let replays = recharged_wfc_srv::replays::Config {
+        games: recharged_wfc_srv::replays::Games::All,
+        dir: dir.clone(),
+    };
+    // Behind the server's own proxy, as in production.
+    let app = recharged_wfc_srv::App::new(pool)
+        .with_replays(Some(replays))
+        .router(Some(config), None)
+        .layer(axum::extract::connect_info::MockConnectInfo(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 5000)),
+        ));
+    let new_key = serde_json::json!({
+        "name": "Kestrel training",
+        "note": "Ranked replays for the bot",
+        "actions": ["replays"],
+    });
+
+    // An admin, not an owner: no page, no keys.
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.get("/admin/keys").await.0, 404);
+    assert_eq!(admin.get(KEYS).await.0, 403);
+    assert_eq!(admin.post_json(KEYS, Some(new_key.clone())).await.0, 403);
+    assert_eq!(
+        admin.post_json(&format!("{KEYS}/1/revoke"), None).await.0,
+        403
+    );
+
+    let mut owner = Browser::new(app.clone());
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    assert_eq!(owner.get("/admin/keys").await.0, 200);
+    let read = |body: String| serde_json::from_str::<serde_json::Value>(&body).unwrap();
+    let (status, _, body) = owner.get(KEYS).await;
+    assert_eq!(status, 200);
+    let content = read(body)["content"].clone();
+    assert_eq!(content["keys"], serde_json::json!([]));
+    assert_eq!(content["replays"], true);
+    assert_eq!(content["max_age_days"], 7);
+    assert_eq!(content["per_minute"], 60);
+    assert_eq!(content["actions"][0]["id"], "replays");
+
+    // A key needs a name, an action and an expiry still to come.
+    for wrong in [
+        serde_json::json!({ "name": "", "actions": ["replays"] }),
+        serde_json::json!({ "name": "Bot", "actions": [] }),
+        serde_json::json!({ "name": "Bot", "actions": ["replays"],
+                            "expires_at": "2020-01-01T00:00:00Z" }),
+    ] {
+        let (status, answer) = owner.post_json(KEYS, Some(wrong.clone())).await;
+        assert_eq!(status, 400, "{wrong}: {answer}");
+    }
+    let (status, made) = owner.post_json(KEYS, Some(new_key)).await;
+    assert_eq!(status, 201, "{made}");
+    let key = made["key"].as_str().unwrap().to_owned();
+    let id = made["id"].as_i64().unwrap();
+    assert!(key.starts_with("rwfc_"), "{key}");
+
+    // Its holder lists the replays from an address the owner then sees.
+    let mut api = Browser::new(app);
+    let call = |key: &str| {
+        Request::get("/api/public/v1/replays")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header("x-forwarded-proto", "https")
+            .header("cf-connecting-ip", "203.0.113.7")
+    };
+    let (status, _, body) = api.send(call(&key)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(read(body)["replays"], serde_json::json!([]));
+    let (_, _, body) = owner.get(KEYS).await;
+    assert!(!body.contains(&key), "a key shows once only");
+    let listed = read(body)["content"]["keys"][0].clone();
+    assert_eq!(listed["id"], id, "{listed}");
+    assert_eq!(listed["name"], "Kestrel training", "{listed}");
+    assert_eq!(listed["prefix"], key[..12], "{listed}");
+    assert_eq!(
+        listed["actions"],
+        serde_json::json!(["replays"]),
+        "{listed}"
+    );
+    assert_eq!(listed["state"], "active", "{listed}");
+    assert_eq!(listed["created_by"], "owner@example.com", "{listed}");
+    assert_eq!(listed["requests"], 1, "{listed}");
+    assert_eq!(listed["addresses"][0]["address"], "203.0.113.7", "{listed}");
+    assert_eq!(listed["addresses"][0]["requests"], 1, "{listed}");
+
+    // Revoked once, for good: its next request is refused.
+    let revoke = format!("{KEYS}/{id}/revoke");
+    assert_eq!(owner.post_json(&revoke, None).await.0, 200);
+    assert_eq!(owner.post_json(&revoke, None).await.0, 409);
+    assert_eq!(
+        owner
+            .post_json(&format!("{KEYS}/999999/revoke"), None)
+            .await
+            .0,
+        404
+    );
+    let (status, _, body) = api.send(call(&key)).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(read(body)["code"], "key_revoked");
+    let (_, _, body) = owner.get(KEYS).await;
+    let listed = read(body)["content"]["keys"][0].clone();
+    assert_eq!(listed["state"], "revoked", "{listed}");
+    assert_eq!(listed["revoked_by"], "owner@example.com", "{listed}");
+    assert_eq!(listed["requests"], 2, "{listed}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[sqlx::test]
@@ -893,14 +1007,10 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(data["content"].is_null(), "{body}");
 
-    // The owners' page and every change stay a signed-in admin's.
-    assert_eq!(
-        browser
-            .send(bearer("/admin/api/maintenance", TOKEN))
-            .await
-            .0,
-        401
-    );
+    // The owners' pages and every change stay a signed-in admin's.
+    for uri in ["/admin/api/maintenance", "/admin/api/keys"] {
+        assert_eq!(browser.send(bearer(uri, TOKEN)).await.0, 401, "{uri}");
+    }
     for (method, uri) in [
         ("POST", "/admin/api/players/merge"),
         ("POST", "/admin/api/players/delete"),
@@ -909,6 +1019,8 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/maintenance/launcher-message"),
         ("DELETE", "/admin/api/maintenance/launcher-message"),
         ("PUT", "/admin/api/maintenance/stream-seats"),
+        ("POST", "/admin/api/keys"),
+        ("POST", "/admin/api/keys/1/revoke"),
         ("POST", "/admin/api/rules"),
         ("POST", "/admin/api/tournaments"),
         ("POST", "/admin/api/tournaments/1/start"),

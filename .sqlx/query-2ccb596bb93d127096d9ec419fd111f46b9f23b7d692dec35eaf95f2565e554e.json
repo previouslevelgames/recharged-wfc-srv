@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE api_keys SET revoked_by = $2, revoked_at = now()\n         WHERE api_key_id = $1 AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2ccb596bb93d127096d9ec419fd111f46b9f23b7d692dec35eaf95f2565e554e"
+}

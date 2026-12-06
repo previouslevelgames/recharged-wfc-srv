@@ -114,4 +114,5 @@ settings, the dashboard's Google sign-in and updates.
 - [profiles.md](docs/profiles.md): Recharged profiles for competitive play
 - [tournaments.md](docs/tournaments.md): tournaments the server runs, played by those profiles
 - [stats.md](docs/stats.md): the game stats and moments read from kept replays, and the dashboard's Stats page
+- [public-api.md](docs/public-api.md): the public API, for holders of a key from the server's owners: ranked replays
 - [CONTRIBUTING.md](CONTRIBUTING.md): reporting problems, ideas and pull requests
