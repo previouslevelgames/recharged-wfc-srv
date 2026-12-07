@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO maintenance_runs DEFAULT VALUES RETURNING run_id",
+  "query": "INSERT INTO maintenance_runs (started_by) VALUES ($1) RETURNING run_id",
   "describe": {
     "columns": [
       {
@@ -16,11 +16,13 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4515d28d2cc5aa15b86f16409607ae43af32bbe26d5520f220ec02243a08c705"
+  "hash": "2f26f0b1d1cbb0644e85b90e59a0a114f20974de4d8f41cd9e30d9b6ab7398c7"
 }

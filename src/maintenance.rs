@@ -8,7 +8,9 @@
 //! database's size after it, for the Database page.
 //!
 //! Several servers on one database run it once: the first takes an advisory
-//! lock, and a run in the last 12 hours stops the others.
+//! lock, and a daily run in the last 12 hours stops the others. An owner can
+//! also start a run from the Database page ([`start`]) whenever none is
+//! running; it does not count as the day's.
 
 use std::{
     env,
@@ -17,7 +19,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool, types::Json};
+use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection, types::Json};
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
@@ -29,7 +31,7 @@ const DEFAULT_AT: i32 = 9 * 60;
 const DEFAULT_TIME_ZONE: &str = "Europe/Zurich";
 /// Runs shown on the Database page and kept.
 const RUNS_KEPT_DAYS: i32 = 90;
-/// A run this recent stops another server's.
+/// A daily run this recent stops another server's.
 const RAN_WITHIN_HOURS: i32 = 12;
 /// A replay file no row lists is deleted once it is this old: a copy being
 /// kept is written before its row names it.
@@ -131,24 +133,29 @@ pub(crate) async fn run(
         *NEXT.lock().unwrap() = Some(at);
         let wait = at - OffsetDateTime::now_utc();
         tokio::time::sleep(wait.try_into().unwrap_or(Duration::ZERO)).await;
-        match run_once(&pool, replays.as_deref()).await {
-            Ok(Some(tasks)) => {
-                for task in &tasks {
-                    match &task.error {
-                        None => {
-                            info!(target: "maintenance", task = task.task, count = task.count, bytes = task.bytes, ms = task.ms, "done")
-                        }
-                        Some(error) => {
-                            warn!(target: "maintenance", task = task.task, error, "failed")
-                        }
+        log(run_once(&pool, replays.as_deref()).await);
+        // Past the minute it ran in: the next run is tomorrow's.
+        tokio::time::sleep(Duration::from_secs(61)).await;
+    }
+}
+
+/// Logs what a run did.
+fn log(ran: Result<Option<Vec<Task>>, sqlx::Error>) {
+    match ran {
+        Ok(Some(tasks)) => {
+            for task in &tasks {
+                match &task.error {
+                    None => {
+                        info!(target: "maintenance", task = task.task, count = task.count, bytes = task.bytes, ms = task.ms, "done")
+                    }
+                    Some(error) => {
+                        warn!(target: "maintenance", task = task.task, error, "failed")
                     }
                 }
             }
-            Ok(None) => info!(target: "maintenance", "another server ran it"),
-            Err(error) => warn!(target: "maintenance", %error, "not run"),
         }
-        // Past the minute it ran in: the next run is tomorrow's.
-        tokio::time::sleep(Duration::from_secs(61)).await;
+        Ok(None) => info!(target: "maintenance", "running or run already"),
+        Err(error) => warn!(target: "maintenance", %error, "not run"),
     }
 }
 
@@ -167,54 +174,98 @@ pub struct Task {
     pub error: Option<String>,
 }
 
-/// Runs the maintenance now, unless another server is running it or did in
-/// the last 12 hours (`Ok(None)`). Each task runs whatever the ones before
-/// did; their outcomes are returned and kept.
+/// The day's run, now, unless a run is going on or another server ran the
+/// day's in the last 12 hours (`Ok(None)`). Each task runs whatever the ones
+/// before did; their outcomes are returned and kept.
 pub(crate) async fn run_once(
     pool: &PgPool,
     replays: Option<&Replays>,
 ) -> Result<Option<Vec<Task>>, sqlx::Error> {
-    let mut lock = pool.acquire().await?;
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(LOCK)
-        .fetch_one(&mut *lock)
-        .await?;
-    if !locked {
-        return Ok(None);
+    match Lock::take(pool).await? {
+        Some(lock) => lock.run(pool, replays, None).await,
+        None => Ok(None),
     }
-    let ran = run_locked(&mut lock, pool, replays).await;
-    let unlocked: Result<bool, _> = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-        .bind(LOCK)
-        .fetch_one(&mut *lock)
-        .await;
-    if let Err(error) = unlocked {
-        // The lock goes with the connection.
-        warn!(target: "maintenance", %error, "lock not released");
-        lock.close_on_drop();
+}
+
+/// A run that `by`, an owner, starts from the Database page, whenever the
+/// last one was: false while one is going on. It goes on after the answer,
+/// on its own task, and stops no daily run.
+pub(crate) async fn start(
+    pool: &PgPool,
+    replays: Option<Arc<Replays>>,
+    by: &str,
+) -> Result<bool, sqlx::Error> {
+    let Some(lock) = Lock::take(pool).await? else {
+        return Ok(false);
+    };
+    let (pool, by) = (pool.clone(), by.to_owned());
+    tokio::spawn(async move { log(lock.run(&pool, replays.as_deref(), Some(&by)).await) });
+    Ok(true)
+}
+
+/// The advisory lock a run holds, on a connection of its own: closed when
+/// it goes, so a run that ends early (a panic) leaves no lock in the pool.
+struct Lock(PoolConnection<Postgres>);
+
+impl Lock {
+    /// None while another run holds it.
+    async fn take(pool: &PgPool) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        conn.close_on_drop();
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(LOCK)
+            .fetch_one(&mut *conn)
+            .await?;
+        Ok(locked.then_some(Self(conn)))
     }
-    ran
+
+    /// Runs the maintenance and lets go of the lock.
+    async fn run(
+        mut self,
+        pool: &PgPool,
+        replays: Option<&Replays>,
+        by: Option<&str>,
+    ) -> Result<Option<Vec<Task>>, sqlx::Error> {
+        let ran = run_locked(&mut self.0, pool, replays, by).await;
+        let unlocked: Result<bool, _> = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+            .bind(LOCK)
+            .fetch_one(&mut *self.0)
+            .await;
+        if let Err(error) = unlocked {
+            // The lock goes with the connection.
+            warn!(target: "maintenance", %error, "lock not released");
+        }
+        ran
+    }
 }
 
 async fn run_locked(
     conn: &mut PgConnection,
     pool: &PgPool,
     replays: Option<&Replays>,
+    by: Option<&str>,
 ) -> Result<Option<Vec<Task>>, sqlx::Error> {
-    let recent = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM maintenance_runs
-                          WHERE started_at > now() - make_interval(hours => $1)) AS "recent!""#,
-        RAN_WITHIN_HOURS,
+    if by.is_none() {
+        let recent = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM maintenance_runs
+                              WHERE started_by IS NULL
+                                AND started_at > now() - make_interval(hours => $1))
+                      AS "recent!""#,
+            RAN_WITHIN_HOURS,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if recent {
+            return Ok(None);
+        }
+    }
+    let run_id = sqlx::query_scalar!(
+        "INSERT INTO maintenance_runs (started_by) VALUES ($1) RETURNING run_id",
+        by,
     )
     .fetch_one(&mut *conn)
     .await?;
-    if recent {
-        return Ok(None);
-    }
-    let run_id =
-        sqlx::query_scalar!("INSERT INTO maintenance_runs DEFAULT VALUES RETURNING run_id")
-            .fetch_one(&mut *conn)
-            .await?;
-    info!(target: "maintenance", run_id, "begins");
+    info!(target: "maintenance", run_id, by, "begins");
 
     let mut tasks = Vec::new();
     tasks.push(
@@ -358,6 +409,8 @@ pub(crate) struct Run {
     started_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
     finished_at: Option<OffsetDateTime>,
+    /// The owner who started it; none for a daily run.
+    started_by: Option<String>,
     size_bytes: Option<i64>,
     tasks: Vec<Task>,
 }
@@ -370,6 +423,8 @@ pub(crate) struct Status {
     at: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     next_at: Option<OffsetDateTime>,
+    /// Whether a run is going on, on any server: its lock is held.
+    running: bool,
     runs: Vec<Run>,
 }
 
@@ -378,24 +433,45 @@ pub(crate) async fn status(
     at: Option<String>,
 ) -> Result<Status, sqlx::Error> {
     let runs = sqlx::query!(
-        r#"SELECT started_at, finished_at, size_bytes, tasks AS "tasks: Json<Vec<Task>>"
+        r#"SELECT started_at, finished_at, started_by, size_bytes,
+                  tasks AS "tasks: Json<Vec<Task>>"
            FROM maintenance_runs ORDER BY started_at DESC LIMIT 30"#
     )
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?
     .into_iter()
     .map(|row| Run {
         started_at: row.started_at,
         finished_at: row.finished_at,
+        started_by: row.started_by,
         size_bytes: row.size_bytes,
         tasks: row.tasks.0,
     })
     .collect();
+    let running = running(conn).await?;
     Ok(Status {
         next_at: at.as_ref().and(*NEXT.lock().unwrap()),
         at,
+        running,
         runs,
     })
+}
+
+/// Whether [`LOCK`] is held in this database: a bigint advisory lock is its
+/// high half in `classid`, its low half in `objid`.
+async fn running(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_locks
+               WHERE locktype = 'advisory' AND granted AND objsubid = 1
+                 AND database = (SELECT oid FROM pg_database
+                                 WHERE datname = current_database())
+                 AND classid::bigint = $1::bigint >> 32
+                 AND objid::bigint = $1::bigint & 4294967295) AS "running!""#,
+        LOCK,
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// When it runs, as the server was started with: none when off.
@@ -503,5 +579,39 @@ mod tests {
         assert_eq!(status.runs.len(), 1);
         assert_eq!(status.runs[0].tasks, tasks);
         assert!(status.runs[0].size_bytes.unwrap() > 0);
+    }
+
+    #[sqlx::test]
+    async fn an_owner_runs_it_any_time_and_the_day_keeps_its_run(pool: PgPool) {
+        const OWNER: &str = "owner@example.com";
+        let mut conn = pool.acquire().await.unwrap();
+        // While a run holds the lock, the page says so and none starts.
+        let lock = Lock::take(&pool).await.unwrap().unwrap();
+        assert!(status(&mut conn, None).await.unwrap().running);
+        assert!(!start(&pool, None, OWNER).await.unwrap());
+        assert_eq!(run_once(&pool, None).await.unwrap(), None);
+        lock.run(&pool, None, Some(OWNER)).await.unwrap().unwrap();
+        let after = status(&mut conn, None).await.unwrap();
+        assert!(!after.running);
+        assert_eq!(after.runs[0].started_by.as_deref(), Some(OWNER));
+
+        // An owner's run is not the day's, but the day's stops the next one.
+        assert!(run_once(&pool, None).await.unwrap().is_some());
+        assert_eq!(run_once(&pool, None).await.unwrap(), None);
+
+        // An owner's run goes on after the answer, whenever the last one was.
+        assert!(start(&pool, None, OWNER).await.unwrap());
+        let mut waited = 0;
+        let runs = loop {
+            let status = status(&mut conn, None).await.unwrap();
+            if !status.running && status.runs.iter().all(|run| run.finished_at.is_some()) {
+                break status.runs;
+            }
+            waited += 1;
+            assert!(waited < 200, "{status:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let by: Vec<_> = runs.iter().map(|run| run.started_by.as_deref()).collect();
+        assert_eq!(by, [Some(OWNER), None, Some(OWNER)]);
     }
 }

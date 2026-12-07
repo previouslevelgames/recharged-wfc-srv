@@ -51,7 +51,8 @@ async fn preview_the_dashboard(pool: PgPool) {
     serve(pool).await;
 }
 
-/// Two daily maintenance runs, one with a failed task, and when it runs.
+/// Two daily maintenance runs, one with a failed task, an owner's run, and
+/// when it runs.
 async fn seed_maintenance(pool: &PgPool) {
     crate::maintenance::note(crate::maintenance::Config::from_env().unwrap().as_ref());
     sqlx::query(
@@ -74,6 +75,21 @@ async fn seed_maintenance(pool: &PgPool) {
                      {"task":"old_runs","count":0,"bytes":null,"ms":1,"error":null},
                      {"task":"vacuum","count":0,"bytes":0,"ms":37900,"error":null}]')"#,
     )
+    .execute(pool)
+    .await
+    .unwrap();
+    // One an owner started from the page.
+    sqlx::query(
+        r#"INSERT INTO maintenance_runs (started_at, finished_at, started_by, size_bytes, tasks)
+           VALUES (now() - interval '3 hours', now() - interval '3 hours' + interval '12 seconds',
+                   $1, 141295616,
+                   '[{"task":"settle_idle","count":1,"bytes":null,"ms":8,"error":null},
+                     {"task":"join_split","count":0,"bytes":null,"ms":20,"error":null},
+                     {"task":"expired_sessions","count":0,"bytes":null,"ms":2,"error":null},
+                     {"task":"old_runs","count":0,"bytes":null,"ms":1,"error":null},
+                     {"task":"vacuum","count":0,"bytes":262144,"ms":11800,"error":null}]')"#,
+    )
+    .bind(EMAIL)
     .execute(pool)
     .await
     .unwrap();

@@ -87,7 +87,7 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `REPLAYS` | no | Which online games' replays the server keeps: `all` (every game, for tests), `ranked` (every ranked game) or `top` (ranked games with a player in the first `REPLAY_TOP` places of the season's board, this season or the last). See [Replays](#replays). Unset or `off`: none. |
 | `REPLAY_TOP` | no | The places `top` counts, 1 to 1000. Default: `10`. |
 | `REPLAY_DIR` | no | Replay folder inside the container. Default: `/var/lib/recharged-wfc-srv/replays`, the mapped **Path (Replays)**. Leave unset to use this default. |
-| `MAINTENANCE_AT` | no | When the [daily maintenance](#daily-maintenance) runs, `HH:MM`. Default: `09:00`. `off`: never. |
+| `MAINTENANCE_AT` | no | When the [daily maintenance](#daily-maintenance) runs, `HH:MM`. Default: `09:00`. `off`: only when an owner starts it. |
 | `MAINTENANCE_TIME_ZONE` | no | The time zone of `MAINTENANCE_AT`, as PostgreSQL names it (e.g. `Europe/Zurich`, `UTC`). Default: `Europe/Zurich`. An unknown one stops the server at the start. |
 | `RUST_LOG` | no | Which messages to log. Default: `info`. `info,tower_http=debug` adds one line per HTTP request. |
 
@@ -161,10 +161,12 @@ the server tidies its data:
   fresh (PostgreSQL's autovacuum does both too, at its own times).
 
 The dashboard's **Database** page shows when it runs next and what its runs of
-the last 90 days did, with the database's size after each. Several servers on
-one database run it once: the first takes it, and a run in the last 12 hours
-stops the others. It never deletes matches, games, stats or replays that rows
-still list.
+the last 90 days did, with the database's size after each. An owner's **Run
+now** there starts a run at once (also with `MAINTENANCE_AT` off); it goes on
+in the background and does not stand in for the next day's. Several servers on
+one database run it once: the first takes it, and a daily run in the last 12
+hours stops the others. It never deletes matches, games, stats or replays that
+rows still list.
 
 ## Connecting the game
 

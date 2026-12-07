@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT started_at, finished_at, size_bytes, tasks AS \"tasks: Json<Vec<Task>>\"\n           FROM maintenance_runs ORDER BY started_at DESC LIMIT 30",
+  "query": "SELECT started_at, finished_at, started_by, size_bytes,\n                  tasks AS \"tasks: Json<Vec<Task>>\"\n           FROM maintenance_runs ORDER BY started_at DESC LIMIT 30",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "started_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "maintenance_runs",
+            "name": "started_by"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "size_bytes",
         "type_info": "Int8",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "tasks: Json<Vec<Task>>",
         "type_info": "Jsonb",
         "origin": {
@@ -55,8 +66,9 @@
       false,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "377084caa1c3b22fad9b2fa2e7c78fe2fd7a8b01986a390777950a5ed0cfde46"
+  "hash": "c8897fa7851839e96fa55c1938134708fd7d166674bd375960c209ac9a498559"
 }

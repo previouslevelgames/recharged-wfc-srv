@@ -2825,7 +2825,7 @@ function renderDatabase(data, now) {
         'No tables.',
       ),
     ),
-    maintenanceCard(db.maintenance, now),
+    maintenanceCard(db.maintenance, now, data.viewer.owner),
     card(
       'Migrations',
       'Applied by the server when it starts',
@@ -2855,10 +2855,22 @@ const MAINTENANCE_TASKS = {
 };
 
 /** The daily maintenance: when it runs and what its last runs did. */
-function maintenanceCard(maintenance, now) {
+function maintenanceCard(maintenance, now, owner) {
   const subtitle = maintenance.at
     ? `Every day at ${maintenance.at}${maintenance.next_at ? ` · next ${dateTime.format(new Date(maintenance.next_at))}` : ''}`
     : 'Off: MAINTENANCE_AT is off';
+  const running = maintenance.running;
+  // The run going on shows in its row.
+  const tools = owner && h(
+    'div',
+    { class: 'editor-actions' },
+    h(
+      'button',
+      { class: 'button', type: 'button', disabled: running || maintenanceRun.busy, onclick: () => maintenanceRun.start() },
+      'Run now',
+    ),
+    maintenanceRun.failed && h('span', { class: 'editor-status', role: 'status', 'data-tone': 'critical' }, maintenanceRun.failed),
+  );
   const done = (run) => {
     const parts = [];
     for (const task of run.tasks) {
@@ -2871,7 +2883,9 @@ function maintenanceCard(maintenance, now) {
         parts.push(task.bytes > 0 ? `${text} (${bytes(task.bytes)})` : text);
       }
     }
-    if (!run.finished_at) parts.unshift(badge('warning', 'Unfinished'));
+    if (!run.finished_at) {
+      parts.unshift(running && run === maintenance.runs[0] ? badge('accent', 'Running') : badge('warning', 'Unfinished'));
+    }
     return parts.flatMap((part, index) => (index ? [' · ', part] : [part]));
   };
   return card(
@@ -2879,7 +2893,7 @@ function maintenanceCard(maintenance, now) {
     subtitle,
     table(
       [
-        { label: 'Ran', cell: (run) => ago(run.started_at, now) },
+        { label: 'Ran', cell: (run) => [ago(run.started_at, now), run.started_by && h('span', { class: 'sub' }, `By ${run.started_by}`)] },
         {
           label: 'Took',
           num: true,
@@ -2891,8 +2905,29 @@ function maintenanceCard(maintenance, now) {
       maintenance.runs,
       'No runs yet.',
     ),
+    tools,
   );
 }
+
+/** Starting the daily maintenance now, for an owner: it goes on after the
+ * answer, and the polled page shows it running and then what it did. */
+const maintenanceRun = {
+  busy: false,
+  failed: null, // Why the last attempt failed.
+
+  async start() {
+    this.busy = true;
+    this.failed = null;
+    render(lastData);
+    try {
+      await send('POST', '/admin/api/database/maintenance');
+    } catch (error) {
+      this.failed = error.message;
+    }
+    this.busy = false;
+    poll();
+  },
+};
 
 // --- Logs ----------------------------------------------------------------
 

@@ -220,6 +220,7 @@ pub(crate) fn router(
         .route("/admin/api/matches/{id}/replays/{game}", get(replay_file))
         .route("/admin/api/monitoring", get(api_monitoring))
         .route("/admin/api/database", get(api_database))
+        .route("/admin/api/database/maintenance", post(run_maintenance))
         .route("/admin/api/leaderboards", get(api_leaderboards))
         .route("/admin/api/stats", get(api_stats))
         .route("/admin/api/stats.csv", get(stats_csv))
@@ -887,6 +888,30 @@ async fn api_database(
     state
         .page_data(&jar, &headers, database::read(&state.pool))
         .await
+}
+
+/// The daily maintenance, now, for an owner: 202 while it goes on, 409 while
+/// a run is going on already.
+async fn run_maintenance(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    match crate::maintenance::start(&state.pool, state.replays.clone(), &owner.email).await {
+        Ok(true) => {
+            info!(target: "admin", email = %owner.email, "maintenance started");
+            StatusCode::ACCEPTED.into_response()
+        }
+        Ok(false) => error(StatusCode::CONFLICT, "a maintenance run is going on"),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
 }
 
 async fn api_leaderboards(
