@@ -226,9 +226,14 @@ fn mirrored(report: &Value) -> Value {
 
 #[sqlx::test]
 async fn a_test_match_from_challenge_to_result(pool: PgPool) {
-    let world = World::new(pool);
+    let world = World::new(pool.clone());
     let mario = world.sign_in("Mario").await;
     let bowser = world.sign_in("Bowser").await;
+    // Bowser shows a flag, Mario none: the set's RANKED rows show them.
+    sqlx::query("UPDATE players SET country = 'DE' WHERE display_name = 'Bowser'")
+        .execute(&pool)
+        .await
+        .unwrap();
     world.befriend(&mario, &bowser).await;
 
     // Each game logs in to WFC; its port proves the login with the ticket.
@@ -279,6 +284,10 @@ async fn a_test_match_from_challenge_to_result(pool: PgPool) {
     assert_eq!(challenge["state"], "challenged");
     assert_eq!(challenge["side"], "challenger");
     assert_eq!(challenge["opponent"]["name"], "Bowser");
+    assert_eq!(
+        (&challenge["opponent"]["country"], &challenge["you_country"]),
+        (&json!("DE"), &Value::Null)
+    );
     assert_eq!(challenge["rules_hash"], competitive["hash"]);
     let id = challenge["id"].as_i64().unwrap();
 
@@ -3128,7 +3137,7 @@ async fn a_player_s_own_standing_carries_their_ranked_ticket(pool: PgPool) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use ring::signature::{ED25519, UnparsedPublicKey};
 
-    let world = World::new(pool);
+    let world = World::new(pool.clone());
     let mario = world.sign_in("Mario").await;
     let peach = world.sign_in("Peach").await;
     let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
@@ -3159,11 +3168,15 @@ async fn a_player_s_own_standing_carries_their_ranked_ticket(pool: PgPool) {
             .is_ok()
     );
 
-    // Peach's profile, asked by Mario for his RANKED rows: her standing
-    // alone, never her ticket.
+    // Peach's profile, asked by Mario for his RANKED rows: her standing and
+    // her flag, never her ticket.
+    sqlx::query("UPDATE players SET country = 'IT' WHERE display_name = 'Peach'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, body) = world.send("GET", &path(hers), &mario, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"mariostrikers": null}));
+    assert_eq!(body, json!({"mariostrikers": null, "country": "IT"}));
 }
 
 #[sqlx::test]
@@ -3177,5 +3190,5 @@ async fn a_wfc_profile_s_standing_needs_a_session(pool: PgPool) {
     // A profile of nobody, on a server without the site's key: none.
     let (status, body) = world.send("GET", path, &token, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"mariostrikers": null}));
+    assert_eq!(body, json!({"mariostrikers": null, "country": null}));
 }

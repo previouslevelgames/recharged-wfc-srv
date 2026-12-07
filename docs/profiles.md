@@ -609,7 +609,9 @@ tickets"), from 1.3.17. Where RANKED needs Discord, a Discord player the
 site has no profile for (it answered 404) gets
 `"ranked_blocked": "mariostrikers_profile"` instead of a ticket, from 1.3.20:
 the site would not rate their RANKED results, so their game doesn't search
-(see "RANKED needs Discord").
+(see "RANKED needs Discord"). `"country"` is that player's flag (see
+"Countries"), `null` without one, from 1.3.24: the game shows it beside the
+name on those rows.
 
 ## Friend codes
 
@@ -881,8 +883,8 @@ A match as the player sees it:
  "opponent": {"id": 8, "name": "Sam", "avatar_url": "…", "mii_data": null,
               "discord": "sam", "account": "discord", "friend_code": null,
               "wfc": [{"profile_id": 1000000001, "game": "R4QE", "friend_code": "…", "mii": "Sam"}],
-              "mariostrikers": null},
- "you_mariostrikers": {"rank": "Gold I", …},
+              "mariostrikers": null, "country": "CH"},
+ "you_mariostrikers": {"rank": "Gold I", …}, "you_country": null,
  "rule_set": "Competitive", "rules": {…}, "rules_hash": "…",
  "paired": false, "reported": false, "winner": null, "games": [], "created_at": 1792771200,
  "stage": "open", "reason": null, "you_ready": true, "opponent_ready": false,
@@ -893,7 +895,9 @@ A match as the player sees it:
 
 `opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
 and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the
-game shows them on the set's RANKED screens.
+game shows them on the set's RANKED screens. `opponent.country` and
+`you_country` are their flags (see "Countries"), `null` without one, from
+1.3.24: the game shows them beside the names there.
 
 `first_pick` is the set's turn (see "Turns"), `you` or `opponent`; `null` for
 a tournament's set and for sets from servers before 1.3.3.

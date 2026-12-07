@@ -16,12 +16,12 @@
 //! threads, not on those that serve GPCM, NAT negotiation and the relay.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs, io,
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use axum::body::Bytes;
@@ -366,6 +366,30 @@ impl Replays {
         }
     }
 
+    /// Deletes the replay files in the folder that the `replays` table does
+    /// not list and that are at least `age` old: a copy whose row went (a
+    /// deleted player's matches) or a hidden part a stopped server left. A
+    /// copy being kept is not listed for a moment, while it is new. Only the
+    /// server's own files go: `YYYY/MM/*.msc` and `YYYY/MM/.*.part`. Also
+    /// counts the listed files missing from the folder.
+    pub async fn sweep_orphans(&self, pool: &PgPool, age: Duration) -> Result<Swept, KeepError> {
+        // Listed before the folder is read: a copy kept in between is new.
+        let listed: HashSet<String> =
+            sqlx::query_scalar!(r#"SELECT file AS "file!" FROM replays WHERE file IS NOT NULL"#)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
+        let dir = self.config.dir.clone();
+        let swept = tokio::task::spawn_blocking(move || sweep(&dir, &listed, age))
+            .await
+            .map_err(io::Error::other)??;
+        if swept.missing > 0 {
+            warn!(target: "replays", missing = swept.missing, "kept replays missing from the folder");
+        }
+        Ok(swept)
+    }
+
     /// Keeps `body`, the replay of `game` of `profile_id`'s `series`, if the
     /// server asked for it and no copy came before. The file is written whole
     /// under a hidden name first; the first side to claim the row renames it
@@ -627,6 +651,84 @@ fn write_whole(folder: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_data()
 }
 
+/// What [`Replays::sweep_orphans`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Swept {
+    /// The files it deleted and their bytes.
+    pub files: usize,
+    pub bytes: u64,
+    /// The files the `replays` table lists that are not in the folder.
+    pub missing: usize,
+}
+
+fn sweep(dir: &Path, listed: &HashSet<String>, age: Duration) -> io::Result<Swept> {
+    let mut swept = Swept::default();
+    let mut found = 0;
+    let now = SystemTime::now();
+    for year in folders(dir, 4)? {
+        for month in folders(&dir.join(&year), 2)? {
+            for entry in fs::read_dir(dir.join(&year).join(&month))? {
+                let entry = entry?;
+                let metadata = entry.metadata()?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let ours = name.ends_with(".msc") && !name.starts_with('.')
+                    || name.starts_with('.') && name.ends_with(".part");
+                if !metadata.is_file() || !ours {
+                    continue;
+                }
+                if listed.contains(&format!("{year}/{month}/{name}")) {
+                    found += 1;
+                    continue;
+                }
+                let old = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|since| since >= age);
+                if !old {
+                    continue;
+                }
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => {
+                        swept.files += 1;
+                        swept.bytes += metadata.len();
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    swept.missing = listed.len().saturating_sub(found);
+    Ok(swept)
+}
+
+/// The folders in `dir` named with `digits` digits (`2026`, `12`); none
+/// without `dir`.
+fn folders(dir: &Path, digits: usize) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.len() == digits
+            && name.bytes().all(|byte| byte.is_ascii_digit())
+            && entry.file_type()?.is_dir()
+        {
+            folders.push(name);
+        }
+    }
+    Ok(folders)
+}
+
 async fn remove_quietly(path: PathBuf) {
     let _ = tokio::task::spawn_blocking(move || fs::remove_file(path)).await;
 }
@@ -697,6 +799,60 @@ impl Header {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_sweep_deletes_old_unlisted_files_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let month = dir.join("2026/12");
+        fs::create_dir_all(&month).unwrap();
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        let write = |path: PathBuf, aged: bool| {
+            fs::write(&path, b"12345").unwrap();
+            if aged {
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        };
+        write(month.join("1-1.msc"), true); // listed
+        write(month.join("2-1.msc"), true); // its row went
+        write(month.join(".3-1-home.part"), true); // left by a stop
+        write(month.join("4-1.msc"), false); // being kept
+        write(month.join("readme.txt"), true); // not the server's
+        write(dir.join("notes/5-1.msc"), true); // not in a month's folder
+        let listed: HashSet<String> = ["2026/12/1-1.msc", "2026/11/9-1.msc"]
+            .map(String::from)
+            .into();
+
+        let swept = sweep(&dir, &listed, Duration::from_secs(24 * 60 * 60)).unwrap();
+        assert_eq!(
+            swept,
+            Swept {
+                files: 2,
+                bytes: 10,
+                missing: 1
+            }
+        );
+        let mut left: Vec<String> = fs::read_dir(&month)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["1-1.msc", "4-1.msc", "readme.txt"]);
+        assert!(dir.join("notes/5-1.msc").exists());
+        assert_eq!(
+            sweep(&dir.join("none"), &listed, Duration::ZERO)
+                .unwrap()
+                .missing,
+            2
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A replay file as Recharged writes it, with `packed` as its stream.
     pub(crate) fn replay(build: &str, steps: u32, packed: &[u8]) -> Vec<u8> {

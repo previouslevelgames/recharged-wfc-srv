@@ -1504,9 +1504,10 @@ async function openInRecharged(button, api, gone, file) {
  * Recharged (a recharged:// link with a ticket, which Recharged 1.2 registers
  * itself for); Watch (file) downloads the same ticket as a file, to open with
  * Recharged or drop on its launcher, where the link opens nothing. A ticket
- * lasts four hours. */
+ * lasts four hours. The server says when (`watch`): a game streams now, or
+ * the next one will. */
 function watchButton(match) {
-  if (!match.live) return null;
+  if (!match.watch) return null;
   const watch = (event) =>
     openInRecharged(event.currentTarget, `/admin/api/matches/${match.id}/watch?as=link`, 'The match no longer streams.', 'Watch (file)');
   return [
@@ -1564,11 +1565,12 @@ function setWatchButtons(tournamentId, set) {
 
 /** The list's buttons, and the match page's: Watch and Watch (file) while the
  * match is played and its games stream, then Replay from its first kept game
- * (Recharged goes on with the match's later kept games). Between the two,
+ * (Recharged goes on with the match's later kept games), also for a series
+ * one side ended that waits for the other side's reports. Between the two,
  * while the players' games send the replay (about a minute after the match),
  * Replay waits greyed out. */
 function playButton(match) {
-  if (match.state === 'in_progress') return watchButton(match);
+  if (match.watch) return watchButton(match);
   if (match.replay_game != null) {
     const play = (event) =>
       openInRecharged(
@@ -2823,6 +2825,7 @@ function renderDatabase(data, now) {
         'No tables.',
       ),
     ),
+    maintenanceCard(db.maintenance, now, data.viewer.owner),
     card(
       'Migrations',
       'Applied by the server when it starts',
@@ -2840,6 +2843,91 @@ function renderDatabase(data, now) {
     ),
   ];
 }
+
+/** What each task of the daily maintenance did, as the runs' table says it. */
+const MAINTENANCE_TASKS = {
+  settle_idle: (n) => `${integer.format(n)} quiet ${n === 1 ? 'match' : 'matches'} settled`,
+  join_split: (n) => `${integer.format(n)} split ${n === 1 ? 'match' : 'matches'} joined`,
+  expired_sessions: (n) => `${integer.format(n)} expired ${n === 1 ? 'session' : 'sessions'} deleted`,
+  orphan_replay_files: (n) => `${integer.format(n)} unlisted replay ${n === 1 ? 'file' : 'files'} deleted`,
+  missing_replay_files: (n) => `${integer.format(n)} listed replay ${n === 1 ? 'file' : 'files'} missing`,
+  old_runs: (n) => `${integer.format(n)} old ${n === 1 ? 'run' : 'runs'} forgotten`,
+};
+
+/** The daily maintenance: when it runs and what its last runs did. */
+function maintenanceCard(maintenance, now, owner) {
+  const subtitle = maintenance.at
+    ? `Every day at ${maintenance.at}${maintenance.next_at ? ` · next ${dateTime.format(new Date(maintenance.next_at))}` : ''}`
+    : 'Off: MAINTENANCE_AT is off';
+  const running = maintenance.running;
+  // The run going on shows in its row.
+  const tools = owner && h(
+    'div',
+    { class: 'editor-actions' },
+    h(
+      'button',
+      { class: 'button', type: 'button', disabled: running || maintenanceRun.busy, onclick: () => maintenanceRun.start() },
+      'Run now',
+    ),
+    maintenanceRun.failed && h('span', { class: 'editor-status', role: 'status', 'data-tone': 'critical' }, maintenanceRun.failed),
+  );
+  const done = (run) => {
+    const parts = [];
+    for (const task of run.tasks) {
+      if (task.error) {
+        parts.push(h('span', { class: 'badge', 'data-tone': 'critical', title: task.error }, `${task.task} failed`));
+      } else if (task.task === 'vacuum') {
+        parts.push(task.bytes > 0 ? `vacuumed, ${bytes(task.bytes)} freed` : 'vacuumed');
+      } else if (task.count > 0) {
+        const text = MAINTENANCE_TASKS[task.task] ? MAINTENANCE_TASKS[task.task](task.count) : `${task.task}: ${task.count}`;
+        parts.push(task.bytes > 0 ? `${text} (${bytes(task.bytes)})` : text);
+      }
+    }
+    if (!run.finished_at) {
+      parts.unshift(running && run === maintenance.runs[0] ? badge('accent', 'Running') : badge('warning', 'Unfinished'));
+    }
+    return parts.flatMap((part, index) => (index ? [' · ', part] : [part]));
+  };
+  return card(
+    'Daily maintenance',
+    subtitle,
+    table(
+      [
+        { label: 'Ran', cell: (run) => [ago(run.started_at, now), run.started_by && h('span', { class: 'sub' }, `By ${run.started_by}`)] },
+        {
+          label: 'Took',
+          num: true,
+          cell: (run) => (run.finished_at ? duration((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000) : '—'),
+        },
+        { label: 'Size after', num: true, cell: (run) => (run.size_bytes == null ? '—' : bytes(run.size_bytes)) },
+        { label: 'What it did', class: 'wrap', cell: done },
+      ],
+      maintenance.runs,
+      'No runs yet.',
+    ),
+    tools,
+  );
+}
+
+/** Starting the daily maintenance now, for an owner: it goes on after the
+ * answer, and the polled page shows it running and then what it did. */
+const maintenanceRun = {
+  busy: false,
+  failed: null, // Why the last attempt failed.
+
+  async start() {
+    this.busy = true;
+    this.failed = null;
+    render(lastData);
+    try {
+      await send('POST', '/admin/api/database/maintenance');
+    } catch (error) {
+      this.failed = error.message;
+    }
+    this.busy = false;
+    poll();
+  },
+};
 
 // --- Logs ----------------------------------------------------------------
 
@@ -3110,7 +3198,7 @@ const statsView = {
     this.download.href = `/admin/api/stats.csv?${span}`;
     this.download.title = `${plural(content.totals.rows, 'row', 'rows')}: one per character of each game, every column of game_stats with the players' names`;
     this.moments.href = `/admin/api/moments.csv?${span}`;
-    this.moments.title = `${plural(content.totals.moments, 'row', 'rows')}: one per moment the game counted (goals, shots, passes, items, hits, steals...), every column of game_moments with the players' names`;
+    this.moments.title = `${plural(content.totals.moments, 'row', 'rows')}: one per moment the game counted (goals, shots, passes, items, hits, steals...) in ranked games, every column of game_moments with the players' names`;
   },
 
   build() {
@@ -3207,7 +3295,13 @@ function renderStats(data) {
       'section',
       { class: 'tiles', 'aria-label': 'Key figures' },
       tile('Games', count(games), `${span}, ${modeName} · ${integer.format(totals.cut_short)} more cut short`),
-      tile('With stats', share(games + totals.cut_short, totals.reported), `Of ${plural(totals.reported, 'game', 'games')} the reports name, with ${plural(totals.moments, 'moment', 'moments')}: older builds send none`),
+      tile(
+        'With stats',
+        share(games + totals.cut_short, totals.reported),
+        content.mode === 'friends'
+          ? `Of ${plural(totals.reported, 'game', 'games')} the reports name: older builds send none. Moments: ranked games only`
+          : `Of ${plural(totals.reported, 'game', 'games')} the reports name, with ${plural(totals.moments, 'moment', 'moments')} (ranked games only): older builds send none`,
+      ),
       tile('Won to 0', count(totals.shutouts), `${share(totals.shutouts, games)} of the games: the loser scored none`),
       tile(
         'Biggest win',

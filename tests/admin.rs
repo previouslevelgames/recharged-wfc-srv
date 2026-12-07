@@ -575,6 +575,41 @@ async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_the
 }
 
 #[sqlx::test]
+async fn only_an_owner_runs_the_maintenance_now_and_the_database_page_shows_it(pool: PgPool) {
+    const RUN: &str = "/admin/api/database/maintenance";
+    let (config, google) = fake_google().await;
+    let app = recharged_wfc_srv::App::new(pool).router(Some(config), None);
+
+    // An admin, not an owner, can't.
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.post_json(RUN, None).await.0, 403);
+
+    // It goes on after the answer: running, then what it did.
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (status, answer) = owner.post_json(RUN, None).await;
+    assert_eq!(status, 202, "{answer}");
+    let mut waited = 0;
+    let run = loop {
+        let (_, _, body) = owner.get("/admin/api/database").await;
+        let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let maintenance = &data["content"]["maintenance"];
+        let run = &maintenance["runs"][0];
+        if maintenance["running"] == false && !run["finished_at"].is_null() {
+            break run.clone();
+        }
+        waited += 1;
+        assert!(waited < 200, "{maintenance}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(run["started_by"], "owner@example.com", "{run}");
+    let tasks = run["tasks"].as_array().unwrap();
+    assert!(tasks.iter().all(|task| task["error"].is_null()), "{run}");
+    assert_eq!(tasks.last().unwrap()["task"], "vacuum", "{run}");
+}
+
+#[sqlx::test]
 async fn only_an_owner_posts_the_launcher_message_and_launchers_show_it_at_once(pool: PgPool) {
     const MESSAGE: &str = "/admin/api/maintenance/launcher-message";
     let (config, google) = fake_google().await;
@@ -1019,6 +1054,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/maintenance/launcher-message"),
         ("DELETE", "/admin/api/maintenance/launcher-message"),
         ("PUT", "/admin/api/maintenance/stream-seats"),
+        ("POST", "/admin/api/database/maintenance"),
         ("POST", "/admin/api/keys"),
         ("POST", "/admin/api/keys/1/revoke"),
         ("POST", "/admin/api/rules"),

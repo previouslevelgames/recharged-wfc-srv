@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE maintenance_runs SET finished_at = now(), tasks = $2, size_bytes = $3\n         WHERE run_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b909d34122beebf2f1751274faa626fba7fab7278c33ab1f3d5bc998bcdffc1"
+}

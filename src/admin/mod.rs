@@ -220,6 +220,7 @@ pub(crate) fn router(
         .route("/admin/api/matches/{id}/replays/{game}", get(replay_file))
         .route("/admin/api/monitoring", get(api_monitoring))
         .route("/admin/api/database", get(api_database))
+        .route("/admin/api/database/maintenance", post(run_maintenance))
         .route("/admin/api/leaderboards", get(api_leaderboards))
         .route("/admin/api/stats", get(api_stats))
         .route("/admin/api/stats.csv", get(stats_csv))
@@ -624,14 +625,9 @@ async fn api_matches(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Response {
-    let streams = state.streams.clone();
-    let live = move |match_id| {
-        streams
-            .as_ref()
-            .is_some_and(|streams| streams.live(match_id))
-    };
+    let streamed = streamed(state.streams.clone());
     state
-        .page_data(&jar, &headers, matches::read(&state.pool, live))
+        .page_data(&jar, &headers, matches::read(&state.pool, streamed))
         .await
 }
 
@@ -857,15 +853,21 @@ async fn api_match(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Response {
-    let streams = state.streams.clone();
-    let live = move |match_id| {
-        streams
-            .as_ref()
-            .is_some_and(|streams| streams.live(match_id))
-    };
+    let streamed = streamed(state.streams.clone());
     state
-        .page_data(&jar, &headers, matches::detail(&state.pool, id, live))
+        .page_data(&jar, &headers, matches::detail(&state.pool, id, streamed))
         .await
+}
+
+/// How each match's games stream, for the Matches pages' Watch and Replay.
+fn streamed(streams: Option<Arc<Streams>>) -> impl Fn(i64) -> matches::Streamed {
+    move |match_id| match &streams {
+        Some(streams) => matches::Streamed {
+            lately: streams.live(match_id),
+            now: streams.streaming(match_id).is_some(),
+        },
+        None => matches::Streamed::default(),
+    }
 }
 
 async fn api_monitoring(
@@ -886,6 +888,30 @@ async fn api_database(
     state
         .page_data(&jar, &headers, database::read(&state.pool))
         .await
+}
+
+/// The daily maintenance, now, for an owner: 202 while it goes on, 409 while
+/// a run is going on already.
+async fn run_maintenance(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    match crate::maintenance::start(&state.pool, state.replays.clone(), &owner.email).await {
+        Ok(true) => {
+            info!(target: "admin", email = %owner.email, "maintenance started");
+            StatusCode::ACCEPTED.into_response()
+        }
+        Ok(false) => error(StatusCode::CONFLICT, "a maintenance run is going on"),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
 }
 
 async fn api_leaderboards(

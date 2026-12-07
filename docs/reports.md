@@ -621,14 +621,21 @@ and Recharged shows the reason and stops.
 
 ## Trust
 
-As for gamestats2's puts ([gamestats2.md](gamestats2.md#trust)), a report
-counts only from its `profile_id`'s login: the address its GPCM connection
-came from, or the address of the NAS login whose token GPCM accepted (some
-networks send the game's HTTP out by another address than its GPCM
-connection). The game reports while it is online, and a profile id is easy
-to learn. The rest
-is the game's word. A result two games agree on is what the server keeps; a
-game they saw differently stays disputed.
+A report counts only from its `profile_id`'s login. Newer Recharged builds
+prove it with the login's GPCM ticket (`lt`) in an `X-Login-Ticket` header, on
+reports, error codes, desync dossiers, replays, streams and forfeits alike:
+with the ticket of that profile's login, the report counts from any address.
+Some networks send a game's requests out by two or more addresses in turn
+(carrier-grade NAT), and the address check refused part of their reports.
+Without the header, or with another ticket, the server goes by the address, as
+for gamestats2's puts ([gamestats2.md](gamestats2.md#trust)): the one its GPCM
+connection came from, or the one of the NAS login whose token GPCM accepted
+(some networks send the game's HTTP out by another address than its GPCM
+connection). Refused, the answer is 403; the refusals are counted on the
+Monitoring page. The ticket is not stored with the report. The game reports
+while it is online, and a profile id is easy to learn. The rest is the game's
+word. A result two games agree on is what the server keeps; a game they saw
+differently stays disputed.
 
 ## Pairing
 
@@ -649,14 +656,22 @@ A reporter's series is its side of a match, found by `profile_id` and
   other. A series the server does not know yet (its start was lost) is opened
   by its first game or end just the same.
 
-Servers before 1.3.6 paired a side only with one of the same release, so
-each side of a match across two releases opened a match of its own. The
-server joins those once when it starts: two matches of one side each, of
-different releases, the same mode and `best_of`, on opposite teams, each
-naming the other's Mii, with the same captains and started within 3 minutes
-of each other. The later one's side, games, reports, dossiers and replays
-go to the earlier (a game whose replay both kept keeps the earlier's copy),
-which is worked out again.
+Some series still end up as two matches of one side each. The server joins
+them when it starts and in its daily maintenance
+([install.md](install.md#daily-maintenance)): two matches of one side each, the
+same mode and `best_of`, on opposite teams, each naming the other's Mii, with
+the same captains, and either
+
+- of different releases and started within 3 minutes of each other: servers
+  before 1.3.6 paired a side only with one of the same release; or
+- the later one opened while the earlier one's side still reported, with at
+  least one game both reported and every such game the same (goals,
+  stadium, captains): a side whose first reports were refused or lost opened
+  its own match once the 3 minutes were over.
+
+The later one's side, games, reports, dossiers and replays go to the earlier
+(a game whose replay both kept keeps the earlier's copy), which is worked out
+again.
 
 A report that came before, the same profile, series and event (for a game,
 the same number), changes nothing: the first one stays, and the answer has
