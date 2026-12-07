@@ -48,7 +48,7 @@ async fn preview_the_dashboard(pool: PgPool) {
     seed(&pool).await;
     seed_api_keys(&pool).await;
     seed_maintenance(&pool).await;
-    serve(pool).await;
+    serve(pool, true).await;
 }
 
 /// Two daily maintenance runs, one with a failed task, an owner's run, and
@@ -99,11 +99,12 @@ async fn seed_maintenance(pool: &PgPool) {
 #[ignore = "serves the dashboard until stopped: just preview-dev"]
 async fn preview_the_dev_database() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL, the development database's");
-    serve(PgPool::connect(&url).await.unwrap()).await;
+    serve(PgPool::connect(&url).await.unwrap(), false).await;
 }
 
-/// The dashboard on [`ADDRESS`], signed in by a fake Google, until stopped.
-async fn serve(pool: PgPool) {
+/// The dashboard on [`ADDRESS`], signed in by a fake Google, until stopped;
+/// with made-up streams ([`seed_streams`]) when asked.
+async fn serve(pool: PgPool, seed_streams_too: bool) {
     let google = fake_google().await;
     let mut config =
         Config::new(&format!("http://{ADDRESS}"), "preview", "preview", EMAIL).unwrap();
@@ -111,8 +112,16 @@ async fn serve(pool: PgPool) {
     // The preview's admin is an owner, for the owners' pages too.
     config.owners = vec![EMAIL.into()];
     // The game's routes, and the dashboard as on a server with profiles, a
-    // mariostrikers.gg key and streams: every card of the Settings page.
+    // mariostrikers.gg key and streams: every card of the Settings page, and
+    // made-up streams on the Streams page when asked.
     let app = crate::App::new(pool.clone());
+    let streams = Arc::<crate::streams::Streams>::default();
+    // Held while it serves: the spectators of the Streams page.
+    let _seats = if seed_streams_too {
+        seed_streams(&pool, streams.clone()).await
+    } else {
+        Vec::new()
+    };
     let router = app.router(None, None).merge(super::router(
         pool,
         app.gpcm.clone(),
@@ -122,7 +131,7 @@ async fn serve(pool: PgPool) {
         config,
         Some(false),
         true,
-        Some(Arc::default()),
+        Some(streams),
         None,
     ));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await.unwrap();
@@ -135,6 +144,100 @@ async fn serve(pool: PgPool) {
     )
     .await
     .unwrap();
+}
+
+/// Streams as on a busy evening: two days of samples with a restart's gap,
+/// limits an owner set, two live matches with spectators (the first full),
+/// an admin watching, and the meter running on made-up bytes.
+async fn seed_streams(
+    pool: &PgPool,
+    streams: Arc<crate::streams::Streams>,
+) -> Vec<crate::streams::Seat> {
+    use crate::streams::{Holder, SeatLimits, Sent, Watched};
+    sqlx::query(
+        "INSERT INTO stream_samples (at, server, spectators, admins, downloads, joins, refused,
+                                     ended, replays, live_bytes, catch_up_bytes, replay_bytes,
+                                     games)
+         SELECT at, 'preview', spectators, (minute % 97 < 20)::int, (minute % 13 = 0)::int,
+                spectators / 4, greatest(0, spectators - 28), (minute = 900)::int * 3,
+                (minute % 13 = 0)::int, spectators * 30720::bigint,
+                (spectators / 4) * 180000::bigint, (minute % 13 = 0)::int * 61440::bigint,
+                greatest(1, spectators / 6)
+         FROM (SELECT date_trunc('minute', now()) - make_interval(mins => minute) AS at, minute,
+                      greatest(0, round(14 + 12 * sin(minute / 230.0) + 4 * sin(minute / 17.0)))::int
+                          AS spectators
+               FROM generate_series(1, 2880) AS minute
+               WHERE minute NOT BETWEEN 600 AND 640) AS minutes",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let limits = SeatLimits {
+        per_stream: Some(6),
+        total: Some(32),
+        per_address: Some(2),
+        catch_up_kib: Some(512),
+    };
+    crate::streams::store_seat_limits(pool, limits, EMAIL)
+        .await
+        .unwrap();
+    streams.apply_limits(limits);
+
+    let matches: Vec<i64> =
+        sqlx::query_scalar("SELECT match_id FROM online_matches ORDER BY match_id DESC LIMIT 2")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    for &match_id in &matches {
+        streams.feed(match_id, 1, 0, &vec![0; 48 * 1024]).unwrap();
+    }
+    let address = |n: u8| std::net::IpAddr::from([203, 0, 113, n]);
+    let mut seats = Vec::new();
+    for n in 0..6 {
+        let watched = Watched::Match(matches[0]);
+        seats.push(
+            streams
+                .seats
+                .take(watched, Holder::Public, address(n))
+                .unwrap(),
+        );
+    }
+    for n in 6..9 {
+        let watched = Watched::Match(matches[1]);
+        seats.push(
+            streams
+                .seats
+                .take(watched, Holder::Public, address(n))
+                .unwrap(),
+        );
+    }
+    let watched = Watched::Match(matches[1]);
+    seats.push(
+        streams
+            .seats
+            .take(watched, Holder::Admin, address(100))
+            .unwrap(),
+    );
+
+    // Half a KB a second for each spectator; now and then one who catches
+    // up, and a replay.
+    let meter = streams.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_millis(250));
+        for tick in 0u64.. {
+            every.tick().await;
+            meter.meter.sent(Sent::Live, 10 * 128);
+            if tick % 40 == 0 {
+                meter.meter.sent(Sent::CatchUp, 160 * 1024);
+            }
+            if tick % 120 == 0 {
+                meter.meter.replay_sent();
+                meter.meter.sent(Sent::Replay, 60 * 1024);
+            }
+        }
+    });
+    tokio::spawn(streams.run_meter(pool.clone(), "preview"));
+    seats
 }
 
 const BUILD: &str = "1.1.6+g0123456789ab";

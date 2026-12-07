@@ -36,7 +36,8 @@ const MOST_GAMES: usize = 100;
 pub struct Live {
     games: Vec<LiveGame>,
     /// All the spectators' seats: how many are taken and how many there are
-    /// (none: no limit).
+    /// (none: no limit), and whether an owner stopped the streams (every game
+    /// is `full` then).
     seats: SeatCount,
 }
 
@@ -44,6 +45,7 @@ pub struct Live {
 struct SeatCount {
     taken: u32,
     total: Option<u32>,
+    stopped: bool,
 }
 
 /// A game being played, or a tournament set between two of its games.
@@ -148,6 +150,7 @@ pub async fn list(pool: &PgPool, streams: &Streams, cache: &Cache) -> Result<Liv
         seats: SeatCount {
             taken: streams.seats.taken(),
             total: limits.total,
+            stopped: streams.seats.paused(),
         },
     })
 }

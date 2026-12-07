@@ -1,7 +1,8 @@
 //! The Settings page: what an owner changes at once and can change back,
-//! each kept across restarts: the launcher's message, the spectators'
-//! seats, test sign-in and the RANKED results sent to mariostrikers.gg.
-//! Each is there only on a server that has it.
+//! each kept across restarts: the launcher's message, test sign-in and the
+//! RANKED results sent to mariostrikers.gg. Each is there only on a server
+//! that has it. The streams' limits and stop are on the Streams page
+//! ([`super::streams_page`]), beside what the streams send.
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -9,7 +10,6 @@ use time::OffsetDateTime;
 
 use crate::{
     launcher_message::{self, MAX_LENGTH, Posted},
-    streams::{self, SeatLimits, SetLimits, Streams},
     switches::{self, Switch},
 };
 
@@ -17,32 +17,10 @@ use crate::{
 pub struct Settings {
     /// None on a server without profiles, whose launchers get no message.
     launcher_message: Option<LauncherMessage>,
-    /// None on a server that keeps no replays, whose games do not stream.
-    stream_seats: Option<StreamSeats>,
     /// None on a server without profiles.
     test_sign_in: Option<TestSignIn>,
     /// None without profiles with a mariostrikers.gg key.
     mariostrikers_reports: Option<MarioStrikersReports>,
-}
-
-/// The spectators' seats (docs/reports.md, "Seats"): the limits in force,
-/// the owner's last change and the seats taken now.
-#[derive(Debug, Serialize)]
-pub struct StreamSeats {
-    pub limits: SeatLimits,
-    pub set: Option<SetLimits>,
-    pub taken: u32,
-    /// The largest limit there may be.
-    pub most: u32,
-}
-
-pub async fn stream_seats(pool: &PgPool, streams: &Streams) -> Result<StreamSeats, sqlx::Error> {
-    Ok(StreamSeats {
-        limits: streams.seats.limits(),
-        set: streams::stored_seat_limits(pool).await?,
-        taken: streams.seats.taken(),
-        most: streams::MOST_SEATS,
-    })
 }
 
 /// RANKED results sent to mariostrikers.gg (docs/reports.md,
@@ -147,7 +125,6 @@ pub async fn read(
     pool: &PgPool,
     test_sign_in: Option<bool>,
     mariostrikers: bool,
-    streams: Option<&Streams>,
 ) -> Result<Settings, sqlx::Error> {
     let (launcher_message, test_sign_in) = match test_sign_in {
         Some(default) => (
@@ -158,10 +135,6 @@ pub async fn read(
     };
     Ok(Settings {
         launcher_message,
-        stream_seats: match streams {
-            Some(streams) => Some(stream_seats(pool, streams).await?),
-            None => None,
-        },
         test_sign_in,
         mariostrikers_reports: if mariostrikers {
             Some(mariostrikers_reports(pool).await?)

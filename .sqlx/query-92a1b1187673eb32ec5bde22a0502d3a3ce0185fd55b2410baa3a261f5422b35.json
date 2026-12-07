@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO stream_samples (at, server, spectators, admins, downloads, joins, refused,\n                                     ended, replays, live_bytes, catch_up_bytes, replay_bytes,\n                                     games)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n         ON CONFLICT (at, server) DO UPDATE\n         SET spectators = greatest(stream_samples.spectators, excluded.spectators),\n             admins = greatest(stream_samples.admins, excluded.admins),\n             downloads = greatest(stream_samples.downloads, excluded.downloads),\n             joins = stream_samples.joins + excluded.joins,\n             refused = stream_samples.refused + excluded.refused,\n             ended = stream_samples.ended + excluded.ended,\n             replays = stream_samples.replays + excluded.replays,\n             live_bytes = stream_samples.live_bytes + excluded.live_bytes,\n             catch_up_bytes = stream_samples.catch_up_bytes + excluded.catch_up_bytes,\n             replay_bytes = stream_samples.replay_bytes + excluded.replay_bytes,\n             games = greatest(stream_samples.games, excluded.games)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "92a1b1187673eb32ec5bde22a0502d3a3ce0185fd55b2410baa3a261f5422b35"
+}

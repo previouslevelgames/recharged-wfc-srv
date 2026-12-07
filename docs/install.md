@@ -244,8 +244,8 @@ each with the match it reported.
 
 `/admin` shows the server to admins who sign in with Google: an **Overview**,
 then **Players**, **Matchmaking**, **Matches**, **Leaderboards**, **Stats** and
-**Competitive** under Game, and **Monitoring**, **Database** and **Logs** under
-System, each at its own address (e.g.
+**Competitive** under Game, and **Monitoring**, **Streams**, **Database** and
+**Logs** under System, each at its own address (e.g.
 `/admin/database`), refreshed every 5 seconds. **Matches** lists the series
 Recharged builds report ([reports.md](reports.md)), in progress first, with
 the games won and under them each game's goals, and the goals of the game
@@ -286,7 +286,8 @@ every board, with its rank. **Stats** sums the game stats of any span of days
 week, month or season), compares the ranked and friends sets played, and
 downloads them, and the games' moments, as CSV ([stats.md](stats.md#the-stats-page)); it refreshes every minute. **Monitoring** starts with the last 48 hours as a timeline that moves
 with the clock: the players online (logged in to WFC, and of them with
-Recharged open; the server counts them every minute and keeps 30 days), the
+Recharged open; the server counts them every minute and keeps 30 days) and
+the spectators of the live streams, the
 matches in progress, and below them what went wrong in each half hour, with a
 key to its error codes and a table of the same numbers. Its by-day table
 shows each day's most players online. Then it shows how online matches
@@ -295,6 +296,18 @@ that left WFC in the middle of a match, the error codes players saw, the
 desync dossiers with where each game's two first differ
 ([reports.md](reports.md#desync-dossiers)), to save for `addr2line`, and the
 reports the server refused ([reports.md](reports.md#diagnostics)).
+**Streams** (with `REPLAYS`) shows the live streams and replays the server
+sends: the seats held, the streams watched and by how many, what the server
+uploads (at the live edge, to spectators who catch up, of replays), the last 15
+minutes and the last 48 hours. There owners limit how many spectators of the
+launcher's Live page watch one game, all games together and from one address,
+and how fast spectators who catch up and replays may upload
+([reports.md](reports.md#streams)), so the streams leave upload for the
+matches; the limits hold at once and stay across restarts, and an empty field
+is no limit. **Stop every live stream** ends every stream being watched at
+once and turns spectators away until an owner lets them go on, across
+restarts: for an emergency, when the matches need the upload. Other admins see
+the page but change nothing.
 Only the Google accounts in `ADMIN_GOOGLE_EMAILS` or `OWNER_GOOGLE_EMAILS` get
 in. Owners also see three pages of their own, under **Owners**.
 
@@ -303,10 +316,7 @@ turned back, each kept across restarts and updates. **Launcher message** posts
 a short Markdown message, such as a restart tonight at 22:00, that launchers
 show on their Play page ([profiles.md](profiles.md#launcher-message)), until
 the time in **Show until** (in your browser's time zone) or until you remove
-it; a new post replaces it. **Live streams** limits how many spectators of the
-launcher's Live page watch one game, all games together and from one address
-([reports.md](reports.md#seats)), so the streams leave upload for the matches;
-an empty field is no limit. It needs `REPLAYS`. **Test sign-in** switches
+it; a new post replaces it. **Test sign-in** switches
 sign-in with a name alone on or off ([profiles.md](profiles.md)) and wins over
 `PROFILES_TEST_SIGN_IN`. The message and test sign-in need profiles.
 **mariostrikers.gg reports** switches RANKED results to mariostrikers.gg on or

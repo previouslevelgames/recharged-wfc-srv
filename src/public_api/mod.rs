@@ -37,6 +37,7 @@ use crate::{
     api_keys::{self, Action, Found, State as KeyState},
     profiles::{countries::Countries, mii_sign_in},
     replays::Replays,
+    streams::{Holder, NoSeat, Streams, Watched},
 };
 
 /// How far back the list reaches, and which replays may be downloaded.
@@ -57,6 +58,8 @@ struct ApiState {
     pool: PgPool,
     /// None on a server that keeps no replays.
     replays: Option<Arc<Replays>>,
+    /// A download holds a seat of the streams, as a spectator does.
+    streams: Option<Arc<Streams>>,
     /// The country of a key's address, for the dashboard.
     countries: Arc<Countries>,
     asks: PerKey,
@@ -69,11 +72,13 @@ struct ApiState {
 pub(crate) fn router(
     pool: PgPool,
     replays: Option<Arc<Replays>>,
+    streams: Option<Arc<Streams>>,
     countries: Arc<Countries>,
 ) -> Router {
     let state = Arc::new(ApiState {
         pool,
         replays,
+        streams,
         countries,
         asks: PerKey::default(),
     });
@@ -557,7 +562,9 @@ async fn download(
         Ok(key) => key,
         Err(refused) => return refused,
     };
-    let (answer, downloaded) = state.file(&match_id, &game, &headers).await;
+    let (answer, downloaded) = state
+        .file(&match_id, &game, &headers, requester.address)
+        .await;
     if downloaded {
         info!(target: "api", key = key.id, name = %key.name, address = %requester.address,
               match_id, game, "replay downloaded");
@@ -568,7 +575,13 @@ async fn download(
 
 impl ApiState {
     /// The answer, and whether it is the file.
-    async fn file(&self, match_id: &str, game: &str, headers: &HeaderMap) -> (Response, bool) {
+    async fn file(
+        &self,
+        match_id: &str,
+        game: &str,
+        headers: &HeaderMap,
+        address: IpAddr,
+    ) -> (Response, bool) {
         let Some(replays) = &self.replays else {
             return (no_replays(), false);
         };
@@ -615,10 +628,33 @@ impl ApiState {
                 false,
             );
         }
+        // A seat of the streams while it goes (docs/reports.md, "Streams").
+        let seat = match &self.streams {
+            Some(streams) => {
+                match streams
+                    .seats
+                    .take(Watched::Replay(match_id, game), Holder::Public, address)
+                {
+                    Ok(seat) => Some((streams, seat)),
+                    Err(refused) => return (no_seat(refused), false),
+                }
+            }
+            None => None,
+        };
         match replays.read(&kept.file).await {
             Ok(bytes) => {
-                let mut answer = (headers_out, bytes).into_response();
+                let mut answer = match seat {
+                    Some((streams, seat)) => {
+                        crate::reports::replay_response(streams, bytes.into(), seat, Holder::Public)
+                    }
+                    None => bytes.into_response(),
+                };
                 let headers = answer.headers_mut();
+                for (name, value) in headers_out {
+                    if let Ok(value) = HeaderValue::from_str(&value) {
+                        headers.insert(name, value);
+                    }
+                }
                 headers.insert(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("application/octet-stream"),
@@ -692,6 +728,24 @@ fn too_many(wait: Duration) -> Response {
     answer
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+    answer
+}
+
+/// No seat for a download: the server's seats are taken (429, a while), or
+/// an owner stopped the streams (503, longer).
+fn no_seat(refused: NoSeat) -> Response {
+    let (status, code, wait) = match refused {
+        NoSeat::Paused => (StatusCode::SERVICE_UNAVAILABLE, "streams_stopped", 300u32),
+        _ => (StatusCode::TOO_MANY_REQUESTS, "server_busy", 30),
+    };
+    let detail = match refused {
+        NoSeat::Paused => "the server stopped its streams and downloads for a while",
+        _ => "the server sends as many streams and downloads as it may: try again soon",
+    };
+    let mut answer = problem(status, code, detail);
+    answer
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(wait));
     answer
 }
 

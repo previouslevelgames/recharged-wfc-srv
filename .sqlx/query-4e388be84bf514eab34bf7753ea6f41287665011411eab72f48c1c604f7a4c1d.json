@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT per_stream, total, per_address, changed_by, changed_at FROM stream_seats",
+  "query": "SELECT per_stream, total, per_address, catch_up_kib, changed_by, changed_at\n         FROM stream_seats",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "catch_up_kib",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "stream_seats",
+            "name": "catch_up_kib"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "changed_by",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "changed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -66,9 +77,10 @@
       true,
       true,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "de6cf4720bd6412a47b3f665d0ce1217c9ea89232abeac3f9583dcc1afe31f19"
+  "hash": "4e388be84bf514eab34bf7753ea6f41287665011411eab72f48c1c604f7a4c1d"
 }

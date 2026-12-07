@@ -145,6 +145,7 @@ impl App {
         router = router.merge(public_api::router(
             self.pool.clone(),
             self.replays.clone(),
+            self.streams.clone(),
             countries.clone(),
         ));
         // The Settings page switches test sign-in and posts the launcher's
@@ -238,9 +239,12 @@ impl App {
         Ok(joined)
     }
 
-    /// The spectators' seats as an owner set them last (docs/reports.md,
-    /// "Seats"): none set is no limit. Without streams, nothing to do.
-    pub async fn load_stream_seats(&self) -> Result<Option<streams::SeatLimits>, sqlx::Error> {
+    /// The streams' limits as an owner set them last, and whether an owner
+    /// stopped them (docs/reports.md, "Streams"): a limit not set is no
+    /// limit. Without streams, nothing to do.
+    pub async fn load_stream_seats(
+        &self,
+    ) -> Result<Option<(streams::SeatLimits, bool)>, sqlx::Error> {
         let Some(streams) = &self.streams else {
             return Ok(None);
         };
@@ -248,8 +252,25 @@ impl App {
             .await?
             .map(|set| set.limits)
             .unwrap_or_default();
-        streams.seats.set_limits(limits);
-        Ok(Some(limits))
+        let paused = switches::enabled(&self.pool, switches::STREAMS_PAUSED, false).await?;
+        streams.apply_limits(limits);
+        streams.seats.set_paused(paused);
+        Ok(Some((limits, paused)))
+    }
+
+    /// Meters the streams for `/admin`'s Streams page: every few seconds,
+    /// and a sample a minute in the database; without streams, waits for
+    /// good.
+    pub async fn sample_streams(&self) -> std::io::Result<()> {
+        match &self.streams {
+            Some(streams) => {
+                streams
+                    .clone()
+                    .run_meter(self.pool.clone(), online::server())
+                    .await
+            }
+            None => std::future::pending().await,
+        }
     }
 
     /// Samples the players online once a minute, for `/admin`'s Monitoring.

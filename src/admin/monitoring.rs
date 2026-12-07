@@ -4,7 +4,8 @@
 //! a match, as GPCM saw it; the error codes the games showed; the desync
 //! dossiers and where they diverge; and the reports the server refused. Over the last [`DAYS`] days (UTC), by day,
 //! build, stadium and code, and the last [`TIMELINE_HOURS`] hours as a
-//! timeline, which also shows the players online (`crate::online`).
+//! timeline, which also shows the players online (`crate::online`) and the
+//! spectators of the live streams (`crate::streams`).
 
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
@@ -66,6 +67,19 @@ struct Timeline {
     online: Vec<Online>,
     /// The players online now.
     online_now: Online,
+    /// The live streams' spectators, the most in every [`ONLINE_MINUTES`],
+    /// the oldest first; none before the server metered them.
+    spectators: Vec<Spectators>,
+}
+
+/// The seats of the streams held at once (`crate::streams`): live streams
+/// watched (anyone's and the admins'), and replays downloaded.
+#[derive(Serialize)]
+struct Spectators {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    watching: i32,
+    downloads: i32,
 }
 
 /// Players online: logged in to WFC, of them in an online match, and with
@@ -779,6 +793,22 @@ async fn timeline(conn: &mut PgConnection, online_now: Online) -> Result<Timelin
     )
     .fetch_all(&mut *conn)
     .await?;
+    // Each minute the servers' spectators add up.
+    let spectators = sqlx::query_as!(
+        Spectators,
+        r#"WITH minutes AS (
+               SELECT at, sum(spectators + admins)::integer AS watching,
+                      sum(downloads)::integer AS downloads
+               FROM stream_samples WHERE at >= $1 GROUP BY at)
+           SELECT date_bin(make_interval(mins => $2), at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS "at!",
+                  max(watching) AS "watching!", max(downloads) AS "downloads!"
+           FROM minutes
+           GROUP BY 1 ORDER BY 1"#,
+        from,
+        ONLINE_MINUTES,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(Timeline {
         from,
         column_minutes: COLUMN_MINUTES,
@@ -787,6 +817,7 @@ async fn timeline(conn: &mut PgConnection, online_now: Online) -> Result<Timelin
         online_minutes: ONLINE_MINUTES,
         online,
         online_now,
+        spectators,
     })
 }
 

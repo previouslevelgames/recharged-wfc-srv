@@ -6,9 +6,9 @@
 //! static page; its script shows the section for its path and polls that
 //! section's JSON under `/admin/api/` ([`page`]): [`overview`], [`players`],
 //! [`matchmaking`], [`matches`], [`monitoring`], [`leaderboards`], [`stats`],
-//! [`competitive`], [`database`], [`logs`], [`settings`], [`maintenance`] and [`keys`]. A
-//! section's rows may open a page of their own, its path and an id
-//! ([`DETAILS`]). The Competitive page also
+//! [`competitive`], [`database`], [`logs`], [`streams_page`], [`settings`],
+//! [`maintenance`] and [`keys`]. A section's rows may open a page of their
+//! own, its path and an id ([`DETAILS`]). The Competitive page also
 //! edits the rule sets matches are played by.
 //!
 //! Owners, in `OWNER_GOOGLE_EMAILS`, are above admins: they alone see the
@@ -40,6 +40,7 @@ mod session;
 mod sets;
 mod settings;
 mod stats;
+mod streams_page;
 mod tournaments;
 
 /// What a spectator's Recharged shows over a match it watches.
@@ -74,7 +75,10 @@ use crate::{
     launcher_message::{self, Tone},
     master::Master,
     pairing::Pairings,
-    profiles::rules::{self, Rules, SaveError},
+    profiles::{
+        ClientAddress,
+        rules::{self, Rules, SaveError},
+    },
     replays::Replays,
     streams::Streams,
 };
@@ -87,12 +91,13 @@ use session::{SESSION_TTL, Sessions};
 
 /// The dashboard's pages, Overview first. The script in `assets/admin.js`
 /// knows the same list.
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 15] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
     "/admin/matches",
     "/admin/monitoring",
+    "/admin/streams",
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
@@ -221,6 +226,9 @@ pub(crate) fn router(
         .route("/admin/api/matches/{id}/watch", get(watch_ticket))
         .route("/admin/api/matches/{id}/replays/{game}", get(replay_file))
         .route("/admin/api/monitoring", get(api_monitoring))
+        .route("/admin/api/streams", get(api_streams))
+        .route("/admin/api/streams/stop", put(stop_streams))
+        .route("/admin/api/streams/limits", put(set_stream_limits))
         .route("/admin/api/database", get(api_database))
         .route("/admin/api/leaderboards", get(api_leaderboards))
         .route("/admin/api/stats", get(api_stats))
@@ -294,7 +302,6 @@ pub(crate) fn router(
             "/admin/api/settings/launcher-message",
             post(post_launcher_message).delete(remove_launcher_message),
         )
-        .route("/admin/api/settings/stream-seats", put(set_stream_seats))
         .route("/admin/api/maintenance", get(api_maintenance))
         .route("/admin/api/maintenance/run", post(run_maintenance))
         .route(
@@ -811,28 +818,40 @@ async fn replay_file(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
     headers: HeaderMap,
+    ClientAddress(address): ClientAddress,
     Path((id, game)): Path<(i64, i32)>,
 ) -> Response {
     let Some(viewer) = state.reader(&jar, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(replays) = &state.replays else {
+    let (Some(replays), Some(streams)) = (&state.replays, &state.streams) else {
         return (StatusCode::NOT_FOUND, "The server keeps no replays.").into_response();
+    };
+    // An admin's seat: counted on the Streams page, never refused.
+    let Ok(seat) = streams.seats.take(
+        crate::streams::Watched::Replay(id, game),
+        crate::streams::Holder::Admin,
+        address,
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     match replays.kept(&state.pool, id, game).await {
         Ok(Some(kept)) => {
             info!(target: "admin", admin = %viewer.email, match_id = id, game, "replay downloaded");
-            (
-                [
-                    (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!(r#"attachment; filename="match-{id}-game-{game}.msc""#),
-                    ),
-                ],
-                kept.bytes,
-            )
-                .into_response()
+            let mut response = crate::reports::replay_response(
+                streams,
+                kept.bytes.into(),
+                seat,
+                crate::streams::Holder::Admin,
+            );
+            if let Ok(disposition) = HeaderValue::from_str(&format!(
+                r#"attachment; filename="match-{id}-game-{game}.msc""#
+            )) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, disposition);
+            }
+            response
         }
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -877,6 +896,21 @@ async fn api_monitoring(
 ) -> Response {
     state
         .page_data(&jar, &headers, monitoring::read(&state.pool, &state.gpcm))
+        .await
+}
+
+/// The Streams page: any admin's to see, its controls an owner's.
+async fn api_streams(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    state
+        .page_data(
+            &jar,
+            &headers,
+            streams_page::read(&state.pool, state.streams.as_ref()),
+        )
         .await
 }
 
@@ -1220,12 +1254,7 @@ async fn api_settings(State(state): State<Arc<AdminState>>, jar: CookieJar) -> R
         .page_data(
             &jar,
             &HeaderMap::new(),
-            settings::read(
-                &state.pool,
-                state.test_sign_in,
-                state.mariostrikers,
-                state.streams.as_deref(),
-            ),
+            settings::read(&state.pool, state.test_sign_in, state.mariostrikers),
         )
         .await
 }
@@ -1758,13 +1787,14 @@ async fn switch_mariostrikers_reports(
     }
 }
 
-/// Sets the spectators' seats (docs/reports.md, "Seats"): at once, for the
-/// next spectator, and kept across restarts.
-async fn set_stream_seats(
+/// The Streams page's switch: stopped, every live stream ends at once (the
+/// admins' too) and anyone but an admin is refused, across restarts, until
+/// an owner lets them go on (docs/reports.md, "Streams").
+async fn stop_streams(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
     headers: HeaderMap,
-    Json(limits): Json<crate::streams::SeatLimits>,
+    Json(form): Json<SwitchForm>,
 ) -> Response {
     let owner = match state.owner(&jar, &headers) {
         Ok(owner) => owner,
@@ -1776,12 +1806,69 @@ async fn set_stream_seats(
             "the server keeps no replays: no game streams",
         );
     };
+    // At once, the database or not: in an emergency, it may be the one
+    // that is down.
+    let ended = streams.seats.set_paused(form.enabled);
+    if form.enabled {
+        warn!(target: "admin", email = %owner.email, ended, "streams stopped");
+    } else {
+        info!(target: "admin", email = %owner.email, "streams go on");
+    }
+    let switched = crate::switches::set(
+        &state.pool,
+        crate::switches::STREAMS_PAUSED,
+        form.enabled,
+        &owner.email,
+    )
+    .await;
+    if let Err(failure) = switched {
+        warn!(target: "admin", error = %failure, "database error");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "done for now, but the database failed: a restart goes back to what it keeps",
+        );
+    }
+    Json(serde_json::json!({ "ended": ended })).into_response()
+}
+
+/// The streams' limits as the Streams page sets them: with `trim`, the
+/// newest of anyone's live streams over them end at once.
+#[derive(Deserialize)]
+struct LimitsForm {
+    #[serde(flatten)]
+    limits: crate::streams::SeatLimits,
+    #[serde(default)]
+    trim: bool,
+}
+
+/// Sets the streams' limits (docs/reports.md, "Streams"): at once, for the
+/// next spectator (and, with `trim`, for those watching), and kept across
+/// restarts.
+async fn set_stream_limits(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<LimitsForm>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    let Some(streams) = &state.streams else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "the server keeps no replays: no game streams",
+        );
+    };
+    let limits = form.limits;
     if !limits.valid() {
         return error(
             StatusCode::BAD_REQUEST,
             &format!(
-                "a limit is a number of seats up to {}, an address's at least 1; empty for none",
-                crate::streams::MOST_SEATS
+                "a limit is a number of seats up to {}, an address's at least 1, the \
+                 catch-up speed 1 to {} KiB/s; empty for none",
+                crate::streams::MOST_SEATS,
+                crate::streams::MOST_KIB,
             ),
         );
     }
@@ -1790,15 +1877,10 @@ async fn set_stream_seats(
         warn!(target: "admin", error = %failure, "database error");
         return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
     }
-    streams.seats.set_limits(limits);
-    info!(target: "admin", email = %owner.email, ?limits, "spectators' seats set");
-    match settings::stream_seats(&state.pool, streams).await {
-        Ok(seats) => Json(seats).into_response(),
-        Err(failure) => {
-            warn!(target: "admin", error = %failure, "database error");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
-        }
-    }
+    streams.apply_limits(limits);
+    let ended = if form.trim { streams.seats.trim() } else { 0 };
+    info!(target: "admin", email = %owner.email, ?limits, ended, "streams' limits set");
+    Json(serde_json::json!({ "ended": ended })).into_response()
 }
 
 /// A message for the launcher's Play page, as the Settings page posts it.

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO stream_seats (per_stream, total, per_address, changed_by)\n         VALUES ($1, $2, $3, $4)\n         ON CONFLICT (only_row) DO UPDATE\n         SET per_stream = excluded.per_stream, total = excluded.total,\n             per_address = excluded.per_address, changed_by = excluded.changed_by,\n             changed_at = now()\n         RETURNING changed_by, changed_at",
+  "query": "INSERT INTO stream_seats (per_stream, total, per_address, catch_up_kib, changed_by)\n         VALUES ($1, $2, $3, $4, $5)\n         ON CONFLICT (only_row) DO UPDATE\n         SET per_stream = excluded.per_stream, total = excluded.total,\n             per_address = excluded.per_address, catch_up_kib = excluded.catch_up_kib,\n             changed_by = excluded.changed_by, changed_at = now()\n         RETURNING changed_by, changed_at",
   "describe": {
     "columns": [
       {
@@ -31,6 +31,7 @@
         "Int4",
         "Int4",
         "Int4",
+        "Int4",
         "Text"
       ]
     },
@@ -39,5 +40,5 @@
       false
     ]
   },
-  "hash": "36f37f9d457cddec0c3d355acd2f34a807d9980e827e8f9c1e00c50d77207335"
+  "hash": "8678445fc30b98182b5a000a71e2ddb49ffbd42521c3432f275285a8b3741a76"
 }
