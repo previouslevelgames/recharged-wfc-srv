@@ -6,14 +6,15 @@
 //! static page; its script shows the section for its path and polls that
 //! section's JSON under `/admin/api/` ([`page`]): [`overview`], [`players`],
 //! [`matchmaking`], [`matches`], [`monitoring`], [`leaderboards`], [`stats`],
-//! [`competitive`], [`database`], [`logs`], [`maintenance`] and [`keys`]. The other sections are
-//! planned with the services they need. A section's rows may open a page of
-//! their own, its path and an id ([`DETAILS`]). The Competitive page also
+//! [`competitive`], [`database`], [`logs`], [`settings`], [`maintenance`] and [`keys`]. A
+//! section's rows may open a page of their own, its path and an id
+//! ([`DETAILS`]). The Competitive page also
 //! edits the rule sets matches are played by.
 //!
 //! Owners, in `OWNER_GOOGLE_EMAILS`, are above admins: they alone see the
-//! pages in [`OWNER_PAGES`]: Maintenance, whose operations that cannot be
-//! undone ask twice ([`maintenance::Confirmations`]), and the public API's
+//! pages in [`OWNER_PAGES`]: Settings, which change at once and back;
+//! Maintenance, the daily maintenance and operations that cannot be undone,
+//! which ask twice ([`maintenance::Confirmations`]); and the public API's
 //! keys.
 
 mod competitive;
@@ -37,6 +38,7 @@ mod players;
 mod preview;
 mod session;
 mod sets;
+mod settings;
 mod stats;
 mod tournaments;
 
@@ -95,15 +97,15 @@ const PAGES: [&str; 14] = [
     "/admin/stats",
     "/admin/competitive",
     "/admin/tournaments",
-    "/admin/moderation",
     "/admin/database",
     "/admin/logs",
+    "/admin/settings",
     "/admin/maintenance",
     "/admin/keys",
 ];
 
 /// The pages for owners only: anyone else gets a 404.
-const OWNER_PAGES: [&str; 2] = ["/admin/maintenance", "/admin/keys"];
+const OWNER_PAGES: [&str; 3] = ["/admin/settings", "/admin/maintenance", "/admin/keys"];
 
 /// The sections whose rows open a page of their own: `/admin/matches/12`.
 const DETAILS: [&str; 2] = ["/admin/players", "/admin/matches"];
@@ -141,11 +143,11 @@ struct AdminState {
     sessions: Sessions,
     /// The Maintenance page's operations waiting for their second ask.
     confirmations: Confirmations,
-    /// `PROFILES_TEST_SIGN_IN` while profiles run, for the Maintenance
+    /// `PROFILES_TEST_SIGN_IN` while profiles run, for the Settings
     /// page's switch and the launcher's message; none without profiles.
     test_sign_in: Option<bool>,
     /// Whether profiles run with a mariostrikers.gg key, for the
-    /// Maintenance page's switch of its reports.
+    /// Settings page's switch of its reports.
     mariostrikers: bool,
     started_at: OffsetDateTime,
     /// [`LOGIN_PAGE`] and [`DASHBOARD_PAGE`] with the server's label.
@@ -220,7 +222,6 @@ pub(crate) fn router(
         .route("/admin/api/matches/{id}/replays/{game}", get(replay_file))
         .route("/admin/api/monitoring", get(api_monitoring))
         .route("/admin/api/database", get(api_database))
-        .route("/admin/api/database/maintenance", post(run_maintenance))
         .route("/admin/api/leaderboards", get(api_leaderboards))
         .route("/admin/api/stats", get(api_stats))
         .route("/admin/api/stats.csv", get(stats_csv))
@@ -283,7 +284,19 @@ pub(crate) fn router(
             get(dossier_file),
         )
         .route("/admin/api/sets/{id}", get(api_set))
+        .route("/admin/api/settings", get(api_settings))
+        .route("/admin/api/settings/test-sign-in", put(switch_test_sign_in))
+        .route(
+            "/admin/api/settings/mariostrikers-reports",
+            put(switch_mariostrikers_reports),
+        )
+        .route(
+            "/admin/api/settings/launcher-message",
+            post(post_launcher_message).delete(remove_launcher_message),
+        )
+        .route("/admin/api/settings/stream-seats", put(set_stream_seats))
         .route("/admin/api/maintenance", get(api_maintenance))
+        .route("/admin/api/maintenance/run", post(run_maintenance))
         .route(
             "/admin/api/maintenance/wipe-leaderboards",
             post(arm_wipe_leaderboards),
@@ -292,19 +305,6 @@ pub(crate) fn router(
             "/admin/api/maintenance/wipe-leaderboards/confirm",
             post(wipe_leaderboards),
         )
-        .route(
-            "/admin/api/maintenance/test-sign-in",
-            put(switch_test_sign_in),
-        )
-        .route(
-            "/admin/api/maintenance/mariostrikers-reports",
-            put(switch_mariostrikers_reports),
-        )
-        .route(
-            "/admin/api/maintenance/launcher-message",
-            post(post_launcher_message).delete(remove_launcher_message),
-        )
-        .route("/admin/api/maintenance/stream-seats", put(set_stream_seats))
         .route("/admin/api/keys", get(api_keys_page).post(create_api_key))
         .route("/admin/api/keys/{id}/revoke", post(revoke_api_key))
         .route("/admin/api/wfc-profiles/{id}/player", put(link_profile))
@@ -890,30 +890,6 @@ async fn api_database(
         .await
 }
 
-/// The daily maintenance, now, for an owner: 202 while it goes on, 409 while
-/// a run is going on already.
-async fn run_maintenance(
-    State(state): State<Arc<AdminState>>,
-    jar: CookieJar,
-    headers: HeaderMap,
-) -> Response {
-    let owner = match state.owner(&jar, &headers) {
-        Ok(owner) => owner,
-        Err(status) => return status.into_response(),
-    };
-    match crate::maintenance::start(&state.pool, state.replays.clone(), &owner.email).await {
-        Ok(true) => {
-            info!(target: "admin", email = %owner.email, "maintenance started");
-            StatusCode::ACCEPTED.into_response()
-        }
-        Ok(false) => error(StatusCode::CONFLICT, "a maintenance run is going on"),
-        Err(failure) => {
-            warn!(target: "admin", error = %failure, "database error");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
-        }
-    }
-}
-
 async fn api_leaderboards(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
@@ -1234,6 +1210,26 @@ async fn delete_rule_set(
     }
 }
 
+/// The Settings page, for owners only.
+async fn api_settings(State(state): State<Arc<AdminState>>, jar: CookieJar) -> Response {
+    if state.signed_in(&jar).is_some_and(|viewer| !viewer.owner) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // An owner's sign-in only: not the diagnostics token.
+    state
+        .page_data(
+            &jar,
+            &HeaderMap::new(),
+            settings::read(
+                &state.pool,
+                state.test_sign_in,
+                state.mariostrikers,
+                state.streams.as_deref(),
+            ),
+        )
+        .await
+}
+
 /// The Maintenance page, for owners only.
 async fn api_maintenance(State(state): State<Arc<AdminState>>, jar: CookieJar) -> Response {
     if state.signed_in(&jar).is_some_and(|viewer| !viewer.owner) {
@@ -1244,15 +1240,33 @@ async fn api_maintenance(State(state): State<Arc<AdminState>>, jar: CookieJar) -
         .page_data(
             &jar,
             &HeaderMap::new(),
-            maintenance::read(
-                &state.pool,
-                &state.gpcm,
-                state.test_sign_in,
-                state.mariostrikers,
-                state.streams.as_deref(),
-            ),
+            maintenance::read(&state.pool, &state.gpcm),
         )
         .await
+}
+
+/// The daily maintenance, now, for an owner: 202 while it goes on, 409 while
+/// a run is going on already.
+async fn run_maintenance(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    match crate::maintenance::start(&state.pool, state.replays.clone(), &owner.email).await {
+        Ok(true) => {
+            info!(target: "admin", email = %owner.email, "maintenance started");
+            StatusCode::ACCEPTED.into_response()
+        }
+        Ok(false) => error(StatusCode::CONFLICT, "a maintenance run is going on"),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
 }
 
 /// The API keys page, for owners only.
@@ -1656,7 +1670,7 @@ fn refused(operation: Operation, refusal: Refusal) -> Response {
     }
 }
 
-/// The Maintenance page's switch for test sign-in.
+/// The Settings page's switches.
 #[derive(Deserialize)]
 struct SwitchForm {
     enabled: bool,
@@ -1692,7 +1706,7 @@ async fn switch_test_sign_in(
     } else {
         info!(target: "admin", email = %owner.email, "test sign-in switched off");
     }
-    match maintenance::test_sign_in(&state.pool, default).await {
+    match settings::test_sign_in(&state.pool, default).await {
         Ok(test_sign_in) => Json(test_sign_in).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
@@ -1735,7 +1749,7 @@ async fn switch_mariostrikers_reports(
     } else {
         info!(target: "admin", email = %owner.email, "mariostrikers.gg reports switched off");
     }
-    match maintenance::mariostrikers_reports(&state.pool).await {
+    match settings::mariostrikers_reports(&state.pool).await {
         Ok(reports) => Json(reports).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
@@ -1778,7 +1792,7 @@ async fn set_stream_seats(
     }
     streams.seats.set_limits(limits);
     info!(target: "admin", email = %owner.email, ?limits, "spectators' seats set");
-    match maintenance::stream_seats(&state.pool, streams).await {
+    match settings::stream_seats(&state.pool, streams).await {
         Ok(seats) => Json(seats).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
@@ -1787,7 +1801,7 @@ async fn set_stream_seats(
     }
 }
 
-/// A message for the launcher's Play page, as the Maintenance page posts it.
+/// A message for the launcher's Play page, as the Settings page posts it.
 #[derive(Deserialize)]
 struct MessageForm {
     markdown: String,
@@ -1863,9 +1877,9 @@ async fn remove_launcher_message(
     launcher_message_now(&state.pool).await
 }
 
-/// The Maintenance page's launcher message after a change.
+/// The Settings page's launcher message after a change.
 async fn launcher_message_now(pool: &PgPool) -> Response {
-    match maintenance::launcher_message(pool).await {
+    match settings::launcher_message(pool).await {
         Ok(message) => Json(message).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");

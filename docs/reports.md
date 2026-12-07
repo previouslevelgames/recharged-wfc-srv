@@ -590,7 +590,7 @@ games; the database is asked at most every 5 seconds, the seats every time.
 Every spectator who came by a Live page's link takes a seat while their stream
 runs, so that the streams cannot take all of the server's upload, which the
 matches being played need. The admins' own Watch takes none and is never
-refused. An owner sets three limits on the Maintenance page of `/admin`, which
+refused. An owner sets three limits on the Settings page of `/admin`, which
 hold at once for the next spectator and are kept across restarts
 (`stream_seats`); a limit not set is no limit, the default:
 
@@ -600,8 +600,8 @@ hold at once for the next spectator and are kept across restarts
 | `total` | seats in all | spectators of every game together |
 | `per_address` | streams an address | games one address watches at once, from 1 |
 
-(`PUT /admin/api/maintenance/stream-seats` with the three, `null` for none, at
-most 100,000 each; `stream_seats` in `GET /admin/api/maintenance` gives them,
+(`PUT /admin/api/settings/stream-seats` with the three, `null` for none, at
+most 100,000 each; `stream_seats` in `GET /admin/api/settings` gives them,
 who set them last and the seats taken.) An address (an IPv6 one with its /64)
 holds one seat of a stream: a new connection of it to the same stream takes its
 seat over and the old connection's stream ends, so a spectator whose connection
@@ -717,7 +717,7 @@ With `MARIOSTRIKERS_API_KEY` ([profiles.md](profiles.md#mariostrikersgg)),
 the server sends RANKED results to mariostrikers.gg, which rates MSC 1v1 there
 (its Recharged API, `POST /matches`). Every report the site keeps is real, so
 nothing goes until an owner switches the reports on, on `/admin`'s
-Maintenance page, and then only matches that ended since; switched off and on
+Settings page, and then only matches that ended since; switched off and on
 again, the matches between are never sent.
 
 A match goes when it is a RANKED match (`mode` `ranked`), `finished` with a

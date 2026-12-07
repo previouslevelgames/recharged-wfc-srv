@@ -28,7 +28,7 @@ pub struct Config {
     /// The Google accounts that may sign in, lowercase.
     pub admins: Vec<String>,
     /// The accounts above admins, lowercase: they sign in too, and alone see
-    /// the Maintenance page. None when `OWNER_GOOGLE_EMAILS` is unset.
+    /// the owners' pages. None when `OWNER_GOOGLE_EMAILS` is unset.
     pub owners: Vec<String>,
     pub google: GoogleEndpoints,
     /// Where the server writes its daily log files, if anywhere.

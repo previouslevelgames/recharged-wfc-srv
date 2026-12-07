@@ -18,7 +18,7 @@ The service is off unless it is configured, and the routes below then answer
 | `PUBLIC_URL` | The address launchers and browsers use, without a path, e.g. `https://wfc.example.com`, shared with `/admin`. Plain `http://` works only on a local network, for a test server. |
 | `DISCORD_CLIENT_ID` | The Discord app's client ID (Discord Developer Portal → the app → **OAuth2**). |
 | `DISCORD_CLIENT_SECRET` | Its client secret, from the same page. Set **Password Mask: Yes**. |
-| `PROFILES_TEST_SIGN_IN` | `true` lets anyone sign in with a name alone, so a second game on one PC has a player of its own. **Only on a local or test server.** An owner can switch it on or off on the admin dashboard's **Maintenance** page instead; that switch wins from then on. |
+| `PROFILES_TEST_SIGN_IN` | `true` lets anyone sign in with a name alone, so a second game on one PC has a player of its own. **Only on a local or test server.** An owner can switch it on or off on the admin dashboard's **Settings** page instead; that switch wins from then on. |
 
 Discord, test sign-in, or both turn the service on, and then `PUBLIC_URL` is
 needed too. Playing with a Mii needs no setting of its own: it works on every
@@ -297,7 +297,7 @@ Errors are JSON, `{"error": "<what went wrong>"}`. Every response is
 the message for its Play page, such as a server restart: `{"message": null}`
 when there is none, else `{"message": {"id": 7, "markdown": "...", "tone":
 "info", "posted_at": "2026-11-21T18:00:00Z", "ends_at": null}}`. Owners post
-it on the admin dashboard's **Maintenance** page
+it on the admin dashboard's **Settings** page
 ([install.md](install.md#admin-dashboard)): Markdown of at most 2000
 characters, stored as written (the launcher renders headings, bold, italic,
 `code`, links, lists and `---`), the `tone` `info` or `warning`, and

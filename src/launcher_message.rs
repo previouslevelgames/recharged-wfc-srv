@@ -1,6 +1,6 @@
 //! The message the launcher shows on its Play page, such as "Server restart
 //! tonight at 22:00" (docs/profiles.md, "Launcher message"). Owners post it
-//! on the admin dashboard's Maintenance page. Every post is a row of its own
+//! on the admin dashboard's Settings page. Every post is a row of its own
 //! with a new id, so the launcher shows an edited message again to players
 //! who closed the last one. Only the newest post shows, until it ends or is
 //! removed; the older ones stay as history.
@@ -50,7 +50,7 @@ pub struct Message {
     pub ends_at: Option<OffsetDateTime>,
 }
 
-/// A message with who posted it, for the Maintenance page. The launcher
+/// A message with who posted it, for the Settings page. The launcher
 /// never gets the owner's address.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Posted {

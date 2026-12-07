@@ -147,7 +147,7 @@ impl App {
             self.replays.clone(),
             countries.clone(),
         ));
-        // The Maintenance page switches test sign-in and posts the launcher's
+        // The Settings page switches test sign-in and posts the launcher's
         // message while profiles run.
         let test_sign_in = profiles.as_ref().map(|config| config.test_sign_in);
         // ...and mariostrikers.gg's reports with its key.

@@ -71,11 +71,11 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `GOOGLE_CLIENT_ID` | for `/admin` | Client ID of the Google OAuth client. |
 | `GOOGLE_CLIENT_SECRET` | for `/admin` | Client secret of the Google OAuth client. Set **Password Mask: Yes**. |
 | `ADMIN_GOOGLE_EMAILS` | for `/admin` | Google addresses allowed in, comma-separated, e.g. `you@gmail.com, teammate@gmail.com`. |
-| `OWNER_GOOGLE_EMAILS` | no | Owners, above admins: Google addresses, comma-separated, e.g. `you@gmail.com`. They sign in too, and only they see **Maintenance** and **API keys**. Unset, no one does. |
-| `ADMIN_DIAGNOSTICS_TOKEN` | no | A secret of at least 32 characters without spaces. Sent as `Authorization: Bearer <token>`, it reads the dashboard's data without a Google sign-in, for diagnosing from a script; see [Diagnosing a set](#diagnosing-a-set). It reads every page but **Maintenance** and **API keys** and changes nothing. Set **Password Mask: Yes**. Unset, there is none. |
+| `OWNER_GOOGLE_EMAILS` | no | Owners, above admins: Google addresses, comma-separated, e.g. `you@gmail.com`. They sign in too, and only they see **Settings**, **Maintenance** and **API keys**. Unset, no one does. |
+| `ADMIN_DIAGNOSTICS_TOKEN` | no | A secret of at least 32 characters without spaces. Sent as `Authorization: Bearer <token>`, it reads the dashboard's data without a Google sign-in, for diagnosing from a script; see [Diagnosing a set](#diagnosing-a-set). It reads every page but **Settings**, **Maintenance** and **API keys** and changes nothing. Set **Password Mask: Yes**. Unset, there is none. |
 | `DISCORD_CLIENT_ID` | for profiles | Client ID of the Discord app players sign in with. See [profiles.md](profiles.md). |
 | `DISCORD_CLIENT_SECRET` | for profiles | Its client secret. Set **Password Mask: Yes**. |
-| `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Maintenance** wins over it. |
+| `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Settings** wins over it. |
 | `MARIOSTRIKERS_API_KEY` | no | The key of mariostrikers.gg's Recharged API: players show their rank and title there ([profiles.md](profiles.md#mariostrikersgg)), the menus its ladder, and RANKED results go there once an owner switches them on ([reports.md](reports.md#mariostrikersgg)). Set **Password Mask: Yes**. Unset, they show none. |
 | `RANKED_NEEDS_DISCORD` | no | With Discord sign-in, RANKED outside a set meets only players who signed in with Discord ([profiles.md](profiles.md#ranked-needs-discord)). `false` lets everyone meet in RANKED, Wii and Dolphin players and Mii-only Recharged players too. Default: `true`. |
 | `RANKED_TICKET_KEY` | no | The seed of the key that signs RANKED tickets, by which a RANKED draft trusts each player's ELO ([profiles.md](profiles.md#ranked-tickets)): 64 hexadecimal digits, e.g. from `openssl rand -hex 32`. Keep it secret; the log says its public key at start. Default: a key for each run, which a restart changes. |
@@ -160,7 +160,7 @@ the server tidies its data:
   deleted and updated rows for new ones and keeps the planner's statistics
   fresh (PostgreSQL's autovacuum does both too, at its own times).
 
-The dashboard's **Database** page shows when it runs next and what its runs of
+The dashboard's **Maintenance** page shows when it runs next and what its runs of
 the last 90 days did, with the database's size after each. An owner's **Run
 now** there starts a run at once (also with `MAINTENANCE_AT` off); it goes on
 in the background and does not stand in for the next day's. Several servers on
@@ -296,34 +296,41 @@ desync dossiers with where each game's two first differ
 ([reports.md](reports.md#desync-dossiers)), to save for `addr2line`, and the
 reports the server refused ([reports.md](reports.md#diagnostics)).
 Only the Google accounts in `ADMIN_GOOGLE_EMAILS` or `OWNER_GOOGLE_EMAILS` get
-in. Owners also see **Maintenance** (`/admin/maintenance`), operations that
+in. Owners also see three pages of their own, under **Owners**.
+
+**Settings** (`/admin/settings`) holds what takes effect at once and can be
+turned back, each kept across restarts and updates. **Launcher message** posts
+a short Markdown message, such as a restart tonight at 22:00, that launchers
+show on their Play page ([profiles.md](profiles.md#launcher-message)), until
+the time in **Show until** (in your browser's time zone) or until you remove
+it; a new post replaces it. **Live streams** limits how many spectators of the
+launcher's Live page watch one game, all games together and from one address
+([reports.md](reports.md#seats)), so the streams leave upload for the matches;
+an empty field is no limit. It needs `REPLAYS`. **Test sign-in** switches
+sign-in with a name alone on or off ([profiles.md](profiles.md)) and wins over
+`PROFILES_TEST_SIGN_IN`. The message and test sign-in need profiles.
+**mariostrikers.gg reports** switches RANKED results to mariostrikers.gg on or
+off, for the matches that end from then on, and shows the latest reports and
+how the site answered ([reports.md](reports.md#mariostrikersgg)): every report
+counts in the site's ratings, so switch it on on the public server only. It
+needs `MARIOSTRIKERS_API_KEY`.
+
+**Maintenance** (`/admin/maintenance`) shows the
+[daily maintenance](#daily-maintenance), with **Run now**, and operations that
 cannot be undone: **Wipe all leaderboards** deletes every board's scores and the
 final standings of past seasons. It asks twice: the button shows what would go,
 then the wipe runs only once you type `wipe all leaderboards` within 5 minutes.
 A game that is online keeps its totals until it logs in again and puts them
-back after its next match, so wipe when no one is online. **Test sign-in**
-switches sign-in with a name alone on or off at once
-([profiles.md](profiles.md)); the switch stays across restarts and updates
-and wins over `PROFILES_TEST_SIGN_IN`. **Launcher message** posts a short
-Markdown message, such as a restart tonight at 22:00, that launchers show on
-their Play page ([profiles.md](profiles.md#launcher-message)), until
-the time in **Show until** (in your browser's time zone) or until you remove
-it; a new post replaces it. Both need profiles. **mariostrikers.gg reports**
-switches RANKED results to mariostrikers.gg on or off, for the matches that
-end from then on, and shows the latest reports and how the site answered
-([reports.md](reports.md#mariostrikersgg)): every report counts in the
-site's ratings, so switch it on on the public server only. It needs
-`MARIOSTRIKERS_API_KEY`. **Live streams** limits how many spectators of the
-launcher's Live page watch one game, all games together and from one address
-([reports.md](reports.md#seats)), so the streams leave upload for the matches;
-the limits hold at once and stay across restarts, and an empty field is no
-limit. It needs `REPLAYS`. Owners also make the keys of the server's
-[public API](public-api.md) on **API keys** (`/admin/keys`): a key for
-someone outside, with the actions it may take (so far, downloading the
-replays of ranked games of the last 7 days), shown once; the page lists every
-address each key came from, and revokes it for good. Without the four `/admin`
-variables, the server runs as before and `/admin` answers 404. With only some of
-them, the container stops at start and its log names the missing ones.
+back after its next match, so wipe when no one is online.
+
+**API keys** (`/admin/keys`) makes the keys of the server's
+[public API](public-api.md): a key for someone outside, with the actions it may
+take (so far, downloading the replays of ranked games of the last 7 days), shown
+once; the page lists every address each key came from, and revokes it for good.
+
+Without the four `/admin` variables, the server runs as before and `/admin`
+answers 404. With only some of them, the container stops at start and its log
+names the missing ones.
 
 Google signs in only on an HTTPS address (plain HTTP works only for
 `localhost`), so `/admin` needs a public hostname. In Cloudflare Zero Trust,
@@ -344,7 +351,7 @@ needs the five ports above.
    `email` and `profile`.
 3. Add the four variables `PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
    and `ADMIN_GOOGLE_EMAILS` (see [Environment variables](#environment-variables)),
-   and `OWNER_GOOGLE_EMAILS` with your own address for **Maintenance**, and click
+   and `OWNER_GOOGLE_EMAILS` with your own address for the owners' pages, and click
    **Apply**. The log shows `Admin dashboard at https://wfc.example.com/admin`.
 
 Sessions last 12 hours and live in the server's memory: restarting or updating
