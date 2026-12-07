@@ -187,13 +187,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     recharged_wfc_srv::maintenance::note(maintenance.as_ref());
     match app.load_stream_seats().await {
         Ok(None) => {}
-        Ok(Some(limits)) => info!(
-            "Spectators' seats: {} a game, {} in all, {} streams an address",
+        Ok(Some((limits, paused))) => info!(
+            "Streams{}: seats {} a game, {} in all, {} streams an address; catch-up {}",
+            if paused { " stopped by an owner" } else { "" },
             seats(limits.per_stream),
             seats(limits.total),
             seats(limits.per_address),
+            limits
+                .catch_up_kib
+                .map_or_else(|| "no limit".into(), |kib| format!("{kib} KiB/s")),
         ),
-        Err(error) => warn!("Spectators' seats not read, none limited: {error}"),
+        Err(error) => warn!("Streams' limits not read, none limited: {error}"),
     }
     let router = app.router(admin, profiles);
     // HTTP stops gracefully on a signal; the others stop with it.
@@ -205,6 +209,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         result = app.serve_server_browser(browser) => result?,
         result = app.serve_natneg(natneg, relay) => result?,
         result = app.sample_online() => result?,
+        result = app.sample_streams() => result?,
         result = app.find_replay_players() => result?,
         result = app.read_game_stats() => result?,
         result = app.record_sets() => result?,

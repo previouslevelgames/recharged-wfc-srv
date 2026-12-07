@@ -41,7 +41,7 @@ use crate::{
     gpcm::Gpcm,
     profiles::ClientAddress,
     replays::{self, Header, KeepError, Kept, Replays},
-    streams::{self, NoSeat, Refused, Seat, Streams, Watched},
+    streams::{self, Holder, NoSeat, Refused, Seat, Streams, Watched},
 };
 use report::{Event, Report};
 pub(crate) use store::{join_split, left, settle_idle, sides};
@@ -632,8 +632,10 @@ async fn watch_stream(
         Err(refused) => return *refused,
     };
     let from = query.ok().and_then(|Query(query)| query.game());
-    info!(target: "streams", match_id, ?from, seated = seat.is_some(), "spectator joins");
-    let frames = streams.clone().watch(match_id, state.pool.clone(), from);
+    info!(target: "streams", match_id, ?from, ?holder, "spectator joins");
+    let frames = streams
+        .clone()
+        .watch(match_id, state.pool.clone(), from, holder);
     stream_response(frames, seat)
 }
 
@@ -659,28 +661,20 @@ async fn live_games(State(state): State<ReportsState>) -> Response {
     }
 }
 
-/// Who a watch ticket is from: the dashboard (an admin's) or the launcher's
-/// Live page (anyone's, who takes a seat).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Holder {
-    Admin,
-    Public,
-}
-
-/// A seat of `watched` for a spectator of the Live page at `address`; none
-/// for an admin's ticket. The refusal's answer when the seats are taken.
-fn take_seat(
-    streams: &Streams,
+/// A seat of `watched` for `holder` at `address` (docs/reports.md,
+/// "Streams"): anyone's within the owner's limits, an admin's always. The
+/// refusal's answer when there is none: 429, which Recharged shows and does
+/// not try again.
+pub(crate) fn take_seat(
+    streams: &Arc<Streams>,
     holder: Holder,
     watched: Watched,
     address: IpAddr,
-) -> Result<Option<Seat>, Box<Response>> {
-    if holder == Holder::Admin {
-        return Ok(None);
-    }
-    match streams.seats.take(watched, address) {
-        Ok(seat) => Ok(Some(seat)),
-        Err(refused) => {
+) -> Result<Seat, Box<Response>> {
+    streams
+        .seats
+        .take(watched, holder, address)
+        .map_err(|refused| {
             info!(target: "streams", ?watched, ?refused, "spectator without a seat");
             let mut response = json_error(StatusCode::TOO_MANY_REQUESTS, &refused.message());
             if refused == NoSeat::TooOften {
@@ -689,32 +683,52 @@ fn take_seat(
                     axum::http::HeaderValue::from(60),
                 );
             }
-            Err(Box::new(response))
-        }
-    }
+            Box::new(response)
+        })
 }
 
 /// A spectator's stream of `frames`, which holds `seat` while it runs and
-/// ends when another connection of the address takes the seat over.
+/// ends, cleanly, when another connection of the address takes the seat over
+/// or an owner ends it (Recharged does not come back then).
 fn stream_response(
     frames: impl futures_util::Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static,
-    seat: Option<Seat>,
+    seat: Seat,
 ) -> Response {
     use futures_util::StreamExt;
-    let body = match seat {
-        None => Body::from_stream(frames),
-        Some(seat) => {
-            let taken_over = seat.taken_over();
-            Body::from_stream(frames.take_until(taken_over).map(move |frame| {
-                let _held = &seat;
-                frame
-            }))
-        }
-    };
+    let ended = seat.ended();
+    let body = Body::from_stream(frames.take_until(ended).map(move |frame| {
+        let _held = &seat;
+        frame
+    }));
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
             (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// A kept replay's file, sent as the meter counts it and, for anyone, at the
+/// catch-up speed ([`Streams::send_replay`]); `seat` is held until it went.
+/// Its length is known: Recharged and the public API's clients see it.
+pub(crate) fn replay_response(
+    streams: &Arc<Streams>,
+    bytes: Bytes,
+    seat: Seat,
+    holder: Holder,
+) -> Response {
+    let length = bytes.len();
+    let body = Body::from_stream(streams.clone().send_replay(bytes, seat, holder));
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/octet-stream".to_owned(),
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store".to_owned()),
+            (axum::http::header::CONTENT_LENGTH, length.to_string()),
         ],
         body,
     )
@@ -735,10 +749,10 @@ async fn watch_info(
     if let Err(refused) = match_ticket(streams, &headers, match_id) {
         return *refused;
     }
-    match crate::admin::spectated(&state.pool, match_id).await {
-        Ok(Some(spectated)) => (
+    match info(streams, &state.pool, Watched::Match(match_id)).await {
+        Ok(Some(info)) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
-            Json(spectated),
+            Json(info),
         )
             .into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such match"),
@@ -750,6 +764,30 @@ async fn watch_info(
             )
         }
     }
+}
+
+/// What a match's or set's spectators are shown over it (`/info`); none for
+/// no such match or set (nor a replay). Every spectator asks, at least every
+/// half minute: the database tells them all at most every few seconds.
+pub(crate) async fn info(
+    streams: &Streams,
+    pool: &PgPool,
+    watched: Watched,
+) -> Result<streams::Info, sqlx::Error> {
+    streams
+        .infos
+        .get(watched, || async {
+            Ok(match watched {
+                Watched::Match(match_id) => crate::admin::spectated(pool, match_id)
+                    .await?
+                    .map(|spectated| Arc::new(json!(spectated))),
+                Watched::Set(set_id) => crate::profiles::tournaments::watched::view(pool, set_id)
+                    .await?
+                    .map(|view| Arc::new(json!(view))),
+                Watched::Replay(..) => None,
+            })
+        })
+        .await
 }
 
 /// A tournament set as it is played, for a spectator (docs/tournaments.md,
@@ -775,10 +813,14 @@ async fn watch_set_stream(
         Err(refused) => return *refused,
     };
     let from = query.ok().and_then(|Query(query)| query.set_game());
-    info!(target: "streams", set_id, ?from, seated = seat.is_some(), "spectator joins a tournament set");
-    let frames = streams
-        .clone()
-        .watch_set(set_id, state.pool.clone(), state.replays.clone(), from);
+    info!(target: "streams", set_id, ?from, ?holder, "spectator joins a tournament set");
+    let frames = streams.clone().watch_set(
+        set_id,
+        state.pool.clone(),
+        state.replays.clone(),
+        from,
+        holder,
+    );
     stream_response(frames, seat)
 }
 
@@ -795,7 +837,7 @@ async fn watch_set_info(
     if let Err(refused) = set_ticket(streams, &headers, set_id) {
         return *refused;
     }
-    match crate::profiles::tournaments::watched::view(&state.pool, set_id).await {
+    match info(streams, &state.pool, Watched::Set(set_id)).await {
         Ok(Some(view)) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
             Json(view),
@@ -905,6 +947,7 @@ fn holder_of(
 async fn kept_replay(
     State(state): State<ReportsState>,
     Path((match_id, game)): Path<(i64, i32)>,
+    ClientAddress(address): ClientAddress,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let (Some(replays), Some(streams)) = (&state.replays, &state.streams) else {
@@ -913,17 +956,20 @@ async fn kept_replay(
     if let Some(refused) = refuse_ticket(streams, &headers, match_id) {
         return refused;
     }
+    // An admin's ticket: a seat that is counted, never refused.
+    let seat = match take_seat(
+        streams,
+        Holder::Admin,
+        Watched::Replay(match_id, game),
+        address,
+    ) {
+        Ok(seat) => seat,
+        Err(refused) => return *refused,
+    };
     match replays.kept(&state.pool, match_id, game).await {
         Ok(Some(kept)) => {
             info!(target: "replays", match_id, game, "replay watched");
-            let mut response = (
-                [
-                    (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
-                    (axum::http::header::CACHE_CONTROL, "no-store"),
-                ],
-                kept.bytes,
-            )
-                .into_response();
+            let mut response = replay_response(streams, kept.bytes.into(), seat, Holder::Admin);
             if let Some(next) = kept.next {
                 response
                     .headers_mut()
@@ -2677,6 +2723,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // The spectators share an answer for a few seconds.
+        let info = server.watch_info(match_id, Some(&ticket)).await.1;
+        assert_eq!(info["games"], json!([]), "still the shared answer");
+        streams.forget_shared();
         let info = server.watch_info(match_id, Some(&ticket)).await.1;
         assert_eq!(
             info["games"],
@@ -2687,6 +2737,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        streams.forget_shared();
         let info = server.watch_info(match_id, Some(&ticket)).await.1;
         assert_eq!(info["home"]["country"], json!(null));
 
@@ -3633,7 +3684,10 @@ mod tests {
             (&game["watching"], &game["seats"], &game["full"]),
             (&json!(0), &json!(null), &json!(false))
         );
-        assert_eq!(list["seats"], json!({"taken": 0, "total": null}));
+        assert_eq!(
+            list["seats"],
+            json!({"taken": 0, "total": null, "stopped": false})
+        );
         let link = game["watch"].as_str().unwrap().to_owned();
         assert!(
             link.starts_with(&format!("recharged://watch/{match_id}?ticket=")),
@@ -3700,8 +3754,11 @@ mod tests {
         assert_eq!(frames(&mut again, 1).await[0].0, streams::FRAME_GAME);
         assert_eq!(server.live().await["games"][0]["watching"], json!(1));
         let admin = streams.ticket(match_id, streams::now());
-        assert_eq!(server.watch(match_id, &admin).await.0, StatusCode::OK);
+        let (status, mut watching) = server.watch(match_id, &admin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frames(&mut watching, 1).await[0].0, streams::FRAME_GAME);
         assert_eq!(server.live().await["games"][0]["watching"], json!(1));
+        assert_eq!(streams.seats.counts().admins, 1, "the admin's is counted");
 
         // A seat frees when its spectator leaves.
         drop(again);
@@ -3711,6 +3768,41 @@ mod tests {
             (&list["games"][0]["watching"], &list["games"][0]["full"]),
             (&json!(0), &json!(false))
         );
+        let (status, held) = server.tune_in(&link, [192, 0, 2, 12]).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // A lower limit, applied now: the newest spectator over it goes,
+        // the admin stays.
+        streams.apply_limits(streams::SeatLimits::default());
+        let (status, mut newer) = server.tune_in(&link, [192, 0, 2, 13]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frames(&mut newer, 1).await[0].0, streams::FRAME_GAME);
+        assert_eq!(streams.seats.trim(), 0, "no limit, nobody over it");
+        streams.apply_limits(streams::SeatLimits {
+            per_stream: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(streams.seats.trim(), 1);
+        ends(newer).await;
+        assert_eq!(server.live().await["games"][0]["watching"], json!(1));
+
+        // An owner stops the streams: every live stream ends, cleanly (the
+        // admin's too), the next spectator is told why, and the list says
+        // so; an admin still watches.
+        streams.apply_limits(streams::SeatLimits::default());
+        assert_eq!(streams.seats.set_paused(true), 2);
+        ends(held).await;
+        ends(watching).await;
+        let (status, body) = server.tune_in(&link, [192, 0, 2, 12]).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(refusal(body).await.contains("paused"));
+        let list = server.live().await;
+        assert_eq!(
+            (&list["seats"]["stopped"], &list["games"][0]["full"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(server.watch(match_id, &admin).await.0, StatusCode::OK);
+        streams.seats.set_paused(false);
         let (status, _held) = server.tune_in(&link, [192, 0, 2, 12]).await;
         assert_eq!(status, StatusCode::OK);
     }

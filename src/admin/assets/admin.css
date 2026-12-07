@@ -933,6 +933,20 @@ h1 .server-label {
   --kind: var(--series-7);
 }
 
+/* Watching the live streams, on the players' plot: dashed, people but not
+ * players. */
+[data-kind="watching"] {
+  --kind: var(--series-4);
+}
+
+.tl-line[data-kind="watching"] {
+  stroke-dasharray: 5 3;
+}
+
+.tl-key[data-kind="watching"] {
+  background: repeating-linear-gradient(90deg, var(--kind) 0 4px, transparent 4px 6px);
+}
+
 .tl-area[data-kind] {
   fill: var(--kind);
 }
@@ -959,6 +973,41 @@ h1 .server-label {
 
 [data-kind="error"] {
   --kind: var(--series-5);
+}
+
+/* Streams: the seats held, and the upload by what it went for. */
+[data-kind="spectators"] {
+  --kind: var(--accent);
+}
+
+[data-kind="admins"] {
+  --kind: var(--series-6);
+}
+
+[data-kind="downloads"] {
+  --kind: var(--series-4);
+}
+
+[data-kind="live"] {
+  --kind: var(--series-7);
+}
+
+[data-kind="catch-up"] {
+  --kind: var(--series-2);
+}
+
+[data-kind="replay"] {
+  --kind: var(--series-3);
+}
+
+/* The limits' fields line up whatever the length of their notes. */
+.stream-controls .editor-field {
+  align-content: start;
+}
+
+/* Labels such as 1.5 MB/s need more room than counts. */
+.timeline.wide-axis {
+  --tl-gutter: 64px;
 }
 
 .tl-seg,

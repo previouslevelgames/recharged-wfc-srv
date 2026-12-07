@@ -60,6 +60,12 @@ A download's `ETag` is the file's SHA-256: with `If-None-Match` the server
 answers 304 when the copy is the same. A replay plays again in Recharged with
 the disc of its `release` (`R4QE`, `R4QP`, `R4QJ`, `R4QK`).
 
+A download takes one of the server's stream seats while it runs, like a
+spectator of a live game ([reports.md](reports.md#streams)): when they are all
+taken the server answers 429 `server_busy`, and while its owners stopped the
+streams 503 `streams_stopped`, both with `Retry-After`. It sends the file at
+the speed its owners allow for replays.
+
 ```sh
 KEY=rwfc_...
 curl -H "Authorization: Bearer $KEY" \
@@ -84,6 +90,8 @@ Every error is a problem detail (RFC 9457, `application/problem+json`) whose
 | 404 | `not_found` | no ranked game's replay with this match and game kept in the last 7 days |
 | 404 | `no_replays` | the server keeps no replays (`REPLAYS` unset) |
 | 429 | `rate_limited` | 60 requests in the last minute; `Retry-After` says how long to wait |
+| 429 | `server_busy` | the server sends as many streams and downloads as its owners allow; `Retry-After` says how long to wait |
+| 503 | `streams_stopped` | an owner stopped the server's streams and downloads for a while; `Retry-After` |
 | 500 | `server_error` | the server failed |
 
 ## Testing on your own server

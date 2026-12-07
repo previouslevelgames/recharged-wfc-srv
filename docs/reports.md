@@ -471,7 +471,9 @@ The same checks as a stream; `204` when taken. Both sides may say it: the server
 keeps the first word on each part, 512 parts a game at most.
 
 The server holds the streams in memory only, 30 minutes after their last byte;
-the replays it keeps are the files the games send after each game.
+the replays it keeps are the files the games send after each game. However many
+watch a game, the server holds one copy of it and sends every spectator from
+that copy ([Streams](#streams)).
 
 ### Watching
 
@@ -564,7 +566,7 @@ seconds, without signing in,
    "started_at": "2026-12-05T20:14:03Z",
    "watch": "recharged://watch/12?ticket=...&release=R4QE",
    "watching": 3, "seats": 50, "full": false}],
- "seats": {"taken": 3, "total": 200}}
+ "seats": {"taken": 3, "total": 200, "stopped": false}}
 ```
 
 A ranked match is listed while its games stream; a tournament set
@@ -579,36 +581,57 @@ stream runs and no goal was told), none between games. `captain` and
 `sidekicks` are of the match being played (a set's last one between games), by
 the server's names; none for a set whose first game has not started.
 `watching` is the spectators who took a seat of it, `seats` its seats (none: no
-limit), `full` whether no seat is free for it, its own or the server's. `watch`
+limit), `full` whether no seat is free for it, its own or the server's (or an
+owner stopped the streams: `stopped`, see [Streams](#streams)). `watch`
 is the link the launcher opens, with a ticket anyone may use, for this match or
 set alone, for four hours; it lets no one download kept replays. At most 100
 games; the database is asked at most every 5 seconds, the seats every time.
 `404` on a server without replays.
 
-### Seats
+### Streams
 
 Every spectator who came by a Live page's link takes a seat while their stream
-runs, so that the streams cannot take all of the server's upload, which the
-matches being played need. The admins' own Watch takes none and is never
-refused. An owner sets three limits on the Settings page of `/admin`, which
-hold at once for the next spectator and are kept across restarts
-(`stream_seats`); a limit not set is no limit, the default:
+runs, and so does every replay being downloaded (the dashboard's, the public
+API's), so that the streams cannot take all of the server's upload, which the
+matches being played need. An admin's Watch, Replay or download takes a seat
+that is counted but never refused.
+
+The **Streams** page of `/admin` shows them: the seats held now, the live
+streams watched and by how many, the games the server holds and their bytes in
+memory, and what it uploads: at the live edge, to spectators who catch up with
+a game, and of replays. Its charts show the last 15 minutes, a sample every 5
+seconds, and the last 48 hours by 10 minutes, with the spectators who joined,
+were turned away or were ended by an owner. The Monitoring page's timeline shows
+the spectators beside the players online. Each minute the server keeps a sample
+in `stream_samples`, a row per server, for 30 days.
+
+An owner sets four limits on the Streams page, which hold at once for the next
+spectator and are kept across restarts (`stream_seats`); a limit not set is no
+limit, the default:
 
 | Limit | | |
 |---|---|---|
 | `per_stream` | seats a game | spectators of one match or set; 0: only admins watch |
-| `total` | seats in all | spectators of every game together |
+| `total` | seats in all | spectators of every game together, and replays being downloaded |
 | `per_address` | streams an address | games one address watches at once, from 1 |
+| `catch_up_kib` | catch-up speed | KiB a second, from 1, for every spectator who catches up and every replay sent, all together |
 
-(`PUT /admin/api/settings/stream-seats` with the three, `null` for none, at
-most 100,000 each; `stream_seats` in `GET /admin/api/settings` gives them,
-who set them last and the seats taken.) An address (an IPv6 one with its /64)
-holds one seat of a stream: a new connection of it to the same stream takes its
-seat over and the old connection's stream ends, so a spectator whose connection
-broke comes back at once, and a computer that starts many games fills one seat.
-An address that comes more than 12 times in a minute waits: each time the game
-comes from its start. Lowering a limit turns no one out; it holds for those
-who come next. When no seat is free, the stream answers
+(`PUT /admin/api/streams/limits` with the four, `null` for none, at most
+100,000 seats and 1 GiB a second; `GET /admin/api/streams` gives them, who set
+them last, and the page's numbers.) Lowering a limit turns no one out, unless
+the owner ticks **Apply now** (`"trim": true`): then the newest live streams
+over the new limits end at once, the admins' never. A spectator who comes in a
+game gets the game so far at once, tens of KB a minute of play: the catch-up.
+With a catch-up speed, those catch-ups and the replays share it, so 50
+spectators who come at once do not fill the upload; each waits its turn. What
+was played since a spectator's last bytes (half a KB a second) never waits.
+
+An address (an IPv6 one with its /64) holds one seat of a stream: a new
+connection of it to the same stream takes its seat over and the old
+connection's stream ends, so a spectator whose connection broke comes back at
+once, and a computer that starts many games fills one seat. An address that
+comes more than 12 times in a minute waits: each time the game comes from its
+start. When no seat is free, the stream answers
 
 | Status | Body |
 |---|---|
@@ -616,8 +639,29 @@ who come next. When no seat is free, the stream answers
 | 429 | `{"error": "all 200 seats of the server's live games are taken"}` |
 | 429 | `{"error": "you watch another live game already"}` |
 | 429 | `{"error": "you joined too often in the last minute: wait a moment"}`, with `Retry-After: 60` |
+| 429 | `{"error": "the server paused its live streams: try again later"}` |
 
-and Recharged shows the reason and stops.
+and Recharged shows the reason and stops. The public API answers a download
+it has no seat for with `429` (`server_busy`), or `503` (`streams_stopped`)
+while the streams are stopped ([public-api.md](public-api.md#errors)).
+
+**Stop.** In an emergency, an owner stops every live stream on the Streams
+page (`PUT /admin/api/streams/stop` with `{"enabled": true}`; `false` lets them
+go on). Every stream being watched ends at once, the admins' too, the way a
+match's stream ends, so Recharged does not try again. From then on anyone but
+an admin is refused, a live stream and a replay download alike, with the last
+answer above, until an owner lets the streams go on; it holds across restarts
+(the switch `streams_paused`). Downloads under way finish. The Live page then
+says `"stopped": true` and lists every game as full.
+
+**One copy for all.** The server sends each game's stream from the one copy
+it holds, in pieces of 64 KiB that every spectator's connection shares. At the
+live edge it sends what came every quarter of a second, so a spectator's
+connection gets four writes a second rather than one for each of the game's 50
+steps (Recharged keeps two seconds in hand). What the spectators of a game
+learn from the database, whether its match is still played, a set and its
+matches, what `/info` shows, is asked at most every 5 seconds for all of them
+(`/info` every 2), however many they are.
 
 ## Trust
 
@@ -768,6 +812,8 @@ their new ELO shows without waiting for the 5 minutes.
 | `desync_dossiers` | the games' desync dossiers, 14 days |
 | `desync_divergences` | where a game's two dossiers first differ |
 | `replays` | the games whose replay the server asked for: the sides' places, and the copy kept, its file, size, SHA-256 and steps |
+| `stream_seats` | the streams' limits an owner set last ([Streams](#streams)) |
+| `stream_samples` | what the streams sent, a row a minute and server, 30 days ([Streams](#streams)) |
 | `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there and the tries ([mariostrikers.gg](#mariostrikersgg)) |
 
 These matches are not the profiles' test matches ([profiles.md](profiles.md#matches)),

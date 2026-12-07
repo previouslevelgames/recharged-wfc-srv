@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH minutes AS (\n               SELECT at, sum(spectators)::integer AS spectators, sum(admins)::integer AS admins,\n                      sum(downloads)::integer AS downloads, sum(joins) AS joins,\n                      sum(refused) AS refused, sum(ended) AS ended, sum(replays) AS replays,\n                      sum(live_bytes) AS live, sum(catch_up_bytes) AS catch_up,\n                      sum(replay_bytes) AS replay, sum(games)::integer AS games\n               FROM stream_samples WHERE at >= $1 GROUP BY at)\n           SELECT date_bin(make_interval(mins => $2), at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS \"at!\",\n                  max(spectators) AS \"spectators!\", max(admins) AS \"admins!\",\n                  max(downloads) AS \"downloads!\", sum(joins)::bigint AS \"joins!\",\n                  sum(refused)::bigint AS \"refused!\", sum(ended)::bigint AS \"ended!\",\n                  sum(replays)::bigint AS \"replays!\",\n                  (sum(live) / (count(*) * 60))::float8 AS \"live!\",\n                  (sum(catch_up) / (count(*) * 60))::float8 AS \"catch_up!\",\n                  (sum(replay) / (count(*) * 60))::float8 AS \"replay!\",\n                  max(games) AS \"games!\"\n           FROM minutes\n           GROUP BY 1 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "spectators!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "admins!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "downloads!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "joins!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "refused!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "ended!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "replays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "live!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "catch_up!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "replay!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "games!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "60c03dff5e1889696a048d6faeff1cfa49ee07cb9d7a9e674ef68717d630cc99"
+}

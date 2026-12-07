@@ -20,6 +20,9 @@ info:
       its key.
     - Send the key in every request: `Authorization: Bearer rwfc_…`.
     - A key makes 60 requests a minute at most; more get 429 with `Retry-After`.
+    - A download takes one of the server's stream seats while it runs: when they are all
+      taken, 429 (`server_busy`); while the owners stopped the streams, 503
+      (`streams_stopped`). Both with `Retry-After`.
     - The server notes the address each request with a key comes from.
 
     **Errors** are problem details (RFC 9457, `application/problem+json`) with a `code`
@@ -176,7 +179,35 @@ paths:
                 detail: no replay of a ranked game with this match and game was kept in the last 7 days
                 code: not_found
         "429":
-          $ref: "#/components/responses/RateLimited"
+          description: |
+            The key made 60 requests in the last minute (`rate_limited`), or every stream seat
+            of the server is taken (`server_busy`).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Too Many Requests
+                status: 429
+                detail: "the server sends as many streams and downloads as it may: try again soon"
+                code: server_busy
+        "503":
+          description: The server's owners stopped its streams and downloads for a while (`streams_stopped`).
+          headers:
+            Retry-After:
+              description: Seconds to wait.
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "500":
           $ref: "#/components/responses/ServerError"
   /api/public/v1/openapi.yaml:
@@ -337,6 +368,8 @@ components:
             - not_found
             - no_replays
             - rate_limited
+            - server_busy
+            - streams_stopped
             - server_error
   responses:
     InvalidParameter:

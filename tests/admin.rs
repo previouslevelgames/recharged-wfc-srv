@@ -26,12 +26,13 @@ const CODE: &str = "the-code";
 
 /// The pages every admin sees: all but the owners' Settings, Maintenance and
 /// API keys pages.
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
     "/admin/matches",
     "/admin/monitoring",
+    "/admin/streams",
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
@@ -510,8 +511,11 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
 }
 
 #[sqlx::test]
-async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_them(pool: PgPool) {
-    const SEATS: &str = "/admin/api/settings/stream-seats";
+async fn only_an_owner_sets_the_streams_limits_and_stops_them_and_a_restart_keeps_them(
+    pool: PgPool,
+) {
+    const LIMITS: &str = "/admin/api/streams/limits";
+    const STOP: &str = "/admin/api/streams/stop";
     let (config, google) = fake_google().await;
     let replays = || recharged_wfc_srv::replays::Config {
         games: recharged_wfc_srv::replays::Games::All,
@@ -529,54 +533,102 @@ async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_the
     };
     assert_eq!(
         all_seats().await,
-        serde_json::json!({ "taken": 0, "total": null })
+        serde_json::json!({ "taken": 0, "total": null, "stopped": false })
     );
-    let limits = serde_json::json!({ "per_stream": 8, "total": 40, "per_address": 2 });
+    let limits = serde_json::json!({
+        "per_stream": 8, "total": 40, "per_address": 2, "catch_up_kib": 512,
+    });
 
-    // An admin, not an owner, can't.
+    // An admin sees the page, but can't change a thing.
     let mut admin = Browser::new(app.clone());
     sign_in(&mut admin, &google, "second@example.com").await;
-    assert_eq!(admin.put_json(SEATS, limits.clone()).await.0, 403);
-
-    // None set: no limit.
-    let mut owner = Browser::new(app);
-    sign_in(&mut owner, &google, "owner@example.com").await;
-    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let (status, _, body) = admin.get("/admin/api/streams").await;
+    assert_eq!(status, 200, "{body}");
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let seats = &data["content"]["stream_seats"];
+    let streams = &data["content"]["streams"];
+    // None set: no limit.
     assert_eq!(
-        seats["limits"],
-        serde_json::json!({ "per_stream": null, "total": null, "per_address": null }),
+        streams["limits"],
+        serde_json::json!({
+            "per_stream": null, "total": null, "per_address": null, "catch_up_kib": null,
+        }),
         "{body}"
     );
     assert_eq!(
-        (&seats["set"], &seats["taken"]),
-        (&serde_json::Value::Null, &serde_json::json!(0))
+        (&streams["set"], &streams["stopped"], &streams["taken"]),
+        (
+            &serde_json::Value::Null,
+            &serde_json::json!(false),
+            &serde_json::json!(0)
+        )
+    );
+    assert_eq!(
+        streams["now"],
+        serde_json::json!({ "spectators": 0, "admins": 0, "downloads": 0 })
+    );
+    assert_eq!(
+        (&streams["watched"], &streams["history"]),
+        (&serde_json::json!([]), &serde_json::json!([]))
+    );
+    assert_eq!(admin.put_json(LIMITS, limits.clone()).await.0, 403);
+    assert_eq!(
+        admin
+            .put_json(STOP, serde_json::json!({ "enabled": true }))
+            .await
+            .0,
+        403
     );
 
-    // An address watches at least one game; a limit is at most 100,000.
+    // An address watches at least one game; a limit is at most 100,000; the
+    // catch-up at least 1 KiB a second.
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
     for wrong in [
         serde_json::json!({ "per_address": 0 }),
         serde_json::json!({ "total": 100_001 }),
+        serde_json::json!({ "catch_up_kib": 0 }),
     ] {
-        assert_eq!(owner.put_json(SEATS, wrong).await.0, 400);
+        assert_eq!(owner.put_json(LIMITS, wrong).await.0, 400);
     }
 
-    let (status, seats) = owner.put_json(SEATS, limits.clone()).await;
-    assert_eq!(status, 200, "{seats}");
-    assert_eq!(seats["limits"], limits);
-    assert_eq!(seats["set"]["changed_by"], "owner@example.com");
+    let (status, answer) = owner.put_json(LIMITS, limits.clone()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, serde_json::json!({ "ended": 0 }));
+    let (_, _, body) = owner.get("/admin/api/streams").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let streams = &data["content"]["streams"];
+    assert_eq!(streams["limits"], limits);
+    assert_eq!(streams["set"]["changed_by"], "owner@example.com");
     assert_eq!(
         all_seats().await,
-        serde_json::json!({ "taken": 0, "total": 40 })
+        serde_json::json!({ "taken": 0, "total": 40, "stopped": false })
     );
 
-    // A server that starts again keeps them.
+    // Stopped: the Live page says so.
+    let (status, answer) = owner
+        .put_json(STOP, serde_json::json!({ "enabled": true }))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, serde_json::json!({ "ended": 0 }));
+    let (_, _, body) = owner.get("/admin/api/streams").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let streams = &data["content"]["streams"];
+    assert_eq!(streams["stopped"], true);
+    assert_eq!(streams["switched"]["changed_by"], "owner@example.com");
+    assert_eq!(all_seats().await["stopped"], true);
+
+    // A server that starts again keeps both.
     let restarted = recharged_wfc_srv::App::new(pool).with_replays(Some(replays()));
-    let kept = restarted.load_stream_seats().await.unwrap().unwrap();
+    let (kept, stopped) = restarted.load_stream_seats().await.unwrap().unwrap();
     assert_eq!(
-        (kept.per_stream, kept.total, kept.per_address),
-        (Some(8), Some(40), Some(2))
+        (
+            kept.per_stream,
+            kept.total,
+            kept.per_address,
+            kept.catch_up_kib,
+            stopped
+        ),
+        (Some(8), Some(40), Some(2), Some(512), true)
     );
 }
 
@@ -1065,7 +1117,8 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("PUT", "/admin/api/settings/mariostrikers-reports"),
         ("POST", "/admin/api/settings/launcher-message"),
         ("DELETE", "/admin/api/settings/launcher-message"),
-        ("PUT", "/admin/api/settings/stream-seats"),
+        ("PUT", "/admin/api/streams/stop"),
+        ("PUT", "/admin/api/streams/limits"),
         ("POST", "/admin/api/keys"),
         ("POST", "/admin/api/keys/1/revoke"),
         ("POST", "/admin/api/rules"),

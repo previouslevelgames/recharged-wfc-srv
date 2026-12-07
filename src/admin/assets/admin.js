@@ -354,6 +354,7 @@ const ICONS = {
   matchmaking: 'M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01',
   matches: 'M7 16V4M3 8l4-4 4 4M17 8v12M21 16l-4 4-4-4',
   monitoring: 'M22 12h-4l-3 9L9 3l-3 9H2',
+  streams: 'M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
   stats: 'M18 20V10M12 20V4M6 20v-6M3 20h18',
   leaderboards: 'M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2z',
   competitive: 'M4 22v-7M4 15V3h13l-3 6 3 6H4',
@@ -468,6 +469,15 @@ const SECTIONS = [
     render: renderMonitoring,
   },
   {
+    path: '/admin/streams',
+    group: 'System',
+    name: 'Streams',
+    icon: 'streams',
+    intro: 'The live streams and replays the server sends: who watches, what it uploads, and the limits and the stop switch, which owners set.',
+    api: 'streams',
+    render: renderStreams,
+  },
+  {
     path: '/admin/database',
     group: 'System',
     name: 'Database',
@@ -490,7 +500,7 @@ const SECTIONS = [
     group: 'Owners',
     name: 'Settings',
     icon: 'settings',
-    intro: "What the server tells and allows, at once and as easily turned back: the launcher's message, the spectators' seats, test sign-in and the reports to mariostrikers.gg.",
+    intro: "What the server tells and allows, at once and as easily turned back: the launcher's message, test sign-in and the reports to mariostrikers.gg.",
     api: 'settings',
     render: renderSettings,
     owner: true,
@@ -2039,6 +2049,13 @@ function timelineModel(timeline, now) {
       recharged: Math.max(most.recharged, point.recharged),
     };
   }
+  // Spectators of the live streams: the server's samples, the most of each
+  // span of online_minutes, and each column's most.
+  const spectators = (timeline.spectators || []).map((point) => ({ ...point, at: Date.parse(point.at) }));
+  for (const point of spectators) {
+    const column = byStart.get(Math.floor(point.at / step) * step);
+    if (column) column.watching = Math.max(column.watching || 0, point.watching);
+  }
   const onlineNow = timeline.online_now || { wfc: 0, playing: 0, recharged: 0 };
   return {
     start,
@@ -2049,7 +2066,14 @@ function timelineModel(timeline, now) {
     online,
     onlineStep,
     onlineNow,
-    onlineMost: Math.max(onlineNow.wfc, onlineNow.recharged, ...online.map((point) => Math.max(point.wfc, point.recharged))),
+    spectators,
+    watchingMost: Math.max(0, ...spectators.map((point) => point.watching)),
+    onlineMost: Math.max(
+      onlineNow.wfc,
+      onlineNow.recharged,
+      ...online.map((point) => Math.max(point.wfc, point.recharged)),
+      ...spectators.map((point) => point.watching),
+    ),
     levels,
     current: level,
     most: Math.max(0, ...levels.map(([, value]) => value)),
@@ -2077,13 +2101,13 @@ function stepRuns(points, value, start, now, span, width, y) {
 }
 
 /** A plot's horizontal hairlines and the y-axis labels for `ticks`. */
-function yAxis(ticks, height) {
+function yAxis(ticks, height, format = count) {
   const top = ticks[ticks.length - 1];
   const y = (value) => height - (value / top) * height;
   const labels = h('div', { class: 'tl-y', 'aria-hidden': 'true' });
   const grid = h('div', { class: 'tl-grid', 'aria-hidden': 'true' });
   for (const value of ticks) {
-    const label = h('span', null, count(value));
+    const label = h('span', null, format(value));
     label.style.top = `${y(value)}px`;
     labels.append(label);
     const line = h('span', { class: value === 0 ? 'tl-base' : null });
@@ -2115,6 +2139,11 @@ function timelineChart(timeline, now) {
   for (const run of stepRuns(model.online, (point) => point.recharged, start, now, span, model.onlineStep, py)) {
     players.append(svg('path', { class: 'tl-line', 'data-kind': 'recharged', d: run.line, 'vector-effect': 'non-scaling-stroke' }));
   }
+  // Watching the live streams (the Streams page), dashed: people too, but
+  // not players.
+  for (const run of stepRuns(model.spectators, (point) => point.watching, start, now, span, model.onlineStep, py)) {
+    players.append(svg('path', { class: 'tl-line', 'data-kind': 'watching', d: run.line, 'vector-effect': 'non-scaling-stroke' }));
+  }
   const playerDot = h('span', { class: 'tl-dot', 'data-kind': 'online' });
   playerDot.style.top = `${playerAxis.y(model.onlineNow.wfc)}px`;
   const playerCross = h('span', { class: 'tl-cross' });
@@ -2124,7 +2153,7 @@ function timelineChart(timeline, now) {
     playerAxis.grid,
     h('div', { class: 'tl-clip' }, players),
     playerDot,
-    !model.online.length && h('div', { class: 'tl-none' }, h('span', null, 'No samples yet: the server counts the players online every minute.')),
+    !model.online.length && !model.spectators.length && h('div', { class: 'tl-none' }, h('span', null, 'No samples yet: the server counts the players online every minute.')),
     playerCross,
   );
 
@@ -2227,6 +2256,8 @@ function timelineChart(timeline, now) {
       h('strong', null, 'Players online'),
       h('span', { class: 'sub' }, `${count(model.onlineNow.wfc)} now · ${count(model.onlineMost)} at most`),
       h('span', { class: 'tl-legend' }, h('span', { class: 'tl-key', 'data-kind': 'recharged' }), 'With Recharged open', h('span', { class: 'sub' }, `${count(model.onlineNow.recharged)} now`)),
+      model.spectators.length > 0 &&
+        h('span', { class: 'tl-legend' }, h('span', { class: 'tl-key', 'data-kind': 'watching' }), h('a', { href: '/admin/streams' }, 'Watching streams'), h('span', { class: 'sub' }, `${count(model.watchingMost)} at most`)),
     ),
     h('div', { class: 'tl-row' }, playerAxis.labels, playerPlot),
     h('div', { class: 'tl-head' }, h('span', { class: 'tl-key', 'data-kind': 'matches' }), h('strong', null, 'Matches in progress'), h('span', { class: 'sub' }, `${count(model.current)} now · ${count(model.most)} at most`)),
@@ -2264,6 +2295,7 @@ function timelineChart(timeline, now) {
         column.online && h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': 'online' }), value(column.online.wfc), 'players online at most'),
         column.online && h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': 'recharged' }), value(column.online.recharged), 'with Recharged open'),
         column.online && h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key' }), value(column.online.playing), 'in an online match'),
+        column.watching != null && h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': 'watching' }), value(column.watching), 'watching streams at most'),
         h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': 'matches' }), value(column.peak), 'matches at most'),
         ...PROBLEM_KINDS.map(({ kind, name }) => h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': kind }), value(column.kinds[kind]), name)),
         codes.length > 0 && h('span', { class: 'tl-tip-codes' }, codes.map(([code, times]) => (times > 1 ? `${code} ×${times}` : `${code}`)).join(' · ')),
@@ -2316,7 +2348,7 @@ function timelineChart(timeline, now) {
   show();
 
   // The same numbers without the chart: every half hour with something in it.
-  const rows = columns.filter((column) => column.total || column.peak || column.online?.wfc).reverse();
+  const rows = columns.filter((column) => column.total || column.peak || column.online?.wfc || column.watching).reverse();
   const details = h(
     'details',
     { class: 'tl-table', open: timelineView.table },
@@ -2326,6 +2358,7 @@ function timelineChart(timeline, now) {
         { label: 'From', cell: (c) => `${weekdayDay.format(c.at)} ${hourMinute.format(c.at)}` },
         { label: 'Players at most', num: true, cell: (c) => (c.online ? integer.format(c.online.wfc) : '—') },
         { label: 'Recharged open', num: true, cell: (c) => (c.online ? integer.format(c.online.recharged) : '—') },
+        { label: 'Watching streams', num: true, cell: (c) => (c.watching != null ? integer.format(c.watching) : '—') },
         { label: 'Matches at most', num: true, cell: (c) => integer.format(c.peak) },
         ...PROBLEM_KINDS.map(({ kind, name }) => ({ label: name, num: true, cell: (c) => flagged(c.kinds[kind], kind === 'desync' ? 'serious' : 'warning') })),
         { label: 'Codes', class: 'wrap', cell: (c) => [...c.codes].map(([code, times]) => (times > 1 ? `${code} ×${times}` : `${code}`)).join(', ') },
@@ -2341,7 +2374,7 @@ function timelineChart(timeline, now) {
   return h(
     'section',
     { class: 'card' },
-    h('header', { class: 'card-head' }, h('h2', null, `Last ${hours} hours`), h('p', null, `Players online, the matches Recharged builds reported, and what went wrong, by ${timeline.column_minutes} minutes; your local time`)),
+    h('header', { class: 'card-head' }, h('h2', null, `Last ${hours} hours`), h('p', null, `Players online and those watching streams, the matches Recharged builds reported, and what went wrong, by ${timeline.column_minutes} minutes; your local time`)),
     h('div', { class: 'timeline' }, chart, codeKey, details),
   );
 }
@@ -2547,6 +2580,522 @@ function renderMonitoring(data, now) {
     ),
   ];
 }
+
+// --- Streams -------------------------------------------------------------
+
+// The Streams page's charts: the seats held, and the upload by what it went
+// for, stacked; each series with its color (admin.css).
+const SEAT_SERIES = [
+  { kind: 'spectators', name: 'Spectators', value: (point) => point.spectators, area: true },
+  { kind: 'admins', name: 'Admins watching', value: (point) => point.admins },
+  { kind: 'downloads', name: 'Replays downloading', value: (point) => point.downloads },
+];
+const UPLOAD_SERIES = [
+  { kind: 'live', name: 'Live', value: (point) => point.live },
+  { kind: 'catch-up', name: 'Catching up', value: (point) => point.catch_up },
+  { kind: 'replay', name: 'Replays', value: (point) => point.replay },
+];
+// Each chart's pick and table, across the polls that draw it again.
+const streamViews = {
+  recent: { at: null, focused: false, table: false },
+  history: { at: null, focused: false, table: false },
+};
+
+/** Bytes a second. */
+function rate(value) {
+  return `${bytes(value)}/s`;
+}
+
+/** Ticks for bytes up to `max`, in whole KiB or MiB. */
+function byteTicks(max) {
+  const unit = max >= 1048576 ? 1048576 : 1024;
+  return niceTicks(max / unit).map((value) => value * unit);
+}
+
+/** Labels every `minutes` of local time from `start` to `now`, with a line
+ * in each plot; at midnight the day, when the labels are hours apart. */
+function timeAxis(start, now, minutes, plots) {
+  const span = now - start;
+  const axis = h('div', { class: 'tl-x', 'aria-hidden': 'true' });
+  const tick = new Date(start);
+  tick.setSeconds(0, 0);
+  while (tick.getTime() <= start || (tick.getHours() * 60 + tick.getMinutes()) % minutes) tick.setMinutes(tick.getMinutes() + 1);
+  for (; tick.getTime() < now; tick.setMinutes(tick.getMinutes() + minutes)) {
+    const left = ((tick.getTime() - start) / span) * 100;
+    if (left > 92) break;
+    const midnight = minutes >= 60 && tick.getHours() === 0 && tick.getMinutes() === 0;
+    const label = h('span', null, midnight ? weekdayDay.format(tick) : hourMinute.format(tick));
+    label.style.left = `${left}%`;
+    axis.append(label);
+    for (const plot of plots) {
+      const line = h('span', { class: 'tl-vline', 'aria-hidden': 'true' });
+      line.style.left = `${left}%`;
+      plot.prepend(line);
+    }
+  }
+  axis.append(h('span', { class: 'tl-now' }, 'now'));
+  return axis;
+}
+
+/** A chart of samples from `start` to `now`, each `width` ms wide: plots of
+ * step lines (a plot that says so stacks its series), a crosshair and a
+ * readout for the sample picked, and the samples as a table. */
+function seriesChart({ view, label, points, start, now, width, axisMinutes, plots, when, readout, empty, columns, rowEmpty }) {
+  const span = now - start;
+  const x = (at) => ((at - start) / span) * 100;
+  const rows = [];
+  const plotNodes = [];
+  const crosses = [];
+  for (const plot of plots) {
+    const format = plot.bytes ? rate : count;
+    // A stacked series stands on those before it.
+    const level = (point, index) =>
+      plot.stacked
+        ? plot.series.slice(0, index + 1).reduce((sum, series) => sum + series.value(point), 0)
+        : plot.series[index].value(point);
+    const most = Math.max(0, ...points.map((point) => Math.max(...plot.series.map((_, index) => level(point, index)))));
+    const axis = yAxis(plot.bytes ? byteTicks(most) : niceTicks(most), plot.height, format);
+    const y = (value) => Math.min(plot.height - 1, Math.max(1, axis.y(value))).toFixed(1);
+    const drawing = svg('svg', { viewBox: `0 0 1000 ${plot.height}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+    // The top of a stack first: the series below draw over it.
+    for (let index = plot.series.length - 1; index >= 0; index -= 1) {
+      const series = plot.series[index];
+      for (const run of stepRuns(points, (point) => level(point, index), start, now, span, width, y)) {
+        if (series.area || plot.stacked) {
+          drawing.append(svg('path', { class: 'tl-area', 'data-kind': series.kind, d: run.area.replace('__BASE__', `${plot.height}`) }));
+        }
+        drawing.append(svg('path', { class: 'tl-line', 'data-kind': series.kind, d: run.line, 'vector-effect': 'non-scaling-stroke' }));
+      }
+    }
+    const cross = h('span', { class: 'tl-cross' });
+    crosses.push(cross);
+    const node = h(
+      'div',
+      { class: 'tl-plot', style: { height: `${plot.height}px` } },
+      axis.grid,
+      h('div', { class: 'tl-clip' }, drawing),
+      !points.length && h('div', { class: 'tl-none' }, h('span', null, empty)),
+      cross,
+    );
+    plotNodes.push(node);
+    const latest = points[points.length - 1];
+    rows.push(
+      h(
+        'div',
+        { class: 'tl-head' },
+        h('strong', null, plot.title),
+        plot.series.map((series) =>
+          h('span', { class: 'tl-legend' }, h('span', { class: 'tl-key', 'data-kind': series.kind }), series.name, latest && h('span', { class: 'sub' }, format(series.value(latest)))),
+        ),
+      ),
+      h('div', { class: 'tl-row' }, axis.labels, node),
+    );
+  }
+  const axis = timeAxis(start, now, axisMinutes, plotNodes);
+
+  const tip = h('div', { class: 'tl-tip', 'aria-hidden': 'true' });
+  const chart = h('div', { class: 'tl-chart', tabindex: '0', role: 'group', 'aria-label': label }, rows, h('div', { class: 'tl-row' }, h('span'), axis), tip);
+  const value = (number, format) => h('strong', { class: number ? null : 'zero' }, format(number));
+  const show = () => {
+    const point = points.find((candidate) => candidate.at === view.at);
+    if (!point) {
+      view.at = null;
+      chart.classList.remove('is-picking');
+      return;
+    }
+    chart.classList.add('is-picking');
+    const middle = Math.min(100, Math.max(0, x(point.at + width / 2)));
+    for (const cross of crosses) cross.style.left = `${middle}%`;
+    tip.replaceChildren(
+      h('span', { class: 'tl-tip-when' }, when(point)),
+      ...plots.flatMap((plot) =>
+        plot.series.map((series) =>
+          h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key', 'data-kind': series.kind }), value(series.value(point), plot.bytes ? rate : count), series.name),
+        ),
+      ),
+      ...readout(point).map(([number, text, format]) => h('span', { class: 'tl-tip-row' }, h('span', { class: 'tl-key' }), value(number, format || count), text)),
+    );
+    // Beside the crosshair, on the side with room.
+    tip.style.left = `calc(var(--tl-gutter) + (100% - var(--tl-gutter)) * ${middle / 100})`;
+    tip.dataset.side = middle > 60 ? 'left' : 'right';
+  };
+  const pick = (event) => {
+    const rect = plotNodes[0].getBoundingClientRect();
+    const fraction = (event.clientX - rect.left) / rect.width;
+    const at = start + fraction * span;
+    view.at = fraction < 0 || fraction > 1 ? null : (points.find((point) => point.at <= at && at < point.at + width)?.at ?? null);
+    show();
+  };
+  chart.addEventListener('pointermove', pick);
+  chart.addEventListener('pointerdown', pick);
+  chart.addEventListener('pointerleave', () => {
+    if (view.focused) return;
+    view.at = null;
+    show();
+  });
+  chart.addEventListener('keydown', (event) => {
+    if (!points.length) return;
+    const index = points.findIndex((point) => point.at === view.at);
+    const last = points.length - 1;
+    const moves = { ArrowLeft: Math.max(0, index - 1), ArrowRight: index < 0 ? last : Math.min(last, index + 1), Home: 0, End: last };
+    if (event.key === 'Escape') view.at = null;
+    else if (event.key in moves) view.at = points[moves[event.key]].at;
+    else return;
+    event.preventDefault();
+    show();
+  });
+  chart.addEventListener('focus', () => {
+    view.focused = true;
+    if (view.at == null && points.length) view.at = points[points.length - 1].at;
+    show();
+  });
+  // A poll replaces the chart: only a blur that leaves it in the page is
+  // the reader moving on.
+  chart.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (!chart.isConnected || document.activeElement === chart) return;
+      view.focused = false;
+      view.at = null;
+      show();
+    });
+  });
+  if (view.focused) queueMicrotask(() => chart.isConnected && chart.focus({ preventScroll: true }));
+  show();
+
+  // The same numbers without the chart: the samples with something in them.
+  const details = h(
+    'details',
+    { class: 'tl-table', open: view.table },
+    h('summary', null, 'Show as a table'),
+    table(
+      columns,
+      points.filter((point) => plots.some((plot) => plot.series.some((series) => series.value(point))) || readout(point).some(([number]) => number)).reverse(),
+      rowEmpty,
+    ),
+  );
+  details.addEventListener('toggle', () => {
+    view.table = details.open;
+  });
+  return h('div', { class: 'timeline wide-axis' }, chart, details);
+}
+
+/** The plots of both Streams charts: seats and upload. */
+function streamPlots(seats, upload) {
+  return [
+    { title: seats, height: 80, series: SEAT_SERIES },
+    { title: upload, height: 80, bytes: true, stacked: true, series: UPLOAD_SERIES },
+  ];
+}
+
+/** A live stream watched now: what it is, from what its spectators see. */
+function watchedStream(row) {
+  const info = row.info;
+  const versus = (home, away) => `${(home && home.name) || 'Not drawn yet'} vs ${(away && away.name) || 'not drawn yet'}`;
+  if (row.kind === 'match') {
+    return [
+      h('a', { href: `/admin/matches/${row.id}` }, `Match ${row.id}`),
+      h('span', { class: 'sub' }, info ? versus(info.home, info.away) : 'Not in the database'),
+    ];
+  }
+  return [
+    h('span', null, `Set ${row.id}`),
+    h('span', { class: 'sub' }, info ? `${info.tournament.name} · ${versus(info.home, info.away)}` : 'Not in the database'),
+  ];
+}
+
+function watchedGames(row) {
+  const games = (row.info && row.info.games) || [];
+  if (!games.length) return h('span', { class: 'sub' }, 'None over yet');
+  return games.map((game) => `${game.score.home}–${game.score.away}`).join(' · ');
+}
+
+function renderStreams(data, now) {
+  // Database down: the controls keep what they last showed.
+  if (!data.content) return [unreachable(data.error)];
+  const sent = data.content.streams;
+  streamControls.load(sent, data.viewer.owner);
+  if (!sent) {
+    return [banner({ level: 'pending', title: 'No streams on this server', detail: 'It keeps no replays (REPLAYS is off), so its games do not stream.' })];
+  }
+  const { limits } = sent;
+  const every = sent.every_seconds * 1000;
+  // A point counts the seconds before it.
+  const recent = sent.recent.map((point) => ({ ...point, at: Date.parse(point.at) - every }));
+  const columnWidth = sent.history_minutes * 60000;
+  const history = sent.history.map((column) => ({ ...column, at: Date.parse(column.at) }));
+  const last = recent[recent.length - 1];
+  const sum = (field) => recent.reduce((total, point) => total + point[field], 0);
+  const seatsIn =
+    limits.total == null
+      ? `${plural(sent.taken, 'seat', 'seats')} taken · no limit in all`
+      : `${count(sent.taken)} of ${plural(limits.total, 'seat', 'seats')} taken`;
+  const upload = last ? last.live + last.catch_up + last.replay : 0;
+  const recentStart = now - 15 * 60000;
+  const historyStart = now - sent.history_hours * 3600000;
+
+  return [
+    h(
+      'section',
+      { class: 'tiles', 'aria-label': 'Now' },
+      tile('Spectators', count(sent.now.spectators), `${seatsIn} · ${plural(sent.now.admins, 'admin', 'admins')} watching too`),
+      tile('Replays downloading', count(sent.now.downloads), 'Each takes a seat in all'),
+      tile('Upload', last ? rate(upload) : '—', last ? `Live ${rate(last.live)} · catching up ${rate(last.catch_up)} · replays ${rate(last.replay)}` : 'No sample yet'),
+      tile('Games held', count(sent.games), `${count(sent.streaming)} under way · ${bytes(sent.held)} in memory`),
+      tile('Joined lately', count(sum('joins')), `Last 15 minutes · ${count(sum('refused'))} turned away · ${count(sum('ended'))} ended by an owner`),
+    ),
+    card(
+      'Watched now',
+      'The live streams someone watches, the most watched first',
+      table(
+        [
+          { label: 'Stream', cell: watchedStream },
+          { label: 'Games', class: 'wrap', cell: watchedGames },
+          {
+            label: 'Spectators',
+            num: true,
+            cell: (row) => [
+              limits.per_stream == null ? integer.format(row.spectators) : `${integer.format(row.spectators)} / ${integer.format(limits.per_stream)}`,
+              row.full && h('span', { class: 'sub' }, badge('warning', 'Full')),
+            ],
+          },
+          { label: 'Admins', num: true, cell: (row) => integer.format(row.admins) },
+        ],
+        sent.watched,
+        sent.stopped ? 'Nobody watches: the live streams are stopped.' : 'Nobody watches a live stream now.',
+      ),
+    ),
+    h(
+      'section',
+      { class: 'card' },
+      h('header', { class: 'card-head' }, h('h2', null, 'Last 15 minutes'), h('p', null, `A sample every ${sent.every_seconds} seconds: the most seats held in it, and the upload; your local time`)),
+      seriesChart({
+        view: streamViews.recent,
+        label: `Last 15 minutes: ${count(sent.now.spectators)} spectators now, uploading ${last ? rate(upload) : 'nothing yet'}. Arrow keys step through the samples; the table below lists them.`,
+        points: recent,
+        start: recentStart,
+        now,
+        width: every,
+        axisMinutes: 5,
+        plots: streamPlots('Seats held', 'Upload'),
+        when: (point) => `${clock.format(point.at)}–${clock.format(point.at + every)}`,
+        readout: (point) => [
+          [point.joins, 'joined'],
+          [point.refused, 'turned away'],
+          [point.ended, 'ended by an owner'],
+          [point.replays, 'replays begun'],
+          [point.games, 'games held'],
+        ],
+        empty: 'No sample yet: the server takes one every few seconds.',
+        columns: [
+          { label: 'At', cell: (point) => clock.format(point.at + every) },
+          { label: 'Spectators', num: true, cell: (point) => integer.format(point.spectators) },
+          { label: 'Admins', num: true, cell: (point) => integer.format(point.admins) },
+          { label: 'Downloads', num: true, cell: (point) => integer.format(point.downloads) },
+          { label: 'Live', num: true, cell: (point) => rate(point.live) },
+          { label: 'Catching up', num: true, cell: (point) => rate(point.catch_up) },
+          { label: 'Replays', num: true, cell: (point) => rate(point.replay) },
+          { label: 'Joined', num: true, cell: (point) => integer.format(point.joins) },
+          { label: 'Turned away', num: true, cell: (point) => integer.format(point.refused) },
+          { label: 'Ended', num: true, cell: (point) => integer.format(point.ended) },
+          { label: 'Games', num: true, cell: (point) => integer.format(point.games) },
+        ],
+        rowEmpty: 'Nothing streamed in the last 15 minutes.',
+      }),
+    ),
+    h(
+      'section',
+      { class: 'card' },
+      h(
+        'header',
+        { class: 'card-head' },
+        h('h2', null, `Last ${sent.history_hours} hours`),
+        h('p', null, `By ${sent.history_minutes} minutes, every server added up: the most seats held in a minute, and the upload on average; your local time`),
+      ),
+      seriesChart({
+        view: streamViews.history,
+        label: `Last ${sent.history_hours} hours of streams. Arrow keys step through the columns; the table below lists them.`,
+        points: history,
+        start: historyStart,
+        now,
+        width: columnWidth,
+        axisMinutes: 360,
+        plots: streamPlots('Seats held at most', 'Upload on average'),
+        when: (column) => `${weekdayDay.format(column.at)} ${hourMinute.format(column.at)}–${hourMinute.format(column.at + columnWidth)}`,
+        readout: (column) => [
+          [column.joins, 'joined'],
+          [column.refused, 'turned away'],
+          [column.ended, 'ended by an owner'],
+          [column.replays, 'replays begun'],
+          [column.games, 'games held at most'],
+        ],
+        empty: 'No samples yet: the server keeps one every minute.',
+        columns: [
+          { label: 'From', cell: (column) => `${weekdayDay.format(column.at)} ${hourMinute.format(column.at)}` },
+          { label: 'Spectators', num: true, cell: (column) => integer.format(column.spectators) },
+          { label: 'Admins', num: true, cell: (column) => integer.format(column.admins) },
+          { label: 'Downloads', num: true, cell: (column) => integer.format(column.downloads) },
+          { label: 'Upload', num: true, cell: (column) => rate(column.live + column.catch_up + column.replay) },
+          { label: 'Joined', num: true, cell: (column) => integer.format(column.joins) },
+          { label: 'Turned away', num: true, cell: (column) => flagged(column.refused, 'warning') },
+          { label: 'Ended', num: true, cell: (column) => integer.format(column.ended) },
+          { label: 'Replays', num: true, cell: (column) => integer.format(column.replays) },
+          { label: 'Games', num: true, cell: (column) => integer.format(column.games) },
+        ],
+        rowEmpty: `Nothing streamed in the last ${sent.history_hours} hours.`,
+      }),
+    ),
+  ];
+}
+
+/** The Streams page's controls (docs/reports.md, "Streams"): the switch
+ * that stops every live stream, and the limits. Like the launcher's message,
+ * the card stays out of the polled page so typing survives each refresh.
+ * Owners change them; the other admins see them. None on a server without
+ * replays, whose games do not stream. */
+const streamControls = {
+  node: null,
+  state: null,
+  owner: false,
+  busy: false,
+  refill: false, // The fields take the limits of the next poll.
+
+  load(state, owner) {
+    if (!state) {
+      if (this.node) this.node.remove();
+      this.node = null;
+      return;
+    }
+    this.owner = owner;
+    if (!this.node) this.build(state);
+    this.state = state;
+    if (this.refill) {
+      this.fill(state.limits);
+      this.refill = false;
+    }
+    this.show();
+  },
+
+  build(state) {
+    this.inputs = {};
+    const limit = (key, least, most, label, about) => {
+      const input = h('input', { type: 'number', min: String(least), max: String(most), step: '1', placeholder: 'no limit', disabled: !this.owner });
+      this.inputs[key] = input;
+      return h('label', { class: 'editor-field' }, h('span', null, label), input, h('small', null, about));
+    };
+    const fields = [
+      limit('per_stream', 0, state.most_seats, 'Seats a game', 'Spectators of one match or tournament set. 0: only admins watch.'),
+      limit('total', 0, state.most_seats, 'Seats in all', 'Every stream together, replays downloaded too: what the server sends at most.'),
+      limit('per_address', 1, state.most_seats, 'Streams an address', 'Live streams one address watches at once (an IPv6 address with its /64).'),
+      limit('catch_up_kib', 1, state.most_kib, 'Catch-up speed (KiB/s)', 'Spectators who catch up with a game and replays, all together. The live edge never waits.'),
+    ];
+    this.fill(state.limits);
+    this.trim = h('input', { type: 'checkbox' });
+    this.saveButton = h('button', { class: 'button primary', type: 'submit' }, 'Save');
+    this.saveStatus = h('span', { class: 'editor-status', role: 'status' });
+    this.stopButton = h('button', { type: 'button', onclick: () => this.stop(!this.state.stopped) });
+    this.stopStatus = h('span', { class: 'editor-status', role: 'status' });
+    this.stopAbout = h('p');
+    this.badge = h('span');
+    this.limitsShown = h('p', { class: 'editor-note' });
+    this.node = h(
+      'section',
+      { class: 'card stream-controls' },
+      h('header', { class: 'card-head' }, h('h2', null, 'Live streams'), this.badge),
+      h(
+        'div',
+        { class: 'operation' },
+        h(
+          'p',
+          null,
+          "Anyone may watch the RANKED matches and tournament sets on the launcher's Live page. Each spectator takes a seat while they watch, and so does each replay downloaded; when the seats are taken, the next is turned away until one leaves. Admins watching from here take a seat that is counted but never refused.",
+        ),
+        this.stopAbout,
+        h('div', { class: 'editor-actions' }, this.stopButton, this.stopStatus),
+      ),
+      h(
+        'form',
+        { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
+        h('div', { class: 'editor-row' }, fields),
+        this.limitsShown,
+        this.owner && h('label', { class: 'editor-check' }, this.trim, h('span', null, 'Apply now: the newest live streams over the new limits end (their spectators do not reconnect)')),
+        this.owner && h('div', { class: 'editor-actions' }, this.saveButton, this.saveStatus),
+      ),
+    );
+    document.getElementById('body').before(this.node);
+  },
+
+  /** `limits` into the fields. */
+  fill(limits) {
+    for (const [key, input] of Object.entries(this.inputs)) input.value = limits[key] ?? '';
+  },
+
+  show() {
+    const { stopped, switched, limits, set } = this.state;
+    this.badge.replaceChildren(stopped ? badge('critical', 'Stopped') : badge('good', 'Running'));
+    const by = switched ? ` by ${switched.changed_by}, ${dateTime.format(new Date(switched.changed_at))}` : '';
+    this.stopAbout.textContent = stopped
+      ? `Stopped${by}: every spectator but an admin is turned away, across restarts, until an owner lets the streams go on.`
+      : 'The stop ends every live stream at once, the admins’ too, and turns away every spectator but an admin, across restarts, until an owner lets the streams go on. Replays being downloaded finish.';
+    this.stopButton.className = stopped ? 'button primary' : 'button destroy';
+    this.stopButton.textContent = stopped ? 'Let the streams go on' : 'Stop every live stream';
+    this.stopButton.disabled = this.busy;
+    this.stopButton.hidden = !this.owner;
+    const seats = (limit) => (limit == null ? 'no limit' : count(limit));
+    const speed = limits.catch_up_kib == null ? 'no limit' : `${count(limits.catch_up_kib)} KiB/s`;
+    const how = set ? `Set by ${set.changed_by}, ${dateTime.format(new Date(set.changed_at))}.` : 'No limit set yet.';
+    this.limitsShown.textContent = `In force: a game ${seats(limits.per_stream)} · in all ${seats(limits.total)} · an address ${seats(limits.per_address)} · catching up ${speed}. ${how} An empty field is no limit.`;
+    this.saveButton.disabled = this.busy;
+  },
+
+  say(status, text, tone) {
+    status.textContent = text;
+    status.dataset.tone = tone || '';
+  },
+
+  async stop(enabled) {
+    const ask = enabled
+      ? 'Stop every live stream now? Every spectator is cut off, the admins too, and only admins may watch until an owner lets the streams go on, across restarts.'
+      : 'Let the streams go on? Anyone may watch again, within the limits.';
+    if (!window.confirm(ask)) return;
+    this.busy = true;
+    this.say(this.stopStatus, enabled ? 'Stopping…' : 'Letting them go on…');
+    this.show();
+    try {
+      const answer = await send('PUT', '/admin/api/streams/stop', { enabled });
+      this.state.stopped = enabled;
+      this.say(this.stopStatus, enabled ? `Stopped: ${plural(answer.ended, 'live stream', 'live streams')} ended.` : 'The streams go on.', 'good');
+    } catch (error) {
+      this.say(this.stopStatus, error.message, 'critical');
+    }
+    this.busy = false;
+    this.show();
+    poll();
+  },
+
+  async save() {
+    const form = { trim: this.trim.checked };
+    for (const [key, input] of Object.entries(this.inputs)) form[key] = input.value === '' ? null : Number(input.value);
+    if (form.trim && !window.confirm('End the newest live streams over the new limits now? Their spectators do not reconnect.')) return;
+    this.busy = true;
+    this.say(this.saveStatus, 'Saving…');
+    this.show();
+    try {
+      const answer = await send('PUT', '/admin/api/streams/limits', form);
+      this.trim.checked = false;
+      this.refill = true;
+      this.say(
+        this.saveStatus,
+        form.trim ? `Saved: ${plural(answer.ended, 'live stream', 'live streams')} over them ended.` : 'Saved: the next spectator gets a seat by them.',
+        'good',
+      );
+    } catch (error) {
+      this.say(this.saveStatus, error.message, 'critical');
+    }
+    this.busy = false;
+    this.show();
+    poll();
+  },
+};
 
 // --- Leaderboards --------------------------------------------------------
 
@@ -4882,10 +5431,9 @@ function renderSettings(data) {
   if (!data.content) return [unreachable(data.error)];
   const settings = data.content;
   launcherMessage.load(settings.launcher_message);
-  streamSeats.load(settings.stream_seats);
   const body = [testSignInCard(settings.test_sign_in), mariostrikersReportsCard(settings.mariostrikers_reports)];
   if (Object.values(settings).every((setting) => setting == null)) {
-    body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles and keeps no replays: it has no launcher message, seats or switches.' }));
+    body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles: it has no launcher message or switches.' }));
   }
   return body;
 }
@@ -5152,103 +5700,6 @@ const launcherMessage = {
       this.say('Removed.', 'good');
     } catch (error) {
       this.say(error.message, 'critical');
-    }
-    this.busy = false;
-    this.show();
-  },
-};
-
-/** The spectators' seats of the launcher's Live page (docs/reports.md,
- * "Seats"): how many may watch one game, all games together and from one
- * address. They take effect at once, for the next spectator. Like the
- * launcher's message, the card stays out of the polled page so typing
- * survives each refresh. None on a server without replays, whose games do
- * not stream. */
-const streamSeats = {
-  node: null,
-  state: null,
-  busy: false,
-
-  load(state) {
-    if (!state) {
-      if (this.node) this.node.remove();
-      this.node = null;
-      return;
-    }
-    if (!this.node) this.build(state);
-    this.state = state;
-    this.show();
-  },
-
-  build(state) {
-    const limit = (least, label, about) => {
-      const input = h('input', { type: 'number', min: String(least), max: String(state.most), step: '1', placeholder: 'no limit' });
-      return [input, h('label', { class: 'editor-field' }, h('span', null, label), input, h('small', null, about))];
-    };
-    const [perStream, perStreamField] = limit(0, 'Seats a game', 'Spectators of one match or tournament set. 0: only admins watch.');
-    const [total, totalField] = limit(0, 'Seats in all', 'Spectators of every game together, what the server sends at most.');
-    const [perAddress, perAddressField] = limit(1, 'Streams an address', 'Games one address watches at once (an IPv6 address with its /64).');
-    this.inputs = { per_stream: perStream, total, per_address: perAddress };
-    this.fill(state.limits);
-    this.saveButton = h('button', { class: 'button primary', type: 'submit' }, 'Save');
-    this.status = h('span', { class: 'editor-status', role: 'status' });
-    this.badge = h('span');
-    this.shown = h('p', { class: 'message-meta' });
-    this.node = h(
-      'section',
-      { class: 'card' },
-      h('header', { class: 'card-head' }, h('h2', null, 'Live streams'), this.badge),
-      h(
-        'div',
-        { class: 'operation' },
-        h('p', null, "Anyone may watch the RANKED matches and tournament sets that the launcher's Live page lists, and each spectator takes a seat while they watch. When the seats are taken, the next spectator is turned away until one leaves. Watching from the dashboard takes no seat."),
-        h('p', null, 'An empty field is no limit. One address that opens the same game again takes over its own seat.'),
-        this.shown,
-      ),
-      h(
-        'form',
-        { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
-        h('div', { class: 'editor-row' }, perStreamField, totalField, perAddressField),
-        h('div', { class: 'editor-actions' }, this.saveButton, this.status),
-      ),
-    );
-    document.getElementById('body').before(this.node);
-  },
-
-  /** `limits` into the fields. */
-  fill(limits) {
-    for (const [key, input] of Object.entries(this.inputs)) input.value = limits[key] ?? '';
-  },
-
-  show() {
-    const { limits, set, taken } = this.state;
-    const limited = Object.values(limits).some((limit) => limit != null);
-    this.badge.replaceChildren(badge(limited ? 'accent' : null, limited ? 'Limited' : 'No limit'));
-    const seats = (limit) => (limit == null ? 'no limit' : count(limit));
-    const how = set
-      ? `Set by ${set.changed_by}, ${dateTime.format(new Date(set.changed_at))}.`
-      : 'No limit set yet.';
-    this.shown.textContent = `${count(taken)} ${taken === 1 ? 'seat' : 'seats'} taken now · a game: ${seats(limits.per_stream)} · in all: ${seats(limits.total)} · an address: ${seats(limits.per_address)}. ${how}`;
-    this.saveButton.disabled = this.busy;
-  },
-
-  async save() {
-    const limits = {};
-    for (const [key, input] of Object.entries(this.inputs)) {
-      limits[key] = input.value === '' ? null : Number(input.value);
-    }
-    this.busy = true;
-    this.status.textContent = 'Saving…';
-    this.status.dataset.tone = '';
-    this.show();
-    try {
-      this.state = await send('PUT', '/admin/api/settings/stream-seats', limits);
-      this.fill(this.state.limits);
-      this.status.textContent = 'Saved: the next spectator gets a seat by them.';
-      this.status.dataset.tone = 'good';
-    } catch (error) {
-      this.status.textContent = error.message;
-      this.status.dataset.tone = 'critical';
     }
     this.busy = false;
     this.show();

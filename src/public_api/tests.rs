@@ -12,6 +12,7 @@ use crate::{
     admin::Games,
     api_keys::{NewKey, Revoked},
     replays::{self, tests::replay},
+    streams::SeatLimits,
 };
 
 #[test]
@@ -180,6 +181,8 @@ struct Api {
     app: Router,
     pool: PgPool,
     folder: Folder,
+    /// With replays.
+    streams: Option<Arc<Streams>>,
 }
 
 impl Api {
@@ -191,10 +194,16 @@ impl Api {
                 dir: folder.0.clone(),
             }))
         });
+        let streams = keeps_replays.then(Arc::<Streams>::default);
         let countries = Countries::fixed(&[(CLIENT.parse().unwrap(), "CH")]);
-        let app = router(pool.clone(), kept, Arc::new(countries))
+        let app = router(pool.clone(), kept, streams.clone(), Arc::new(countries))
             .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-        Self { app, pool, folder }
+        Self {
+            app,
+            pool,
+            folder,
+            streams,
+        }
     }
 
     /// A request through the proxy, over HTTPS, with `key`.
@@ -417,13 +426,62 @@ async fn a_key_lists_and_downloads_the_last_weeks_ranked_replays_only(pool: PgPo
 }
 
 #[sqlx::test]
+async fn a_download_holds_a_seat_of_the_streams(pool: PgPool) {
+    let api = Api::new(pool.clone(), true);
+    let games = Games::new(pool.clone()).await;
+    let ranked = played(&games, 100, "ranked", 1).await;
+    let file = replay("1.2.3", 900, b"first");
+    api.keep(ranked, 1, &file, time::Duration::hours(1)).await;
+    let (key, _) = api.key(vec![Action::Replays]).await;
+    let streams = api.streams.clone().unwrap();
+    let uri = format!("/api/public/v1/replays/{ranked}/1");
+
+    // Its length known, and the seat free again once it went.
+    let (status, headers, body) = api.send(Api::request(&uri, Some(&key))).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, file.len()));
+    assert_eq!(headers[header::CONTENT_LENGTH], file.len().to_string());
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(streams.seats.counts().downloads, 0);
+
+    // The server's seats taken: later.
+    streams.apply_limits(SeatLimits {
+        total: Some(0),
+        ..SeatLimits::default()
+    });
+    let (status, headers, body) = api.send(Api::request(&uri, Some(&key))).await;
+    let refused: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("server_busy"))
+    );
+    assert_eq!(headers[header::RETRY_AFTER], "30");
+
+    // An owner stopped the streams: later still.
+    streams.apply_limits(SeatLimits::default());
+    streams.seats.set_paused(true);
+    let (status, headers, body) = api.send(Api::request(&uri, Some(&key))).await;
+    let refused: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("streams_stopped"))
+    );
+    assert_eq!(headers[header::RETRY_AFTER], "300");
+    // Unchanged files are still answered.
+    let etag = format!(r#""{}""#, hex(&sha2::Sha256::digest(&file)));
+    let (status, _, _) = api
+        .send(Api::request(&uri, Some(&key)).header(header::IF_NONE_MATCH, &etag))
+        .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+}
+
+#[sqlx::test]
 async fn a_key_is_refused_over_http_without_its_action_or_once_revoked(pool: PgPool) {
     let api = Api::new(pool.clone(), true);
     let (key, id) = api.key(vec![Action::Replays]).await;
     const LIST: &str = "/api/public/v1/replays";
 
     // Plain HTTP: straight to the server, or through a proxy that says so.
-    let direct = router(pool.clone(), None, Arc::default()).layer(MockConnectInfo(
+    let direct = router(pool.clone(), None, None, Arc::default()).layer(MockConnectInfo(
         SocketAddr::from(([198, 51, 100, 9], 40000)),
     ));
     let response = direct

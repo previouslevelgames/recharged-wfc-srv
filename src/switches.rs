@@ -1,6 +1,6 @@
-//! Settings an owner switches on the admin dashboard's Settings page. They
-//! live in the database, so they survive restarts and updates; until an owner
-//! switches one, the environment's value stands.
+//! Settings an owner switches on the admin dashboard (the Settings page, the
+//! Streams page's stop). They live in the database, so they survive restarts and
+//! updates; until an owner switches one, the environment's value stands.
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -12,6 +12,9 @@ pub const TEST_SIGN_IN: &str = "test_sign_in";
 /// "mariostrikers.gg"): off until an owner switches it on, and only for
 /// matches that ended since.
 pub const MARIOSTRIKERS_REPORTS: &str = "mariostrikers_reports";
+/// The live streams stopped (docs/reports.md, "Streams"): set on the
+/// dashboard's Streams page, off until an owner stops them.
+pub const STREAMS_PAUSED: &str = "streams_paused";
 
 /// How an owner last set a switch.
 #[derive(Clone, Debug, PartialEq, Serialize)]

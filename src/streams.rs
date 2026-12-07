@@ -12,6 +12,15 @@
 //! Nothing here touches the match: the games send from a thread of their own,
 //! at the lowest priority, and the server only keeps the bytes for a while and
 //! passes them on.
+//!
+//! The spectators of a game share what the server holds of it (docs/reports.md,
+//! "Streams"): its bytes in pages of [`PAGE`], each a frame made once and sent
+//! as it is to everyone who catches up, and the database's answers about the
+//! match or set ([`shared`]). At the game's live edge, what came in [`FLUSH`]
+//! goes in one frame; a spectator who catches up takes the upload at the
+//! owner's catch-up speed, which all of them share ([`pace`]), and so do the
+//! replays sent. The seats ([`seats`]) and the meter ([`meter`]) make the
+//! dashboard's Streams page.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -28,7 +37,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::sync::watch;
+use tokio::{sync::watch, time::MissedTickBehavior};
 use tracing::warn;
 
 use crate::{
@@ -36,11 +45,21 @@ use crate::{
     replays::Replays,
 };
 
+mod meter;
+mod pace;
 mod seats;
-pub(crate) use seats::{
-    MOST_SEATS, NoSeat, Seat, SeatLimits, Seats, SetLimits, Watched, store as store_seat_limits,
-    stored as stored_seat_limits,
+mod shared;
+use meter::Meter;
+pub(crate) use meter::{
+    Column, EVERY as METER_EVERY, HISTORY_HOURS, HISTORY_MINUTES, Point, Sent,
+    history as stream_history,
 };
+use pace::Pacer;
+pub(crate) use seats::{
+    Counts, Holder, MOST_KIB, MOST_SEATS, NoSeat, Seat, SeatLimits, Seats, SetLimits, Watched,
+    store as store_seat_limits, stored as stored_seat_limits,
+};
+use shared::Shared;
 
 /// A game's stream at most: an hour of a match of four machines fits.
 pub const MAX_GAME_BYTES: usize = 8 * 1024 * 1024;
@@ -62,6 +81,20 @@ const SET_TICKET: &[u8] = b"tournament set\0";
 /// for anyone: its holder takes a seat ([`Seats`]), an admin's does not.
 const PUBLIC_TICKET: &[u8] = b"live list\0";
 const PUBLIC_SET_TICKET: &[u8] = b"live list set\0";
+/// A game's bytes are held in pages of this many: each whole page is one
+/// frame, made once.
+const PAGE: usize = 64 * 1024;
+/// A frame of more of a game's bytes than this is for a spectator who
+/// catches up: it waits for the catch-up speed. Less is the live edge (a
+/// game sends about half a KiB a second).
+const CATCH_UP_FROM: usize = 16 * 1024;
+/// At a game's live edge, what came within this goes in one frame (the
+/// games send every 100 ms; Recharged keeps two seconds in hand).
+const FLUSH: Duration = Duration::from_millis(250);
+/// The database's answers the spectators share: whether a match is still
+/// played, a set and its matches, and what Recharged shows over the game.
+const SHARED_FOR: Duration = KEEPALIVE;
+const INFO_FOR: Duration = Duration::from_secs(2);
 
 /// What a spectator's stream is made of: frames of a kind byte, a
 /// little-endian length (u32) and that many bytes.
@@ -91,6 +124,10 @@ pub const MAX_SKIPS: usize = 512;
 /// are in it): the game's whole stream.
 pub const FRAME_REPLAY: u8 = 5;
 
+/// What a match's or set's spectators are shown over it (`/info`), as the
+/// database last told: none when there is no such match or set.
+pub(crate) type Info = Option<Arc<serde_json::Value>>;
+
 /// The live games and the key of the watch tickets.
 pub(crate) struct Streams {
     key: [u8; 32],
@@ -98,8 +135,17 @@ pub(crate) struct Streams {
     total: AtomicUsize,
     /// Bumped whenever a game starts, for spectators waiting for one.
     started: watch::Sender<u64>,
-    /// The seats of the spectators who came by the Live page.
+    /// The seats of the streams sent.
     pub seats: Arc<Seats>,
+    /// What the streams send.
+    pub meter: Meter,
+    pacer: Pacer,
+    /// A match's state in `online_matches`.
+    match_states: Shared<i64, Option<String>>,
+    /// A set and its players' matches.
+    set_looks: Shared<i64, (Option<WatchedSet>, Vec<SetMatch>)>,
+    /// What `/info` answers.
+    pub infos: Shared<Watched, Info>,
 }
 
 /// One game's stream as the server holds it.
@@ -109,12 +155,72 @@ pub(crate) struct LiveGame {
 }
 
 struct GameState {
-    bytes: Vec<u8>,
+    /// The whole pages, each the [`FRAME_DATA`] that sends it.
+    pages: Vec<Bytes>,
+    /// The page being filled.
+    open: Vec<u8>,
     complete: bool,
     touched: Instant,
     /// The parts of cutscenes skipped, in the order the sides said so: each
     /// part once (its number, when).
     skips: Vec<(u16, u16)>,
+}
+
+impl GameState {
+    fn new() -> Self {
+        Self {
+            pages: Vec::new(),
+            open: Vec::new(),
+            complete: false,
+            touched: Instant::now(),
+            skips: Vec::new(),
+        }
+    }
+
+    /// The game's bytes the server has.
+    fn len(&self) -> usize {
+        self.pages.len() * PAGE + self.open.len()
+    }
+
+    fn append(&mut self, mut data: &[u8]) {
+        while !data.is_empty() {
+            let (now, rest) = data.split_at((PAGE - self.open.len()).min(data.len()));
+            self.open.extend_from_slice(now);
+            data = rest;
+            if self.open.len() == PAGE {
+                self.pages.push(frame(FRAME_DATA, &self.open));
+                self.open.clear();
+            }
+        }
+    }
+
+    /// The frame of the bytes from `sent` on, and how many it sends: the rest
+    /// of the page `sent` is in (a whole page as it is); none when none came.
+    fn read(&self, sent: usize) -> Option<(Bytes, usize)> {
+        let (page, offset) = (sent / PAGE, sent % PAGE);
+        if let Some(whole) = self.pages.get(page) {
+            if offset == 0 {
+                return Some((whole.clone(), PAGE));
+            }
+            return Some((frame(FRAME_DATA, &whole[5 + offset..]), PAGE - offset));
+        }
+        if page > self.pages.len() {
+            return None;
+        }
+        let rest = self.open.get(offset..).filter(|rest| !rest.is_empty())?;
+        Some((frame(FRAME_DATA, rest), rest.len()))
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes: Vec<u8> = self
+            .pages
+            .iter()
+            .flat_map(|page| page[5..].iter().copied())
+            .collect();
+        bytes.extend_from_slice(&self.open);
+        bytes
+    }
 }
 
 /// Why bytes a game sent were not taken.
@@ -134,6 +240,11 @@ impl Default for Streams {
             total: AtomicUsize::new(0),
             started: watch::Sender::new(0),
             seats: Arc::default(),
+            meter: Meter::default(),
+            pacer: Pacer::default(),
+            match_states: Shared::new(SHARED_FOR),
+            set_looks: Shared::new(SHARED_FOR),
+            infos: Shared::new(INFO_FOR),
         }
     }
 }
@@ -151,7 +262,7 @@ impl Streams {
     ) -> Result<(), Refused> {
         let live = self.game_or_start(match_id, game);
         let mut state = live.state.lock().unwrap();
-        let have = state.bytes.len();
+        let have = state.len();
         if offset > have {
             return Err(Refused::Gap(have));
         }
@@ -164,7 +275,7 @@ impl Streams {
         if end > MAX_GAME_BYTES || self.total.load(Ordering::Relaxed) + new > MAX_TOTAL_BYTES {
             return Err(Refused::TooBig);
         }
-        state.bytes.extend_from_slice(&data[have - offset..]);
+        state.append(&data[have - offset..]);
         self.total.fetch_add(new, Ordering::Relaxed);
         drop(state);
         live.changed.send_modify(|count| *count += 1);
@@ -224,6 +335,21 @@ impl Streams {
         (!complete).then_some(game)
     }
 
+    /// The games the server holds the streams of (the last [`KEPT_FOR`]),
+    /// those of them not over yet, and the bytes of all.
+    pub fn held(&self) -> (u32, u32, usize) {
+        let games = self.games.lock().unwrap();
+        let streaming = games
+            .values()
+            .filter(|live| !live.state.lock().unwrap().complete)
+            .count();
+        (
+            games.len() as u32,
+            streaming as u32,
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+
     /// The latest game of `match_id` the server holds.
     fn latest(&self, match_id: i64) -> Option<i32> {
         self.games
@@ -263,12 +389,7 @@ impl Streams {
         // Only as a game starts: the games' bytes come many times a second.
         self.forget_stale(&mut games);
         let live = Arc::new(LiveGame {
-            state: Mutex::new(GameState {
-                bytes: Vec::new(),
-                complete: false,
-                touched: Instant::now(),
-                skips: Vec::new(),
-            }),
+            state: Mutex::new(GameState::new()),
             changed: watch::Sender::new(0),
         });
         games.insert((match_id, game), live.clone());
@@ -283,10 +404,78 @@ impl Streams {
             let state = live.state.lock().unwrap();
             let keep = state.touched.elapsed() < KEPT_FOR;
             if !keep {
-                self.total.fetch_sub(state.bytes.len(), Ordering::Relaxed);
+                self.total.fetch_sub(state.len(), Ordering::Relaxed);
             }
             keep
         });
+    }
+
+    /// Forgets the database's answers the spectators share: a test that
+    /// changed the database sees it at once.
+    #[cfg(test)]
+    pub fn forget_shared(&self) {
+        self.match_states.forget();
+        self.set_looks.forget();
+        self.infos.forget();
+    }
+
+    /// From now on: the seats' limits and the catch-up speed.
+    pub fn apply_limits(&self, limits: SeatLimits) {
+        self.seats.set_limits(limits);
+        self.pacer.set_rate(limits.catch_up_kib);
+    }
+
+    /// The meter's point of now; the minute it ends, once the next began
+    /// (to be kept).
+    fn tick(&self) -> Option<meter::Minute> {
+        let (_, streaming, bytes) = self.held();
+        self.meter.tick(self.seats.tally(), streaming, bytes)
+    }
+
+    /// Meters the streams every [`meter::EVERY`] and keeps a sample of
+    /// this server's every minute, for as long as the server runs; a sample
+    /// that fails is skipped.
+    pub async fn run_meter(
+        self: Arc<Self>,
+        pool: PgPool,
+        server: &'static str,
+    ) -> std::io::Result<()> {
+        let mut every = tokio::time::interval(meter::EVERY);
+        every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            if let Some(minute) = self.tick()
+                && let Err(error) = meter::store(&pool, server, &minute).await
+            {
+                warn!(target: "streams", %error, "streams not sampled");
+            }
+        }
+    }
+
+    /// A kept replay sent whole, chunk by chunk: for anyone at the catch-up
+    /// speed. `seat` is held until it went.
+    pub fn send_replay(
+        self: Arc<Self>,
+        bytes: Bytes,
+        seat: Seat,
+        holder: Holder,
+    ) -> impl Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
+        self.meter.replay_sent();
+        stream::unfold((bytes, Some(seat)), move |(mut rest, seat)| {
+            let streams = self.clone();
+            async move {
+                if rest.is_empty() {
+                    drop(seat);
+                    return None;
+                }
+                let chunk = rest.split_to(rest.len().min(PAGE));
+                if holder == Holder::Public {
+                    streams.pacer.take(chunk.len()).await;
+                }
+                streams.meter.sent(Sent::Replay, chunk.len());
+                Some((Ok(chunk), (rest, seat)))
+            }
+        })
     }
 
     /// A ticket to watch `match_id` for [`TICKET_TTL`] from `now` (Unix
@@ -369,46 +558,61 @@ impl Streams {
         match_id: i64,
         pool: PgPool,
         from: Option<i32>,
+        holder: Holder,
     ) -> impl Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
         let watching = Watching {
             streams: self,
             pool,
+            holder,
             match_id,
             from,
             game: None,
-            sent: 0,
-            skips_sent: 0,
+            place: Place::default(),
             ended: false,
             last_check: Instant::now(),
         };
-        stream::unfold(Some(watching), |watching| async move {
-            let mut watching = watching?;
-            let frame = watching.next().await;
-            frame.map(|frame| (Ok(frame), Some(watching)))
+        stream::unfold(watching, |mut watching| async move {
+            let (frame, sent) = watching.next().await?;
+            watching.streams.meter.sent(sent, frame.len());
+            Some((Ok(frame), watching))
         })
     }
+}
+
+/// Where a spectator is in a game.
+#[derive(Default)]
+struct Place {
+    /// Its bytes sent so far, and its skips.
+    sent: usize,
+    skips: usize,
+    /// When the last of its bytes at the live edge went.
+    flushed: Option<Instant>,
 }
 
 /// One spectator's place in the match.
 struct Watching {
     streams: Arc<Streams>,
     pool: PgPool,
+    holder: Holder,
     match_id: i64,
     /// The game to begin with, if the server holds it.
     from: Option<i32>,
     /// The game followed; none before the first.
     game: Option<i32>,
-    /// Its bytes sent so far, and its skips.
-    sent: usize,
-    skips_sent: usize,
+    place: Place,
     /// Its end sent: the next game is awaited.
     ended: bool,
     last_check: Instant,
 }
 
+/// A frame of a live stream's own, not of its game's bytes.
+fn live(kind: u8, payload: &[u8]) -> (Bytes, Sent) {
+    (frame(kind, payload), Sent::Live)
+}
+
 impl Watching {
-    /// The next frame; none once the match is over.
-    async fn next(&mut self) -> Option<Bytes> {
+    /// The next frame and what it is for; none once the match is over.
+    async fn next(&mut self) -> Option<(Bytes, Sent)> {
         loop {
             // A game to follow: the latest at first (or `from`), then the
             // one after.
@@ -441,28 +645,27 @@ impl Watching {
                     .await
                     .is_err()
                 {
-                    return Some(frame(FRAME_KEEPALIVE, &[]));
+                    return Some(live(FRAME_KEEPALIVE, &[]));
                 }
                 continue;
             };
             if self.game != Some(game) {
                 self.game = Some(game);
-                self.sent = 0;
-                self.skips_sent = 0;
+                self.place = Place::default();
                 self.ended = false;
-                return Some(frame(FRAME_GAME, &(game as u32).to_le_bytes()));
+                return Some(live(FRAME_GAME, &(game as u32).to_le_bytes()));
             }
             match self
                 .streams
-                .step(self.match_id, game, &mut self.sent, &mut self.skips_sent)
+                .step(self.match_id, game, &mut self.place, self.holder)
                 .await
             {
-                GameStep::Frame(next) => return Some(next),
-                GameStep::Quiet => return Some(frame(FRAME_KEEPALIVE, &[])),
+                GameStep::Frame(next, sent) => return Some((next, sent)),
+                GameStep::Quiet => return Some(live(FRAME_KEEPALIVE, &[])),
                 GameStep::Again => {}
                 GameStep::End => {
                     self.ended = true;
-                    return Some(frame(FRAME_END, &[]));
+                    return Some(live(FRAME_END, &[]));
                 }
                 GameStep::Gone => return None,
             }
@@ -470,26 +673,34 @@ impl Watching {
     }
 
     /// Whether the match is no longer in progress, asked at most every
-    /// [`KEEPALIVE`].
+    /// [`KEEPALIVE`] (the database at most that often for all the match's
+    /// spectators). A database that fails ends the stream.
     async fn match_over(&mut self) -> bool {
         if self.last_check.elapsed() < KEEPALIVE {
             return false;
         }
         self.last_check = Instant::now();
-        let state = sqlx::query_scalar!(
-            "SELECT state FROM online_matches WHERE match_id = $1",
-            self.match_id
-        )
-        .fetch_optional(&self.pool)
-        .await;
+        let (pool, match_id) = (&self.pool, self.match_id);
+        let state = self
+            .streams
+            .match_states
+            .get(match_id, || async move {
+                sqlx::query_scalar!(
+                    "SELECT state FROM online_matches WHERE match_id = $1",
+                    match_id
+                )
+                .fetch_optional(pool)
+                .await
+            })
+            .await;
         !matches!(state, Ok(Some(state)) if state == "in_progress")
     }
 }
 
 /// What a game a spectator follows gives next.
 enum GameStep {
-    /// A frame of it, to send.
-    Frame(Bytes),
+    /// A frame of it, to send, and what it is for.
+    Frame(Bytes, Sent),
     /// Nothing new for [`KEEPALIVE`]: a keepalive goes.
     Quiet,
     /// Something changed: look again.
@@ -502,16 +713,16 @@ enum GameStep {
     Gone,
 }
 
+/// What a game has for a spectator, as it was looked at.
+enum Next {
+    Skip(u16, u16),
+    Data(Bytes, usize),
+    Nothing { complete: bool },
+}
+
 impl Streams {
-    /// The next of game `game` of `match_id` for a spectator who has had
-    /// `sent` of its bytes and `skips_sent` of its skips.
-    async fn step(
-        &self,
-        match_id: i64,
-        game: i32,
-        sent: &mut usize,
-        skips_sent: &mut usize,
-    ) -> GameStep {
+    /// The next of game `game` of `match_id` for a spectator at `place`.
+    async fn step(&self, match_id: i64, game: i32, place: &mut Place, holder: Holder) -> GameStep {
         let Some(live) = self.game(match_id, game) else {
             return GameStep::Gone;
         };
@@ -519,36 +730,60 @@ impl Streams {
         // is missed: the game's bytes, or a later game.
         let mut changed = live.changed.subscribe();
         let mut started = self.started.subscribe();
-        let (skip, data, complete) = {
+        let next = {
             let state = live.state.lock().unwrap();
-            match state.skips.get(*skips_sent) {
-                // A skip first: the spectator may be in that cutscene now.
-                Some(&skip) => (Some(skip), Vec::new(), false),
-                None => (
-                    None,
-                    state.bytes.get(*sent..).unwrap_or_default().to_vec(),
-                    state.complete,
-                ),
+            // A skip first: the spectator may be in that cutscene now.
+            if let Some(&(section, after)) = state.skips.get(place.skips) {
+                Next::Skip(section, after)
+            } else if let Some((frame, size)) = state.read(place.sent) {
+                Next::Data(frame, size)
+            } else {
+                Next::Nothing {
+                    complete: state.complete,
+                }
             }
         };
-        if let Some((section, after)) = skip {
-            *skips_sent += 1;
-            let mut payload = [0; 4];
-            payload[..2].copy_from_slice(&section.to_le_bytes());
-            payload[2..].copy_from_slice(&after.to_le_bytes());
-            return GameStep::Frame(frame(FRAME_SKIP, &payload));
-        }
-        if !data.is_empty() {
-            *sent += data.len();
-            return GameStep::Frame(frame(FRAME_DATA, &data));
-        }
-        if complete || self.game(match_id, game + 1).is_some() {
-            return GameStep::End;
-        }
-        tokio::select! {
-            _ = changed.changed() => GameStep::Again,
-            _ = started.changed() => GameStep::Again,
-            () = tokio::time::sleep(KEEPALIVE) => GameStep::Quiet,
+        match next {
+            Next::Skip(section, after) => {
+                place.skips += 1;
+                let mut payload = [0; 4];
+                payload[..2].copy_from_slice(&section.to_le_bytes());
+                payload[2..].copy_from_slice(&after.to_le_bytes());
+                GameStep::Frame(frame(FRAME_SKIP, &payload), Sent::Live)
+            }
+            Next::Data(data, size) if size > CATCH_UP_FROM => {
+                // Catching up: at the speed the owner lets all of them have.
+                if holder == Holder::Public {
+                    self.pacer.take(data.len()).await;
+                }
+                place.sent += size;
+                GameStep::Frame(data, Sent::CatchUp)
+            }
+            Next::Data(data, size) => {
+                // At the live edge: what comes within [`FLUSH`] of the last
+                // bytes waits for it, and goes with it.
+                if let Some(wait) = place
+                    .flushed
+                    .and_then(|flushed| FLUSH.checked_sub(flushed.elapsed()))
+                    .filter(|wait| !wait.is_zero())
+                {
+                    tokio::time::sleep(wait).await;
+                    return GameStep::Again;
+                }
+                place.sent += size;
+                place.flushed = Some(Instant::now());
+                GameStep::Frame(data, Sent::Live)
+            }
+            Next::Nothing { complete } => {
+                if complete || self.game(match_id, game + 1).is_some() {
+                    return GameStep::End;
+                }
+                tokio::select! {
+                    _ = changed.changed() => GameStep::Again,
+                    _ = started.changed() => GameStep::Again,
+                    () = tokio::time::sleep(KEEPALIVE) => GameStep::Quiet,
+                }
+            }
         }
     }
 
@@ -566,18 +801,19 @@ impl Streams {
         pool: PgPool,
         replays: Option<Arc<Replays>>,
         from: Option<(i64, i32)>,
+        holder: Holder,
     ) -> impl Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static {
         let watching = WatchingSet {
             streams: self,
             pool,
             replays,
+            holder,
             from,
             recording: None,
             pending: VecDeque::new(),
             set_id,
             game: None,
-            sent: 0,
-            skips_sent: 0,
+            place: Place::default(),
             followed: 0,
             seen: HashSet::new(),
             looked: None,
@@ -586,10 +822,10 @@ impl Streams {
             matches: Vec::new(),
             passing_over: true,
         };
-        stream::unfold(Some(watching), |watching| async move {
-            let mut watching = watching?;
-            let next = watching.next().await;
-            next.map(|next| (Ok(next), Some(watching)))
+        stream::unfold(watching, |mut watching| async move {
+            let (frame, sent) = watching.next().await?;
+            watching.streams.meter.sent(sent, frame.len());
+            Some((Ok(frame), watching))
         })
     }
 }
@@ -599,17 +835,17 @@ struct WatchingSet {
     streams: Arc<Streams>,
     pool: PgPool,
     replays: Option<Arc<Replays>>,
+    holder: Holder,
     /// The game a spectator who comes back had last.
     from: Option<(i64, i32)>,
     /// The recorded games still to send, once the set is recorded.
     recording: Option<VecDeque<RecordedGame>>,
     /// Frames to send before anything else.
-    pending: VecDeque<Bytes>,
+    pending: VecDeque<(Bytes, Sent)>,
     set_id: i64,
     /// The game followed (match, game) until its end was sent.
     game: Option<(i64, i32)>,
-    sent: usize,
-    skips_sent: usize,
+    place: Place,
     /// The games followed so far: the stream's number for the next.
     followed: u32,
     /// The games followed, or passed over.
@@ -626,8 +862,8 @@ struct WatchingSet {
 }
 
 impl WatchingSet {
-    /// The next frame; none once the set is over.
-    async fn next(&mut self) -> Option<Bytes> {
+    /// The next frame and what it is for; none once the set is over.
+    async fn next(&mut self) -> Option<(Bytes, Sent)> {
         loop {
             if let Some(next) = self.pending.pop_front() {
                 return Some(next);
@@ -638,15 +874,15 @@ impl WatchingSet {
             if let Some((match_id, game)) = self.game {
                 match self
                     .streams
-                    .step(match_id, game, &mut self.sent, &mut self.skips_sent)
+                    .step(match_id, game, &mut self.place, self.holder)
                     .await
                 {
-                    GameStep::Frame(next) => return Some(next),
-                    GameStep::Quiet => return Some(frame(FRAME_KEEPALIVE, &[])),
+                    GameStep::Frame(next, sent) => return Some((next, sent)),
+                    GameStep::Quiet => return Some(live(FRAME_KEEPALIVE, &[])),
                     GameStep::Again => continue,
                     GameStep::End | GameStep::Gone => {
                         self.game = None;
-                        return Some(frame(FRAME_END, &[]));
+                        return Some(live(FRAME_END, &[]));
                     }
                 }
             }
@@ -665,11 +901,10 @@ impl WatchingSet {
             if let Some((match_id, game, flipped)) = self.unseen() {
                 self.seen.insert((match_id, game));
                 self.game = Some((match_id, game));
-                self.sent = 0;
-                self.skips_sent = 0;
+                self.place = Place::default();
                 let number = watched::number_of(&self.matches, match_id, game);
                 let flags = if flipped { GAME_FLIPPED } else { 0 };
-                return Some(self.game_frame(number, flags, match_id, game));
+                return Some((self.game_frame(number, flags, match_id, game), Sent::Live));
             }
             if self.over() {
                 return None;
@@ -677,7 +912,7 @@ impl WatchingSet {
             match tokio::time::timeout(KEEPALIVE, started.changed()).await {
                 // A game started somewhere: the set's, maybe.
                 Ok(_) => self.looked = None,
-                Err(_) => return Some(frame(FRAME_KEEPALIVE, &[])),
+                Err(_) => return Some(live(FRAME_KEEPALIVE, &[])),
             }
         }
     }
@@ -697,7 +932,8 @@ impl WatchingSet {
     /// The next of the set's recording: each game whose replay the server
     /// keeps, whole; none after the last. A game given up has nothing to play,
     /// one without its replay is passed over (the set's standing tells of it).
-    async fn next_recorded(&mut self) -> Option<Bytes> {
+    /// For anyone, a replay waits for the catch-up speed.
+    async fn next_recorded(&mut self) -> Option<(Bytes, Sent)> {
         loop {
             let game = self.recording.as_mut()?.pop_front()?;
             let (Some(match_id), Some(number)) = (game.match_id, game.game) else {
@@ -714,32 +950,55 @@ impl WatchingSet {
                     continue;
                 }
             };
+            let replay = frame(FRAME_REPLAY, &kept.bytes);
+            if self.holder == Holder::Public {
+                self.streams.pacer.take(replay.len()).await;
+            }
+            self.streams.meter.replay_sent();
             let flags = GAME_RECORDED | if game.flipped { GAME_FLIPPED } else { 0 };
             let start = self.game_frame(game.number, flags, match_id, number);
-            self.pending.push_back(frame(FRAME_REPLAY, &kept.bytes));
-            self.pending.push_back(frame(FRAME_END, &[]));
-            return Some(start);
+            self.pending.push_back((replay, Sent::Replay));
+            self.pending.push_back(live(FRAME_END, &[]));
+            return Some((start, Sent::Live));
         }
     }
 
-    /// The set and its players' matches, again. A database that fails keeps
-    /// what was known.
+    /// The set and its players' matches, again: as all its spectators share
+    /// them, but a set that is over is looked at anew on the first look (to
+    /// play its recording). A database that fails keeps what was known.
     async fn look(&mut self) {
         let first = self.passing_over;
+        let (streams, pool, set_id) = (self.streams.clone(), &self.pool, self.set_id);
         let looked = async {
-            let Some(mut set) = watched::set(&self.pool, self.set_id).await? else {
+            let (set, matches) = streams
+                .set_looks
+                .get(set_id, || async {
+                    let Some(set) = watched::set(pool, set_id).await? else {
+                        return Ok((None, Vec::new()));
+                    };
+                    let matches = watched::matches(pool, &set).await?;
+                    Ok::<_, sqlx::Error>((Some(set), matches))
+                })
+                .await?;
+            let Some(set) = set else {
                 return Ok((None, Vec::new(), None));
             };
-            // A set that is over but not recorded yet (the server records
-            // them every half minute): now.
-            if first && !set.recorded && watched::record(&self.pool, self.set_id).await? {
+            if !first || (set.running && set.ended.is_none() && !set.recorded) {
+                return Ok((Some(set), matches, None));
+            }
+            // Over: its recording plays. One not recorded yet (the server
+            // records them every half minute) is recorded now.
+            let Some(mut set) = watched::set(pool, set_id).await? else {
+                return Ok((None, Vec::new(), None));
+            };
+            if !set.recorded && watched::record(pool, set_id).await? {
                 set.recorded = true;
             }
-            if first && set.recorded {
-                let games = watched::recorded_games(&self.pool, self.set_id).await?;
+            if set.recorded {
+                let games = watched::recorded_games(pool, set_id).await?;
                 return Ok((Some(set), Vec::new(), Some(games)));
             }
-            let matches = watched::matches(&self.pool, &set).await?;
+            let matches = watched::matches(pool, &set).await?;
             Ok::<_, sqlx::Error>((Some(set), matches, None))
         };
         match looked.await {
@@ -898,6 +1157,7 @@ pub fn now() -> i64 {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -940,7 +1200,7 @@ mod tests {
         streams.feed(1, 1, 4, b"efgh").unwrap();
         assert_eq!(streams.feed(1, 1, 12, b"x"), Err(Refused::Gap(8)));
         let live = streams.game(1, 1).unwrap();
-        assert_eq!(live.state.lock().unwrap().bytes, b"abcdefgh");
+        assert_eq!(live.state.lock().unwrap().bytes(), b"abcdefgh");
         assert_eq!(streams.total.load(Ordering::Relaxed), 8);
         assert_eq!(
             streams.feed(1, 1, 8, &vec![0; MAX_GAME_BYTES]),
@@ -975,7 +1235,7 @@ mod tests {
         assert_eq!(skips(&streams).len(), MAX_SKIPS);
         // Its bytes are not touched.
         assert_eq!(
-            streams.game(1, 1).unwrap().state.lock().unwrap().bytes,
+            streams.game(1, 1).unwrap().state.lock().unwrap().bytes(),
             b"abcd"
         );
     }
