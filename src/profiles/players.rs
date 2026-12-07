@@ -638,6 +638,8 @@ pub struct ProfileDiscord {
     pub discord_id: String,
     /// Their Discord picture as of their last sign-in.
     pub avatar_url: Option<String>,
+    /// Their Discord username as of their last sign-in.
+    pub name: String,
 }
 
 pub async fn discord_of_profile(
@@ -646,7 +648,7 @@ pub async fn discord_of_profile(
 ) -> Result<Option<ProfileDiscord>, sqlx::Error> {
     sqlx::query_as!(
         ProfileDiscord,
-        r#"SELECT account.external_id AS discord_id, account.avatar_url
+        r#"SELECT account.external_id AS discord_id, account.avatar_url, account.username AS name
          FROM player_wfc_profiles bound
          JOIN player_identities account
            ON account.player_id = bound.player_id AND account.provider = 'discord'
@@ -1554,6 +1556,7 @@ mod tests {
             Some(ProfileDiscord {
                 discord_id: "1".to_owned(),
                 avatar_url: Some("https://cdn.discordapp.com/embed/avatars/0.png".to_owned()),
+                name: "nelly".to_owned(),
             })
         );
     }

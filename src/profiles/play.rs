@@ -463,8 +463,8 @@ pub(super) async fn search_players(
 /// (`ranked_ticket`, "RANKED tickets"), once its ELO is known; where RANKED
 /// needs Discord, a Discord player the site has no profile for gets
 /// `"ranked_blocked": "mariostrikers_profile"` instead. Every answer has the
-/// player's Discord picture (`avatar_url`, null without Discord), which the
-/// rows show in place of the Mii.
+/// player's Discord picture (`avatar_url`) and username (`name`), null
+/// without Discord, which the rows show in place of the Mii's.
 pub(super) async fn profile_standing(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -499,8 +499,15 @@ pub(super) async fn profile_standing(
         Ok(mut countries) => countries.remove(&profile_id),
         Err(error) => return database_error(error),
     };
-    let avatar_url = discord.and_then(|discord| discord.avatar_url);
-    let mut body = json!({ "mariostrikers": look.standing, "country": country, "avatar_url": avatar_url });
+    let (name, avatar_url) = discord.map_or((None, None), |discord| {
+        (Some(discord.name), discord.avatar_url)
+    });
+    let mut body = json!({
+        "mariostrikers": look.standing,
+        "country": country,
+        "avatar_url": avatar_url,
+        "name": name,
+    });
     if own && look.known {
         if look.ranked == RankedProfile::Missing && state.config.ranked_discord_only() {
             // The site would not rate the player's RANKED results: no ticket,

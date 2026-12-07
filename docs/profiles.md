@@ -639,11 +639,12 @@ shame keeps the title, 422 `not_available` for a title the player cannot
 pick, 503 `unavailable` when the site or Discord can't answer.
 
 `GET /api/v1/wfc/{profile_id}/mariostrikers` (with a session) is
-`{"mariostrikers": …, "avatar_url": …}` of whoever the WFC profile plays for:
-the game's RANKED rows show its opponent's rank and title by it, as the draft
-knows the opponent only by their WFC profile, and their Discord picture in
-place of the Mii. `null` as above, and for a profile of nobody; `avatar_url`
-is null without Discord. For one of the asking player's own profiles it also has
+`{"mariostrikers": …, "avatar_url": …, "name": …}` of whoever the WFC profile
+plays for: the game's RANKED rows show its opponent's rank and title by it,
+as the draft knows the opponent only by their WFC profile, and their Discord
+picture and Discord username (`name`, as of their last sign-in) in place of
+the Mii's. `null` as above, and for a profile of nobody;
+`avatar_url` and `name` are null without Discord. For one of the asking player's own profiles it also has
 `"ranked_ticket": {"ticket": "<base64>", "key": "<base64>"}` (see "RANKED
 tickets"), from 1.3.17. Where RANKED needs Discord, a Discord player the
 site has no profile for (it answered 404) gets

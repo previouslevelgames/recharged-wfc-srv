@@ -3178,7 +3178,7 @@ async fn a_player_s_own_standing_carries_their_ranked_ticket(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"mariostrikers": null, "country": "IT", "avatar_url": null})
+        json!({"mariostrikers": null, "country": "IT", "avatar_url": null, "name": null})
     );
 }
 
@@ -3195,6 +3195,6 @@ async fn a_wfc_profile_s_standing_needs_a_session(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"mariostrikers": null, "country": null, "avatar_url": null})
+        json!({"mariostrikers": null, "country": null, "avatar_url": null, "name": null})
     );
 }
