@@ -1504,9 +1504,10 @@ async function openInRecharged(button, api, gone, file) {
  * Recharged (a recharged:// link with a ticket, which Recharged 1.2 registers
  * itself for); Watch (file) downloads the same ticket as a file, to open with
  * Recharged or drop on its launcher, where the link opens nothing. A ticket
- * lasts four hours. */
+ * lasts four hours. The server says when (`watch`): a game streams now, or
+ * the next one will. */
 function watchButton(match) {
-  if (!match.live) return null;
+  if (!match.watch) return null;
   const watch = (event) =>
     openInRecharged(event.currentTarget, `/admin/api/matches/${match.id}/watch?as=link`, 'The match no longer streams.', 'Watch (file)');
   return [
@@ -1564,11 +1565,12 @@ function setWatchButtons(tournamentId, set) {
 
 /** The list's buttons, and the match page's: Watch and Watch (file) while the
  * match is played and its games stream, then Replay from its first kept game
- * (Recharged goes on with the match's later kept games). Between the two,
+ * (Recharged goes on with the match's later kept games), also for a series
+ * one side ended that waits for the other side's reports. Between the two,
  * while the players' games send the replay (about a minute after the match),
  * Replay waits greyed out. */
 function playButton(match) {
-  if (match.state === 'in_progress') return watchButton(match);
+  if (match.watch) return watchButton(match);
   if (match.replay_game != null) {
     const play = (event) =>
       openInRecharged(

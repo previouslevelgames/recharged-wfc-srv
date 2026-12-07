@@ -72,9 +72,16 @@ pub struct Listed {
     /// Whether the NAT relay carried a reporting side's game while the match
     /// ran.
     relayed: bool,
-    /// Whether its games stream as they are played (src/streams.rs): the
-    /// Watch button is offered.
+    /// Whether a game of it streams now or did lately (src/streams.rs).
     live: bool,
+    /// Whether the Watch button is offered: the match is in progress and a
+    /// game of it streams now, or one did lately and no side's game said the
+    /// series ended, so the next one will. A series one side ended, waiting
+    /// for the other side's reports, shows Replay instead.
+    watch: bool,
+    /// A side's game reported the series' end.
+    #[serde(skip)]
+    over: bool,
     /// The first game whose replay the server keeps: the list's Replay button
     /// plays the match from it. None before a game's file came.
     replay_game: Option<i32>,
@@ -202,8 +209,28 @@ struct Event {
     body: String,
 }
 
-/// The list; `live` tells the matches whose games stream.
-pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Matches, sqlx::Error> {
+/// What the streams tell of a match (src/streams.rs).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Streamed {
+    /// A game of it streams now or did lately.
+    pub lately: bool,
+    /// A game of it streams now: its recording is not over.
+    pub now: bool,
+}
+
+impl Listed {
+    fn streamed(&mut self, streamed: Streamed) {
+        self.live = streamed.lately;
+        self.watch =
+            self.state == "in_progress" && (streamed.now || (streamed.lately && !self.over));
+    }
+}
+
+/// The list; `streamed` tells how each match's games stream.
+pub async fn read(
+    pool: &PgPool,
+    streamed: impl Fn(i64) -> Streamed,
+) -> Result<Matches, sqlx::Error> {
     reports::settle_idle(pool).await?;
     let mut tx = snapshot(pool).await?;
     let mut matches = Matches {
@@ -213,7 +240,7 @@ pub async fn read(pool: &PgPool, live: impl Fn(i64) -> bool) -> Result<Matches, 
     };
     tx.commit().await?;
     for listed in &mut matches.matches {
-        listed.live = live(listed.id);
+        listed.streamed(streamed(listed.id));
     }
     Ok(matches)
 }
@@ -513,6 +540,15 @@ async fn listed(
                 ended_at: row.ended_at,
                 relayed: row.relayed,
                 live: false,
+                watch: false,
+                over: reporters.get(&row.match_id).is_some_and(|sides| {
+                    Side::BOTH.iter().any(|&side| {
+                        sides
+                            .get(side)
+                            .as_ref()
+                            .is_some_and(|reporter| reporter.reason.is_some())
+                    })
+                }),
                 replay_game: row.replay_game,
                 games,
                 playing,
@@ -522,11 +558,11 @@ async fn listed(
 }
 
 /// The match `match_id`, if there is one.
-/// The match `match_id`; `live` tells whether its games stream.
+/// The match `match_id`; `streamed` tells how its games stream.
 pub async fn detail(
     pool: &PgPool,
     match_id: i64,
-    live: impl Fn(i64) -> bool,
+    streamed: impl Fn(i64) -> Streamed,
 ) -> Result<Option<Detail>, sqlx::Error> {
     reports::settle_idle(pool).await?;
     let mut tx = snapshot(pool).await?;
@@ -534,7 +570,7 @@ pub async fn detail(
         tx.commit().await?;
         return Ok(None);
     };
-    summary.live = live(match_id);
+    summary.streamed(streamed(match_id));
     let reporters = reports::sides(&mut tx, &[match_id])
         .await?
         .remove(&match_id)
@@ -724,6 +760,83 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test]
+    async fn watch_is_offered_while_a_game_streams_or_between_games(pool: PgPool) {
+        let games = Games::new(pool).await;
+        // One series both sides still play, one that a side reported over
+        // while the other's report is missing, and one finished.
+        let mut pairs = Vec::new();
+        for series in [100, 200] {
+            let home = games
+                .send(&games.report(games.anosch, series, "home", "start"))
+                .await;
+            let away = games
+                .send(&games.report(games.sam, series + 1, "away", "start"))
+                .await;
+            assert_eq!(home, away);
+            pairs.push(home);
+        }
+        let (playing, over) = (pairs[0], pairs[1]);
+        let mut ended = games.report(games.anosch, 200, "home", "start");
+        ended["event"] = json!("end");
+        ended["reason"] = json!("decided");
+        games.send(&ended).await;
+        let (home, away) = (
+            games.report(games.anosch, 300, "home", "start"),
+            games.report(games.sam, 400, "away", "start"),
+        );
+        let finished = games.send(&home).await;
+        games.send(&away).await;
+        for number in [1, 2] {
+            games.send(&Games::game(home.clone(), number, 2, 1)).await;
+            games.send(&Games::game(away.clone(), number, 2, 1)).await;
+        }
+
+        let pool = &games.pool;
+        let watched = |streamed: Streamed| async move {
+            let page = read(pool, |_| streamed).await.unwrap();
+            let mut watched: Vec<_> = page
+                .matches
+                .iter()
+                .map(|listed| (listed.id, listed.live, listed.watch))
+                .collect();
+            watched.sort();
+            watched
+        };
+        // Streamed a while ago: only the series nobody ended may go on.
+        let lately = Streamed {
+            lately: true,
+            now: false,
+        };
+        assert_eq!(
+            watched(lately).await,
+            [
+                (playing, true, true),
+                (over, true, false),
+                (finished, true, false)
+            ]
+        );
+        // A game streams now: Watch, whatever a side reported.
+        let now = Streamed {
+            lately: true,
+            now: true,
+        };
+        assert_eq!(
+            watched(now).await,
+            [
+                (playing, true, true),
+                (over, true, true),
+                (finished, true, false)
+            ]
+        );
+        assert!(
+            watched(Streamed::default())
+                .await
+                .iter()
+                .all(|&(_, live, watch)| !live && !watch)
+        );
+    }
+
+    #[sqlx::test]
     async fn matches_in_progress_come_first_then_the_newest(pool: PgPool) {
         let games = Games::new(pool).await;
         // A finished match of both games, then one Anosch plays alone.
@@ -749,7 +862,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
 
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         let listed: Vec<_> = page
             .matches
             .iter()
@@ -812,7 +925,7 @@ pub(crate) mod tests {
             number,
             score: Teams { home, away },
         };
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         assert_eq!(
             listed(&page),
             (
@@ -825,16 +938,16 @@ pub(crate) mod tests {
         );
         // Once a side reported the game's end, its goals are a game's.
         games.send(&Games::game(home.clone(), 2, 1, 2)).await;
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         assert_eq!(listed(&page).0, [goals(1, 3, 1), goals(2, 1, 2)]);
         assert_eq!(listed(&page).1, None);
         // The next game's first goal.
         games.send(&score(away.clone(), 3, 0, 1)).await;
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         assert_eq!(listed(&page).1, Some(goals(3, 0, 1)));
 
         // Each side's friend code is of its own release.
-        let detail = detail(&games.pool, match_id, |_| false)
+        let detail = detail(&games.pool, match_id, |_| Streamed::default())
             .await
             .unwrap()
             .unwrap();
@@ -863,7 +976,7 @@ pub(crate) mod tests {
         games.send(&Games::game(away.clone(), 1, 1, 3)).await;
         games.send(&Games::game(home.clone(), 2, 1, 0)).await;
 
-        let detail = detail(&games.pool, match_id, |_| false)
+        let detail = detail(&games.pool, match_id, |_| Streamed::default())
             .await
             .unwrap()
             .unwrap();
@@ -927,7 +1040,7 @@ pub(crate) mod tests {
             .execute(&games.pool)
             .await
             .unwrap();
-        let detail = super::detail(&games.pool, match_id, |_| false)
+        let detail = super::detail(&games.pool, match_id, |_| Streamed::default())
             .await
             .unwrap()
             .unwrap();
@@ -940,7 +1053,7 @@ pub(crate) mod tests {
         assert_eq!(detail.summary.replay_game, Some(1));
 
         assert!(
-            super::detail(&games.pool, match_id + 1, |_| false)
+            super::detail(&games.pool, match_id + 1, |_| Streamed::default())
                 .await
                 .unwrap()
                 .is_none()
@@ -960,7 +1073,7 @@ pub(crate) mod tests {
         gave_up["cause"] = json!("forfeit");
         games.send(&gave_up).await;
 
-        let detail = detail(&games.pool, match_id, |_| false)
+        let detail = detail(&games.pool, match_id, |_| Streamed::default())
             .await
             .unwrap()
             .unwrap();
@@ -1016,14 +1129,14 @@ pub(crate) mod tests {
         let start = OffsetDateTime::now_utc() - time::Duration::minutes(5);
         write(&games.pool, vec![opened(9, [None, Some(games.sam)], start)]).await;
 
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         let listed: Vec<_> = page
             .matches
             .iter()
             .map(|listed| (listed.id, listed.relayed))
             .collect();
         assert_eq!(listed, [(relayed, true), (direct, false)]);
-        let detail = detail(&games.pool, relayed, |_| false)
+        let detail = detail(&games.pool, relayed, |_| Streamed::default())
             .await
             .unwrap()
             .unwrap();
@@ -1038,7 +1151,7 @@ pub(crate) mod tests {
             ("00000009", Some("Sam"))
         );
         assert!(
-            super::detail(&games.pool, direct, |_| false)
+            super::detail(&games.pool, direct, |_| Streamed::default())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1070,7 +1183,7 @@ pub(crate) mod tests {
             .send(&games.report(games.anosch, 3, "home", "start"))
             .await;
         assert!(
-            detail(&pool, match_id, |_| false)
+            detail(&pool, match_id, |_| Streamed::default())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1089,11 +1202,14 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        let shown = detail(&pool, match_id, |_| false).await.unwrap().unwrap();
+        let shown = detail(&pool, match_id, |_| Streamed::default())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(shown.desyncs.len(), 1, "its own, not the other match's");
         assert_eq!(shown.dossiers_kept_days, dossiers::KEPT_DAYS);
         assert_eq!(
-            detail(&pool, other, |_| false)
+            detail(&pool, other, |_| Streamed::default())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1117,7 +1233,7 @@ pub(crate) mod tests {
         .execute(&games.pool)
         .await
         .unwrap();
-        let page = read(&games.pool, |_| false).await.unwrap();
+        let page = read(&games.pool, |_| Streamed::default()).await.unwrap();
         assert_eq!(page.matches[0].state, "abandoned");
         assert!(page.matches[0].ended_at.is_some());
     }
