@@ -656,14 +656,22 @@ A reporter's series is its side of a match, found by `profile_id` and
   other. A series the server does not know yet (its start was lost) is opened
   by its first game or end just the same.
 
-Servers before 1.3.6 paired a side only with one of the same release, so
-each side of a match across two releases opened a match of its own. The
-server joins those once when it starts: two matches of one side each, of
-different releases, the same mode and `best_of`, on opposite teams, each
-naming the other's Mii, with the same captains and started within 3 minutes
-of each other. The later one's side, games, reports, dossiers and replays
-go to the earlier (a game whose replay both kept keeps the earlier's copy),
-which is worked out again.
+Some series still end up as two matches of one side each. The server joins
+them when it starts and in its daily maintenance
+([install.md](install.md#daily-maintenance)): two matches of one side each, the
+same mode and `best_of`, on opposite teams, each naming the other's Mii, with
+the same captains, and either
+
+- of different releases and started within 3 minutes of each other: servers
+  before 1.3.6 paired a side only with one of the same release; or
+- the later one opened while the earlier one's side still reported, with at
+  least one game both reported and every such game the same (goals,
+  stadium, captains): a side whose first reports were refused or lost opened
+  its own match once the 3 minutes were over.
+
+The later one's side, games, reports, dossiers and replays go to the earlier
+(a game whose replay both kept keeps the earlier's copy), which is worked out
+again.
 
 A report that came before, the same profile, series and event (for a game,
 the same number), changes nothing: the first one stays, and the answer has

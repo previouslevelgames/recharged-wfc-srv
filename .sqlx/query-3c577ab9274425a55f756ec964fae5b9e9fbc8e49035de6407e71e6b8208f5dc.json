@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides SET last_report_at = last_report_at - interval '4 minutes'\n             WHERE match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3c577ab9274425a55f756ec964fae5b9e9fbc8e49035de6407e71e6b8208f5dc"
+}

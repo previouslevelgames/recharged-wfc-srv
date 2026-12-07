@@ -169,8 +169,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     match app.join_split_matches().await {
         Ok(0) => {}
-        Ok(joined) => info!("Matches of two releases joined: {joined} (each side had opened one)"),
-        Err(error) => warn!("Matches of two releases not joined: {error}"),
+        Ok(joined) => info!("Split matches joined: {joined} (each side had opened one)"),
+        Err(error) => warn!("Split matches not joined: {error}"),
     }
     match app.load_stream_seats().await {
         Ok(None) => {}

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH alone AS (\n               SELECT s.*, m.release AS match_release, m.mode, m.best_of, m.started_at,\n                      m.state, s.last_report_at AS side_last_report_at\n               FROM online_match_sides s JOIN online_matches m USING (match_id)\n               WHERE (SELECT count(*) FROM online_match_sides other\n                      WHERE other.match_id = s.match_id) = 1)\n           SELECT first.match_id AS \"kept!\", second.match_id AS \"joined!\"\n           FROM alone first JOIN alone second ON second.match_id > first.match_id\n           WHERE first.mode = second.mode AND first.best_of = second.best_of\n             AND first.side <> second.side AND first.profile_id <> second.profile_id\n             AND first.mii = second.opponent_mii AND first.opponent_mii = second.mii\n             AND (first.home_captain = second.home_captain\n                  OR 'unknown' IN (first.home_captain, second.home_captain))\n             AND (first.away_captain = second.away_captain\n                  OR 'unknown' IN (first.away_captain, second.away_captain))\n             AND ((first.match_release <> second.match_release\n                   AND abs(extract(epoch FROM second.started_at - first.started_at)) <= 180)\n                  OR (second.started_at >= first.started_at\n                      AND second.started_at < first.side_last_report_at\n                      AND EXISTS (SELECT 1 FROM online_match_games a\n                                  JOIN online_match_games b USING (number)\n                                  WHERE a.match_id = first.match_id\n                                    AND b.match_id = second.match_id)\n                      AND NOT EXISTS (\n                          SELECT 1 FROM online_match_games a\n                          JOIN online_match_games b USING (number)\n                          WHERE a.match_id = first.match_id AND b.match_id = second.match_id\n                            AND (a.home_score, a.away_score, a.stadium, a.home_captain,\n                                 a.away_captain)\n                                IS DISTINCT FROM (b.home_score, b.away_score, b.stadium,\n                                                  b.home_captain, b.away_captain))))\n           ORDER BY first.match_id, second.match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kept!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "joined!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "fd0d9912bd5aa2688e32eb9ad851a115aeec5c9094c7c3b4b73c4d6b56647886"
+}

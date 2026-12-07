@@ -226,9 +226,9 @@ impl App {
         self.master.clone().serve(socket).await
     }
 
-    /// Joins the matches whose two sides, of two releases, each opened one
-    /// before server 1.3.6 paired them (docs/reports.md, "Pairing"): once,
-    /// when the server starts. How many it joined.
+    /// Joins the matches whose two sides each opened one (docs/reports.md,
+    /// "Pairing"): when the server starts, and daily in the maintenance.
+    /// How many it joined.
     pub async fn join_split_matches(&self) -> Result<usize, sqlx::Error> {
         let (joined, dropped) = reports::join_split(&self.pool).await?;
         if let Some(replays) = &self.replays {
