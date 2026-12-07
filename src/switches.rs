@@ -1,4 +1,4 @@
-//! Settings an owner switches on the admin dashboard's Maintenance page. They
+//! Settings an owner switches on the admin dashboard's Settings page. They
 //! live in the database, so they survive restarts and updates; until an owner
 //! switches one, the environment's value stands.
 

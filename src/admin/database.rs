@@ -14,8 +14,6 @@ pub struct Database {
     tables: Vec<Table>,
     connections: Vec<Connection>,
     migrations: Vec<Migration>,
-    /// The daily maintenance: when it runs and its runs.
-    maintenance: crate::maintenance::Status,
 }
 
 /// The server and this database's counters since the last statistics reset.
@@ -96,7 +94,6 @@ pub async fn read(pool: &PgPool) -> Result<Database, sqlx::Error> {
         tables: tables(&mut tx).await?,
         connections: connections(&mut tx).await?,
         migrations: migrations(&mut tx).await?,
-        maintenance: crate::maintenance::status(&mut tx, crate::maintenance::described()).await?,
     };
     tx.commit().await?;
     Ok(database)

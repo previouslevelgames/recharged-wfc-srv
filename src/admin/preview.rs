@@ -110,7 +110,21 @@ async fn serve(pool: PgPool) {
     config.google = google;
     // The preview's admin is an owner, for the owners' pages too.
     config.owners = vec![EMAIL.into()];
-    let router = crate::App::new(pool).router(Some(config), None);
+    // The game's routes, and the dashboard as on a server with profiles, a
+    // mariostrikers.gg key and streams: every card of the Settings page.
+    let app = crate::App::new(pool.clone());
+    let router = app.router(None, None).merge(super::router(
+        pool,
+        app.gpcm.clone(),
+        app.master.clone(),
+        app.activity.clone(),
+        app.pairings.clone(),
+        config,
+        Some(false),
+        true,
+        Some(Arc::default()),
+        None,
+    ));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await.unwrap();
     println!(
         "\nThe dashboard: http://{ADDRESS}/admin/monitoring (Sign in signs you in). Ctrl-C stops it.\n"

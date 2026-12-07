@@ -358,9 +358,9 @@ const ICONS = {
   leaderboards: 'M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2z',
   competitive: 'M4 22v-7M4 15V3h13l-3 6 3 6H4',
   tournaments: 'M3 4h6v5H3zM3 15h6v5H3zM9 6.5h3v11H9M12 12h4M16 9.5h5v5h-5z',
-  moderation: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   database: 'M12 8c4.97 0 9-1.34 9-3s-4.03-3-9-3-9 1.34-9 3 4.03 3 9 3zM21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5',
   logs: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8',
+  settings: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
   maintenance: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
   keys: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
   good: 'M20 6 9 17l-5-5',
@@ -377,10 +377,9 @@ const ICONS = {
   more: 'M12 5h.01M12 12h.01M12 19h.01',
 };
 
-// The sections, in the order of the server's PAGES (src/admin/mod.rs). A
-// planned section has no data of its own yet: it polls the overview, for
-// the header and footer. An owner's section, in the server's OWNER_PAGES,
-// shows to owners only.
+// The sections, in the order of the server's PAGES (src/admin/mod.rs). An
+// owner's section, in the server's OWNER_PAGES, shows to owners only, in the
+// Owners group.
 const SECTIONS = [
   {
     path: '/admin',
@@ -460,21 +459,6 @@ const SECTIONS = [
     editor: true,
   },
   {
-    path: '/admin/moderation',
-    group: 'Game',
-    name: 'Moderation',
-    icon: 'moderation',
-    intro: 'Keep online play fair.',
-    planned: {
-      items: [
-        'Ban a profile or a console, with a reason and an end date',
-        'Kick a player out of a match',
-        'Remove a leaderboard score',
-      ],
-      needs: 'the Players and Matchmaking sections',
-    },
-  },
-  {
     path: '/admin/monitoring',
     group: 'System',
     name: 'Monitoring',
@@ -502,21 +486,31 @@ const SECTIONS = [
     render: renderLogs,
   },
   {
+    path: '/admin/settings',
+    group: 'Owners',
+    name: 'Settings',
+    icon: 'settings',
+    intro: "What the server tells and allows, at once and as easily turned back: the launcher's message, the spectators' seats, test sign-in and the reports to mariostrikers.gg.",
+    api: 'settings',
+    render: renderSettings,
+    owner: true,
+  },
+  {
     path: '/admin/maintenance',
-    group: 'System',
+    group: 'Owners',
     name: 'Maintenance',
     icon: 'maintenance',
-    intro: "For owners only: the launcher's message and switches, which take effect at once, and operations on the server's data that cannot be undone, which ask twice.",
+    intro: "The daily maintenance that keeps the server's data tidy, and operations on the data that cannot be undone, which ask twice.",
     api: 'maintenance',
     render: renderMaintenance,
     owner: true,
   },
   {
     path: '/admin/keys',
-    group: 'System',
+    group: 'Owners',
     name: 'API keys',
     icon: 'keys',
-    intro: 'For owners only: keys for the public API, what each may do, and every address that used it.',
+    intro: 'Keys for the public API, what each may do, and every address that used it.',
     api: 'keys',
     render: renderKeys,
     owner: true,
@@ -731,7 +725,7 @@ function databaseHealth(db, now) {
 function serviceCard(target, { tone, status, facts, text, foot }) {
   return h(
     'a',
-    { class: 'service', href: target.path, 'data-planned': target.planned ? 'true' : null },
+    { class: 'service', href: target.path },
     h(
       'div',
       { class: 'service-head' },
@@ -748,25 +742,17 @@ function serviceCard(target, { tone, status, facts, text, foot }) {
 function renderOverview(data, now) {
   const content = data.content;
   const sections = SECTIONS.filter((target) => !target.owner || data.viewer.owner);
-  const planned = sections.filter((target) => target.planned).length;
-  const live = sections.length - 1 - planned;
   let status;
   if (!content) {
     status = { level: 'critical', title: 'Database unreachable', detail: `The leaderboards are down with it. ${data.error || ''}` };
   } else {
     const health = databaseHealth(content.database, now);
     status = health.level === 'good'
-      ? { level: 'good', title: 'Everything live is running', detail: `${live} sections live · ${planned} planned` }
+      ? { level: 'good', title: 'Everything is running', detail: `${sections.length - 1} sections` }
       : health;
   }
 
-  // Live sections first, then the planned ones.
-  const targets = sections.filter((target) => target.path !== '/admin');
-  const ordered = [...targets.filter((target) => !target.planned), ...targets.filter((target) => target.planned)];
-  const cards = ordered.map((target) => {
-    if (target.planned) {
-      return serviceCard(target, { tone: null, status: 'Planned', text: target.intro, foot: `Needs ${target.planned.needs}` });
-    }
+  const cards = sections.filter((target) => target.path !== '/admin').map((target) => {
     // Files on the server's disk, there without the database too.
     if (target.path === '/admin/logs') {
       return serviceCard(target, {
@@ -2778,7 +2764,6 @@ function renderDatabase(data, now) {
   const tone = { active: 'accent', 'idle in transaction': 'warning', 'idle in transaction (aborted)': 'critical' };
 
   const cards = {
-    maintenance: () => maintenanceCard(db.maintenance, now, data.viewer.owner),
     tables: () =>
       card(
         'Tables',
@@ -2836,7 +2821,6 @@ function renderDatabase(data, now) {
       ),
   };
   const counts = {
-    maintenance: db.maintenance.running ? 'Running' : null,
     tables: integer.format(db.tables.length),
     connections: integer.format(db.connections.length),
     migrations: integer.format(db.migrations.length),
@@ -2859,20 +2843,20 @@ function renderDatabase(data, now) {
 }
 
 /** The Database page's tabs below its figures, one card each, kept in the
- * address (#tables) so a reload stays on them. Every poll brings all four:
- * a tab only redraws. */
+ * address (#connections) so a reload stays on them. Every poll brings all
+ * three: a tab only redraws. */
 const databaseTabs = {
-  NAMES: { maintenance: 'Maintenance', tables: 'Tables', connections: 'Connections', migrations: 'Migrations' },
-  tab: 'maintenance',
+  NAMES: { tables: 'Tables', connections: 'Connections', migrations: 'Migrations' },
+  tab: 'tables',
 
   read() {
     const tab = window.location.hash.slice(1);
-    this.tab = Object.hasOwn(this.NAMES, tab) ? tab : 'maintenance';
+    this.tab = Object.hasOwn(this.NAMES, tab) ? tab : 'tables';
   },
 
   go(tab) {
     this.tab = tab;
-    const hash = tab === 'maintenance' ? '' : `#${tab}`;
+    const hash = tab === 'tables' ? '' : `#${tab}`;
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
     if (lastData) render(lastData);
   },
@@ -2904,91 +2888,6 @@ if (section.api === 'database') {
     if (lastData) render(lastData);
   });
 }
-
-/** What each task of the daily maintenance did, as the runs' table says it. */
-const MAINTENANCE_TASKS = {
-  settle_idle: (n) => `${integer.format(n)} quiet ${n === 1 ? 'match' : 'matches'} settled`,
-  join_split: (n) => `${integer.format(n)} split ${n === 1 ? 'match' : 'matches'} joined`,
-  expired_sessions: (n) => `${integer.format(n)} expired ${n === 1 ? 'session' : 'sessions'} deleted`,
-  orphan_replay_files: (n) => `${integer.format(n)} unlisted replay ${n === 1 ? 'file' : 'files'} deleted`,
-  missing_replay_files: (n) => `${integer.format(n)} listed replay ${n === 1 ? 'file' : 'files'} missing`,
-  old_runs: (n) => `${integer.format(n)} old ${n === 1 ? 'run' : 'runs'} forgotten`,
-};
-
-/** The daily maintenance: when it runs and what its last runs did. */
-function maintenanceCard(maintenance, now, owner) {
-  const subtitle = maintenance.at
-    ? `Every day at ${maintenance.at}${maintenance.next_at ? ` · next ${dateTime.format(new Date(maintenance.next_at))}` : ''}`
-    : 'Off: MAINTENANCE_AT is off';
-  const running = maintenance.running;
-  // The run going on shows in its row.
-  const tools = owner && h(
-    'div',
-    { class: 'editor-actions' },
-    h(
-      'button',
-      { class: 'button', type: 'button', disabled: running || maintenanceRun.busy, onclick: () => maintenanceRun.start() },
-      'Run now',
-    ),
-    maintenanceRun.failed && h('span', { class: 'editor-status', role: 'status', 'data-tone': 'critical' }, maintenanceRun.failed),
-  );
-  const done = (run) => {
-    const parts = [];
-    for (const task of run.tasks) {
-      if (task.error) {
-        parts.push(h('span', { class: 'badge', 'data-tone': 'critical', title: task.error }, `${task.task} failed`));
-      } else if (task.task === 'vacuum') {
-        parts.push(task.bytes > 0 ? `vacuumed, ${bytes(task.bytes)} freed` : 'vacuumed');
-      } else if (task.count > 0) {
-        const text = MAINTENANCE_TASKS[task.task] ? MAINTENANCE_TASKS[task.task](task.count) : `${task.task}: ${task.count}`;
-        parts.push(task.bytes > 0 ? `${text} (${bytes(task.bytes)})` : text);
-      }
-    }
-    if (!run.finished_at) {
-      parts.unshift(running && run === maintenance.runs[0] ? badge('accent', 'Running') : badge('warning', 'Unfinished'));
-    }
-    return parts.flatMap((part, index) => (index ? [' · ', part] : [part]));
-  };
-  return card(
-    'Daily maintenance',
-    subtitle,
-    table(
-      [
-        { label: 'Ran', cell: (run) => [ago(run.started_at, now), run.started_by && h('span', { class: 'sub' }, `By ${run.started_by}`)] },
-        {
-          label: 'Took',
-          num: true,
-          cell: (run) => (run.finished_at ? duration((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000) : '—'),
-        },
-        { label: 'Size after', num: true, cell: (run) => (run.size_bytes == null ? '—' : bytes(run.size_bytes)) },
-        { label: 'What it did', class: 'wrap', cell: done },
-      ],
-      maintenance.runs,
-      'No runs yet.',
-    ),
-    tools,
-  );
-}
-
-/** Starting the daily maintenance now, for an owner: it goes on after the
- * answer, and the polled page shows it running and then what it did. */
-const maintenanceRun = {
-  busy: false,
-  failed: null, // Why the last attempt failed.
-
-  async start() {
-    this.busy = true;
-    this.failed = null;
-    render(lastData);
-    try {
-      await send('POST', '/admin/api/database/maintenance');
-    } catch (error) {
-      this.failed = error.message;
-    }
-    this.busy = false;
-    poll();
-  },
-};
 
 // --- Logs ----------------------------------------------------------------
 
@@ -4967,7 +4866,7 @@ const tournamentSettings = {
   },
 };
 
-// --- Maintenance ---------------------------------------------------------
+// --- Settings ------------------------------------------------------------
 
 /** `1 entry`, `2 entries`. */
 function plural(value, one, many) {
@@ -4979,53 +4878,16 @@ function warningNote(...text) {
   return h('p', { class: 'warning-note' }, icon('warning'), h('span', null, ...text));
 }
 
-/** The games online keep their totals (docs/gamestats2.md, "Seasons"). */
-function onlineWarning(online) {
-  if (!online) return null;
-  return warningNote(
-    `${count(online)} ${online === 1 ? 'game is' : 'games are'} online now. `,
-    'A game keeps its totals until it logs in again, and its next match puts them back. Wipe when no one is online.',
-  );
-}
-
-function renderMaintenance(data) {
+function renderSettings(data) {
   if (!data.content) return [unreachable(data.error)];
-  const boards = data.content.leaderboards;
-  const empty = boards.entries + boards.past_entries === 0;
-  launcherMessage.load(data.content.launcher_message);
-  streamSeats.load(data.content.stream_seats);
-  return [
-    testSignInCard(data.content.test_sign_in),
-    mariostrikersReportsCard(data.content.mariostrikers_reports),
-    h(
-      'section',
-      { class: 'tiles', 'aria-label': 'What a wipe deletes' },
-      tile('Entries', count(boards.entries), 'Every board, as it stands'),
-      tile('Past seasons', count(boards.past_entries), 'Final standings kept'),
-      tile('Players', count(boards.players), 'With a score in either'),
-      tile('Online now', count(boards.online), 'Games that keep their totals'),
-    ),
-    h(
-      'section',
-      { class: 'card danger-zone' },
-      h('header', { class: 'card-head' }, h('h2', null, 'Wipe all leaderboards'), h('p', null, 'Asks twice · cannot be undone')),
-      h(
-        'div',
-        { class: 'operation' },
-        h('p', null, 'Deletes every score on every board (season, striker of the day, friends and the alternate boards) and the final standings kept from past seasons. Profiles, matches and rule sets stay.'),
-        h('p', null, 'Each game then finds no score of its own when it logs in, and starts again from 0.'),
-        onlineWarning(boards.online),
-        h(
-          'div',
-          { class: 'editor-actions' },
-          h('button', { class: 'button destroy', type: 'button', disabled: empty || wipe.busy, onclick: () => wipe.ask() }, 'Wipe all leaderboards…'),
-          wipe.result
-            ? h('span', { class: 'editor-status', role: 'status', 'data-tone': wipe.result[1] }, wipe.result[0])
-            : empty && h('span', { class: 'editor-status', role: 'status' }, 'Nothing to wipe: the boards are empty.'),
-        ),
-      ),
-    ),
-  ];
+  const settings = data.content;
+  launcherMessage.load(settings.launcher_message);
+  streamSeats.load(settings.stream_seats);
+  const body = [testSignInCard(settings.test_sign_in), mariostrikersReportsCard(settings.mariostrikers_reports)];
+  if (Object.values(settings).every((setting) => setting == null)) {
+    body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles and keeps no replays: it has no launcher message, seats or switches.' }));
+  }
+  return body;
 }
 
 /** Test sign-in: a player name alone, without Discord (docs/profiles.md).
@@ -5075,7 +4937,7 @@ const testSwitch = {
     this.result = null;
     render(lastData);
     try {
-      await send('PUT', '/admin/api/maintenance/test-sign-in', { enabled });
+      await send('PUT', '/admin/api/settings/test-sign-in', { enabled });
       this.result = [enabled ? 'Test sign-in is on.' : 'Test sign-in is off.', 'good'];
     } catch (error) {
       this.result = [error.message, 'critical'];
@@ -5142,7 +5004,7 @@ const reportsSwitch = {
     this.result = null;
     render(lastData);
     try {
-      await send('PUT', '/admin/api/maintenance/mariostrikers-reports', { enabled });
+      await send('PUT', '/admin/api/settings/mariostrikers-reports', { enabled });
       this.result = [enabled ? 'Reports are on.' : 'Reports are off.', 'good'];
     } catch (error) {
       this.result = [error.message, 'critical'];
@@ -5266,7 +5128,7 @@ const launcherMessage = {
       // The field is the admin's local time; the server takes UTC.
       const until = this.until.value;
       const form = { markdown: this.text.value, tone: this.tone.value, ends_at: until ? new Date(until).toISOString() : null };
-      const state = await send('POST', '/admin/api/maintenance/launcher-message', form);
+      const state = await send('POST', '/admin/api/settings/launcher-message', form);
       this.current = state.current;
       this.text.value = '';
       this.tone.value = 'info';
@@ -5285,7 +5147,7 @@ const launcherMessage = {
     this.busy = true;
     this.show();
     try {
-      const state = await send('DELETE', '/admin/api/maintenance/launcher-message');
+      const state = await send('DELETE', '/admin/api/settings/launcher-message');
       this.current = state.current;
       this.say('Removed.', 'good');
     } catch (error) {
@@ -5380,7 +5242,7 @@ const streamSeats = {
     this.status.dataset.tone = '';
     this.show();
     try {
-      this.state = await send('PUT', '/admin/api/maintenance/stream-seats', limits);
+      this.state = await send('PUT', '/admin/api/settings/stream-seats', limits);
       this.fill(this.state.limits);
       this.status.textContent = 'Saved: the next spectator gets a seat by them.';
       this.status.dataset.tone = 'good';
@@ -5400,6 +5262,140 @@ function localInput(iso) {
   const two = (value) => String(value).padStart(2, '0');
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
 }
+
+// --- Maintenance ---------------------------------------------------------
+
+/** The games online keep their totals (docs/gamestats2.md, "Seasons"). */
+function onlineWarning(online) {
+  if (!online) return null;
+  return warningNote(
+    `${count(online)} ${online === 1 ? 'game is' : 'games are'} online now. `,
+    'A game keeps its totals until it logs in again, and its next match puts them back. Wipe when no one is online.',
+  );
+}
+
+function renderMaintenance(data, now) {
+  if (!data.content) return [unreachable(data.error)];
+  const boards = data.content.leaderboards;
+  const empty = boards.entries + boards.past_entries === 0;
+  return [
+    maintenanceCard(data.content.daily, now),
+    h(
+      'section',
+      { class: 'tiles', 'aria-label': 'What a wipe deletes' },
+      tile('Entries', count(boards.entries), 'Every board, as it stands'),
+      tile('Past seasons', count(boards.past_entries), 'Final standings kept'),
+      tile('Players', count(boards.players), 'With a score in either'),
+      tile('Online now', count(boards.online), 'Games that keep their totals'),
+    ),
+    h(
+      'section',
+      { class: 'card danger-zone' },
+      h('header', { class: 'card-head' }, h('h2', null, 'Wipe all leaderboards'), h('p', null, 'Asks twice · cannot be undone')),
+      h(
+        'div',
+        { class: 'operation' },
+        h('p', null, 'Deletes every score on every board (season, striker of the day, friends and the alternate boards) and the final standings kept from past seasons. Profiles, matches and rule sets stay.'),
+        h('p', null, 'Each game then finds no score of its own when it logs in, and starts again from 0.'),
+        onlineWarning(boards.online),
+        h(
+          'div',
+          { class: 'editor-actions' },
+          h('button', { class: 'button destroy', type: 'button', disabled: empty || wipe.busy, onclick: () => wipe.ask() }, 'Wipe all leaderboards…'),
+          wipe.result
+            ? h('span', { class: 'editor-status', role: 'status', 'data-tone': wipe.result[1] }, wipe.result[0])
+            : empty && h('span', { class: 'editor-status', role: 'status' }, 'Nothing to wipe: the boards are empty.'),
+        ),
+      ),
+    ),
+  ];
+}
+
+/** What each task of the daily maintenance did, as the runs' table says it. */
+const MAINTENANCE_TASKS = {
+  settle_idle: (n) => `${integer.format(n)} quiet ${n === 1 ? 'match' : 'matches'} settled`,
+  join_split: (n) => `${integer.format(n)} split ${n === 1 ? 'match' : 'matches'} joined`,
+  expired_sessions: (n) => `${integer.format(n)} expired ${n === 1 ? 'session' : 'sessions'} deleted`,
+  orphan_replay_files: (n) => `${integer.format(n)} unlisted replay ${n === 1 ? 'file' : 'files'} deleted`,
+  missing_replay_files: (n) => `${integer.format(n)} listed replay ${n === 1 ? 'file' : 'files'} missing`,
+  old_runs: (n) => `${integer.format(n)} old ${n === 1 ? 'run' : 'runs'} forgotten`,
+};
+
+/** The daily maintenance: when it runs and what its last runs did, with
+ * Run now. */
+function maintenanceCard(maintenance, now) {
+  const subtitle = maintenance.at
+    ? `Every day at ${maintenance.at}${maintenance.next_at ? ` · next ${dateTime.format(new Date(maintenance.next_at))}` : ''}`
+    : 'Off: MAINTENANCE_AT is off';
+  const running = maintenance.running;
+  // The run going on shows in its row.
+  const tools = h(
+    'div',
+    { class: 'editor-actions' },
+    h(
+      'button',
+      { class: 'button', type: 'button', disabled: running || maintenanceRun.busy, onclick: () => maintenanceRun.start() },
+      'Run now',
+    ),
+    maintenanceRun.failed && h('span', { class: 'editor-status', role: 'status', 'data-tone': 'critical' }, maintenanceRun.failed),
+  );
+  const done = (run) => {
+    const parts = [];
+    for (const task of run.tasks) {
+      if (task.error) {
+        parts.push(h('span', { class: 'badge', 'data-tone': 'critical', title: task.error }, `${task.task} failed`));
+      } else if (task.task === 'vacuum') {
+        parts.push(task.bytes > 0 ? `vacuumed, ${bytes(task.bytes)} freed` : 'vacuumed');
+      } else if (task.count > 0) {
+        const text = MAINTENANCE_TASKS[task.task] ? MAINTENANCE_TASKS[task.task](task.count) : `${task.task}: ${task.count}`;
+        parts.push(task.bytes > 0 ? `${text} (${bytes(task.bytes)})` : text);
+      }
+    }
+    if (!run.finished_at) {
+      parts.unshift(running && run === maintenance.runs[0] ? badge('accent', 'Running') : badge('warning', 'Unfinished'));
+    }
+    return parts.flatMap((part, index) => (index ? [' · ', part] : [part]));
+  };
+  return card(
+    'Daily maintenance',
+    subtitle,
+    table(
+      [
+        { label: 'Ran', cell: (run) => [ago(run.started_at, now), run.started_by && h('span', { class: 'sub' }, `By ${run.started_by}`)] },
+        {
+          label: 'Took',
+          num: true,
+          cell: (run) => (run.finished_at ? duration((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000) : '—'),
+        },
+        { label: 'Size after', num: true, cell: (run) => (run.size_bytes == null ? '—' : bytes(run.size_bytes)) },
+        { label: 'What it did', class: 'wrap', cell: done },
+      ],
+      maintenance.runs,
+      'No runs yet.',
+    ),
+    tools,
+  );
+}
+
+/** Starting the daily maintenance now, for an owner: it goes on after the
+ * answer, and the polled page shows it running and then what it did. */
+const maintenanceRun = {
+  busy: false,
+  failed: null, // Why the last attempt failed.
+
+  async start() {
+    this.busy = true;
+    this.failed = null;
+    render(lastData);
+    try {
+      await send('POST', '/admin/api/maintenance/run');
+    } catch (error) {
+      this.failed = error.message;
+    }
+    this.busy = false;
+    poll();
+  },
+};
 
 /** Wiping the leaderboards, in two asks: the button arms it on the server,
  * then the dialog sends back its token with the phrase typed out. The dialog
@@ -5762,23 +5758,6 @@ const playerTools = {
   },
 };
 
-// --- Planned sections ----------------------------------------------------
-
-function renderPlanned() {
-  const plan = section.planned;
-  return [
-    h(
-      'section',
-      { class: 'card planned' },
-      h('span', { class: 'planned-icon' }, icon(section.icon)),
-      badge(null, 'Planned'),
-      h('h2', null, 'What you will be able to do here'),
-      h('ul', null, plan.items.map((item) => h('li', null, item))),
-      h('p', { class: 'planned-needs' }, `This needs ${plan.needs}, which the server does not run yet.`),
-    ),
-  ];
-}
-
 // --- API keys ------------------------------------------------------------
 
 const regionNames = new Intl.DisplayNames(undefined, { type: 'region' });
@@ -6026,7 +6005,8 @@ function renderNav() {
   for (const target of SECTIONS) {
     if (target.group !== group) {
       group = target.group;
-      if (group) nav.append(h('p', { class: 'nav-group' }, group));
+      const owners = SECTIONS.every((other) => other.group !== group || other.owner);
+      if (group) nav.append(h('p', { class: 'nav-group', 'data-owner': owners, hidden: owners }, group));
     }
     nav.append(
       h(
@@ -6040,7 +6020,6 @@ function renderNav() {
         },
         icon(target.icon),
         h('span', null, target.name),
-        target.planned && h('span', { class: 'nav-soon' }, 'Soon'),
       ),
     );
   }
@@ -6077,8 +6056,7 @@ function render(data) {
   renderViewer(data.viewer);
   renderFooter(data, now);
   let body;
-  if (section.planned) body = renderPlanned();
-  else if (route.id) body = section.detail(data, now);
+  if (route.id) body = section.detail(data, now);
   else body = section.render(data, now);
   document.getElementById('body').replaceChildren(...body.filter((node) => node != null));
 }

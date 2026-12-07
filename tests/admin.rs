@@ -24,9 +24,9 @@ const CLIENT_ID: &str = "client.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = "client-secret";
 const CODE: &str = "the-code";
 
-/// The pages every admin sees: all but the owners' Maintenance and API keys
-/// pages.
-const PAGES: [&str; 12] = [
+/// The pages every admin sees: all but the owners' Settings, Maintenance and
+/// API keys pages.
+const PAGES: [&str; 11] = [
     "/admin",
     "/admin/players",
     "/admin/matchmaking",
@@ -36,7 +36,6 @@ const PAGES: [&str; 12] = [
     "/admin/stats",
     "/admin/competitive",
     "/admin/tournaments",
-    "/admin/moderation",
     "/admin/database",
     "/admin/logs",
 ];
@@ -170,6 +169,8 @@ async fn only_an_owner_wipes_the_leaderboards_and_only_when_asked_twice(pool: Pg
     sign_in(&mut admin, &google, "second@example.com").await;
     assert_eq!(admin.get("/admin/maintenance").await.0, 404);
     assert_eq!(admin.get("/admin/api/maintenance").await.0, 403);
+    assert_eq!(admin.get("/admin/settings").await.0, 404);
+    assert_eq!(admin.get("/admin/api/settings").await.0, 403);
     assert_eq!(admin.post_json(ASK, None).await.0, 403);
     let (_, _, body) = admin.get("/admin/api/overview").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -184,11 +185,16 @@ async fn only_an_owner_wipes_the_leaderboards_and_only_when_asked_twice(pool: Pg
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(data["viewer"]["owner"], true, "{body}");
     assert_eq!(data["content"]["leaderboards"]["entries"], 2, "{body}");
+    assert_eq!(data["content"]["daily"]["running"], false, "{body}");
     // Without profiles, launchers get no message to post.
+    assert_eq!(owner.get("/admin/settings").await.0, 200);
+    let (status, _, body) = owner.get("/admin/api/settings").await;
+    assert_eq!(status, 200);
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(data["content"]["launcher_message"].is_null(), "{body}");
     let message = serde_json::json!({ "markdown": "Hi", "tone": "info" });
     let (status, _) = owner
-        .post_json("/admin/api/maintenance/launcher-message", Some(message))
+        .post_json("/admin/api/settings/launcher-message", Some(message))
         .await;
     assert_eq!(status, 404);
 
@@ -462,7 +468,7 @@ async fn an_admin_deletes_a_player_and_only_when_asked_twice(pool: PgPool) {
 
 #[sqlx::test]
 async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: PgPool) {
-    const SWITCH: &str = "/admin/api/maintenance/test-sign-in";
+    const SWITCH: &str = "/admin/api/settings/test-sign-in";
     let (config, google) = fake_google().await;
     let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
     let app = recharged_wfc_srv::App::new(pool).router(Some(config), Some(profiles));
@@ -483,7 +489,7 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
     // The owner sees PROFILES_TEST_SIGN_IN's value until switching it.
     let mut owner = Browser::new(app);
     sign_in(&mut owner, &google, "owner@example.com").await;
-    let (_, _, body) = owner.get("/admin/api/maintenance").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let state = &data["content"]["test_sign_in"];
     assert_eq!(state["enabled"], false, "{body}");
@@ -505,7 +511,7 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
 
 #[sqlx::test]
 async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_them(pool: PgPool) {
-    const SEATS: &str = "/admin/api/maintenance/stream-seats";
+    const SEATS: &str = "/admin/api/settings/stream-seats";
     let (config, google) = fake_google().await;
     let replays = || recharged_wfc_srv::replays::Config {
         games: recharged_wfc_srv::replays::Games::All,
@@ -535,7 +541,7 @@ async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_the
     // None set: no limit.
     let mut owner = Browser::new(app);
     sign_in(&mut owner, &google, "owner@example.com").await;
-    let (_, _, body) = owner.get("/admin/api/maintenance").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let seats = &data["content"]["stream_seats"];
     assert_eq!(
@@ -575,8 +581,8 @@ async fn only_an_owner_sets_the_spectators_seats_at_once_and_a_restart_keeps_the
 }
 
 #[sqlx::test]
-async fn only_an_owner_runs_the_maintenance_now_and_the_database_page_shows_it(pool: PgPool) {
-    const RUN: &str = "/admin/api/database/maintenance";
+async fn only_an_owner_runs_the_maintenance_now_and_the_maintenance_page_shows_it(pool: PgPool) {
+    const RUN: &str = "/admin/api/maintenance/run";
     let (config, google) = fake_google().await;
     let app = recharged_wfc_srv::App::new(pool).router(Some(config), None);
 
@@ -592,9 +598,9 @@ async fn only_an_owner_runs_the_maintenance_now_and_the_database_page_shows_it(p
     assert_eq!(status, 202, "{answer}");
     let mut waited = 0;
     let run = loop {
-        let (_, _, body) = owner.get("/admin/api/database").await;
+        let (_, _, body) = owner.get("/admin/api/maintenance").await;
         let data: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let maintenance = &data["content"]["maintenance"];
+        let maintenance = &data["content"]["daily"];
         let run = &maintenance["runs"][0];
         if maintenance["running"] == false && !run["finished_at"].is_null() {
             break run.clone();
@@ -611,7 +617,7 @@ async fn only_an_owner_runs_the_maintenance_now_and_the_database_page_shows_it(p
 
 #[sqlx::test]
 async fn only_an_owner_posts_the_launcher_message_and_launchers_show_it_at_once(pool: PgPool) {
-    const MESSAGE: &str = "/admin/api/maintenance/launcher-message";
+    const MESSAGE: &str = "/admin/api/settings/launcher-message";
     let (config, google) = fake_google().await;
     let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
     let app = recharged_wfc_srv::App::new(pool).router(Some(config), Some(profiles));
@@ -633,7 +639,7 @@ async fn only_an_owner_posts_the_launcher_message_and_launchers_show_it_at_once(
 
     let mut owner = Browser::new(app);
     sign_in(&mut owner, &google, "owner@example.com").await;
-    let (_, _, body) = owner.get("/admin/api/maintenance").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let state = &data["content"]["launcher_message"];
     assert!(state["current"].is_null(), "{body}");
@@ -1043,18 +1049,23 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
     assert!(data["content"].is_null(), "{body}");
 
     // The owners' pages and every change stay a signed-in admin's.
-    for uri in ["/admin/api/maintenance", "/admin/api/keys"] {
+    for uri in [
+        "/admin/api/settings",
+        "/admin/api/maintenance",
+        "/admin/api/keys",
+    ] {
         assert_eq!(browser.send(bearer(uri, TOKEN)).await.0, 401, "{uri}");
     }
     for (method, uri) in [
         ("POST", "/admin/api/players/merge"),
         ("POST", "/admin/api/players/delete"),
         ("POST", "/admin/api/maintenance/wipe-leaderboards"),
-        ("PUT", "/admin/api/maintenance/test-sign-in"),
-        ("POST", "/admin/api/maintenance/launcher-message"),
-        ("DELETE", "/admin/api/maintenance/launcher-message"),
-        ("PUT", "/admin/api/maintenance/stream-seats"),
-        ("POST", "/admin/api/database/maintenance"),
+        ("POST", "/admin/api/maintenance/run"),
+        ("PUT", "/admin/api/settings/test-sign-in"),
+        ("PUT", "/admin/api/settings/mariostrikers-reports"),
+        ("POST", "/admin/api/settings/launcher-message"),
+        ("DELETE", "/admin/api/settings/launcher-message"),
+        ("PUT", "/admin/api/settings/stream-seats"),
         ("POST", "/admin/api/keys"),
         ("POST", "/admin/api/keys/1/revoke"),
         ("POST", "/admin/api/rules"),

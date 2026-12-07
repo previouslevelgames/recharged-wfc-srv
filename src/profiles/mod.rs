@@ -279,7 +279,7 @@ impl ProfilesState {
     }
 
     /// Whether players may sign in with a name alone: the owner's switch on
-    /// the Maintenance page, else `PROFILES_TEST_SIGN_IN`. Off when the
+    /// the Settings page, else `PROFILES_TEST_SIGN_IN`. Off when the
     /// database cannot say.
     async fn test_sign_in(&self) -> bool {
         crate::switches::enabled(

@@ -5,11 +5,11 @@
 //! opened twice, deletes expired profile sessions and replay files no row
 //! lists, forgets its own old runs, and has PostgreSQL vacuum and analyze
 //! every table. Each run is kept, with what each task did and the
-//! database's size after it, for the Database page.
+//! database's size after it, for the Maintenance page.
 //!
 //! Several servers on one database run it once: the first takes an advisory
 //! lock, and a daily run in the last 12 hours stops the others. An owner can
-//! also start a run from the Database page ([`start`]) whenever none is
+//! also start a run from the Maintenance page ([`start`]) whenever none is
 //! running; it does not count as the day's.
 
 use std::{
@@ -29,7 +29,7 @@ pub const VARIABLES: [&str; 2] = ["MAINTENANCE_AT", "MAINTENANCE_TIME_ZONE"];
 /// 09:00, when the live server's players sleep or work.
 const DEFAULT_AT: i32 = 9 * 60;
 const DEFAULT_TIME_ZONE: &str = "Europe/Zurich";
-/// Runs shown on the Database page and kept.
+/// Runs shown on the Maintenance page and kept.
 const RUNS_KEPT_DAYS: i32 = 90;
 /// A daily run this recent stops another server's.
 const RAN_WITHIN_HOURS: i32 = 12;
@@ -71,7 +71,7 @@ impl Config {
         Ok(Some(Self { minutes, time_zone }))
     }
 
-    /// For the log and the Database page: `09:00 Europe/Zurich`.
+    /// For the log and the Maintenance page: `09:00 Europe/Zurich`.
     pub fn describe(&self) -> String {
         format!(
             "{:02}:{:02} {}",
@@ -112,7 +112,7 @@ pub async fn next_run(pool: &PgPool, config: &Config) -> Result<OffsetDateTime, 
     .await
 }
 
-/// The next run as the runner worked it out, for the Database page.
+/// The next run as the runner worked it out, for the Maintenance page.
 static NEXT: Mutex<Option<OffsetDateTime>> = Mutex::new(None);
 
 /// Runs the maintenance at each next run, for good.
@@ -187,7 +187,7 @@ pub(crate) async fn run_once(
     }
 }
 
-/// A run that `by`, an owner, starts from the Database page, whenever the
+/// A run that `by`, an owner, starts from the Maintenance page, whenever the
 /// last one was: false while one is going on. It goes on after the answer,
 /// on its own task, and stops no daily run.
 pub(crate) async fn start(
@@ -402,7 +402,7 @@ async fn task(name: &str, work: impl Future<Output = Result<(i64, Option<i64>), 
     }
 }
 
-/// A run, for the Database page.
+/// A run, for the Maintenance page.
 #[derive(Debug, Serialize)]
 pub(crate) struct Run {
     #[serde(with = "time::serde::rfc3339")]
@@ -415,8 +415,8 @@ pub(crate) struct Run {
     tasks: Vec<Task>,
 }
 
-/// The maintenance on the Database page: when it runs and its runs, the
-/// latest first.
+/// The daily maintenance for the Maintenance page: when it runs and its
+/// runs, the latest first.
 #[derive(Debug, Serialize)]
 pub(crate) struct Status {
     /// `09:00 Europe/Zurich`; none when it is off.
