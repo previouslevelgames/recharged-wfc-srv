@@ -2973,6 +2973,32 @@ mod tests {
         .unwrap();
         assert_eq!(unread, 0);
 
+        // A friends' game keeps its stats, not its moments.
+        sqlx::query("UPDATE online_matches SET mode = 'friends' WHERE match_id = $1")
+            .bind(match_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO replays (match_id, game, side, file, bytes, steps, received_at)
+             VALUES ($1, 4, 'home', $2, 1, 1, now() - interval '2 minutes')",
+        )
+        .bind(match_id)
+        .bind(older)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(replays.read_pending_stats(&pool).await.unwrap(), (1, 10));
+        let friends: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM game_stats WHERE match_id = $1 AND game = 4),
+                    (SELECT count(*) FROM game_moments WHERE match_id = $1 AND game = 4)",
+        )
+        .bind(match_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(friends, (10, 0));
+
         // A replay without stats is read too, and adds nothing.
         let mut plain = start();
         plain["profile_id"] = json!(anosch);

@@ -9,10 +9,12 @@ three sidekicks and the goalie of each team. The replay also lists the game's
 moments: each goal, shot, Mega Strike, item, hit, steal and foul the game
 counted, and in replays of newer builds each pass, pass received or
 intercepted, goalie save or shot off the post, deke, steal attempt and item
-that hit a player: when, by whom and where. They go to the table `game_moments`, a row
-each. Between them the two tables keep all the replay says about a game except
-its inputs: what happened between the moments (where everyone ran) only the
-game itself can tell, by playing the replay.
+that hit a player: when, by whom and where. A ranked game's go to the table
+`game_moments`, a row each; a friends' game keeps its moments in its replay
+file only, as they are most of the rows (about 270 a game). Between them the
+two tables keep all the replay says about a ranked game except its inputs:
+what happened between the moments (where everyone ran) only the game itself
+can tell, by playing the replay.
 
 Which games have stats follows `REPLAYS` ([install.md](install.md#replays)):
 with `ranked`, every ranked game that ended normally; with `all`, every game,
@@ -74,7 +76,7 @@ game counts some only for certain characters or modes, so many are 0.
 
 ## The moments
 
-`game_moments` has a row for each moment of a game, in the order they
+`game_moments` has a row for each moment of a ranked game, in the order they
 happened, flat like `game_stats`: every row carries its game and both teams'
 captains and profiles.
 
@@ -127,7 +129,8 @@ Captains, sidekicks and stadiums count only the games that ended normally: a gam
 cut short says little about who plays well. **CSV** downloads the span's
 `game_stats` rows, every column above, then the names of the row's Recharged
 player and Mii and the opponent's; **Moments** the span's `game_moments` rows
-with the players' names. The diagnostics token reads them too:
+with the players' names (ranked games only: with `mode=friends` it is empty).
+The diagnostics token reads them too:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -o stats.csv \
@@ -150,6 +153,6 @@ DELETE FROM game_stats;
 UPDATE replays SET stats_read_at = NULL WHERE file IS NOT NULL;
 ```
 
-A replay whose file is gone, or that has no stats, is marked read and adds no
-rows. Deleting a kept replay's row deletes its stats and moments with it. The
+Friends' games add their `game_stats` rows again, not their moments. A replay
+whose file is gone, or that has no stats, is marked read and adds no rows. Deleting a kept replay's row deletes its stats and moments with it. The
 replay files are where all of it comes from: keep them, and back them up.

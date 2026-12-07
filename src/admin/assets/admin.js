@@ -3163,7 +3163,7 @@ const statsView = {
     this.download.href = `/admin/api/stats.csv?${span}`;
     this.download.title = `${plural(content.totals.rows, 'row', 'rows')}: one per character of each game, every column of game_stats with the players' names`;
     this.moments.href = `/admin/api/moments.csv?${span}`;
-    this.moments.title = `${plural(content.totals.moments, 'row', 'rows')}: one per moment the game counted (goals, shots, passes, items, hits, steals...), every column of game_moments with the players' names`;
+    this.moments.title = `${plural(content.totals.moments, 'row', 'rows')}: one per moment the game counted (goals, shots, passes, items, hits, steals...) in ranked games, every column of game_moments with the players' names`;
   },
 
   build() {
@@ -3260,7 +3260,13 @@ function renderStats(data) {
       'section',
       { class: 'tiles', 'aria-label': 'Key figures' },
       tile('Games', count(games), `${span}, ${modeName} · ${integer.format(totals.cut_short)} more cut short`),
-      tile('With stats', share(games + totals.cut_short, totals.reported), `Of ${plural(totals.reported, 'game', 'games')} the reports name, with ${plural(totals.moments, 'moment', 'moments')}: older builds send none`),
+      tile(
+        'With stats',
+        share(games + totals.cut_short, totals.reported),
+        content.mode === 'friends'
+          ? `Of ${plural(totals.reported, 'game', 'games')} the reports name: older builds send none. Moments: ranked games only`
+          : `Of ${plural(totals.reported, 'game', 'games')} the reports name, with ${plural(totals.moments, 'moment', 'moments')} (ranked games only): older builds send none`,
+      ),
       tile('Won to 0', count(totals.shutouts), `${share(totals.shutouts, games)} of the games: the loser scored none`),
       tile(
         'Biggest win',

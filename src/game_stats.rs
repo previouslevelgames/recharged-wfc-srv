@@ -6,9 +6,10 @@
 //! a replay it reads them and stores ten rows in `game_stats`, one per
 //! captain, sidekick and goalie, each with its game, its team and the
 //! opponent's: one flat table that sums over any span of days without a
-//! join. The game's moments (each goal, shot, item, hit, steal, foul and, in
-//! newer replays, pass, save, deke...: when, who and where) go to
-//! `game_moments`, a row each, flat the same way.
+//! join. A ranked game's moments (each goal, shot, item, hit, steal, foul
+//! and, in newer replays, pass, save, deke...: when, who and where) go to
+//! `game_moments`, a row each, flat the same way; a friends' game keeps its
+//! moments in its replay file only (they are most of the rows).
 //! Replays kept before, and those whose stats could not be stored as they
 //! came, are read in the background ([`crate::replays::Replays::read_stats`]).
 //!
@@ -83,6 +84,9 @@ const MAX_STREAM: usize = 16 << 20;
 /// The replay stream's and its stats block's versions this server reads.
 const STREAM_VERSION: u32 = 1;
 const STATS_VERSION: u8 = 1;
+/// The mode whose games' moments `game_moments` keeps (docs/stats.md).
+pub(crate) const MOMENTS_MODE: &str = "ranked";
+
 /// The most moments a stats block holds.
 const MAX_EVENTS: usize = 1024;
 /// A moment's bytes in the stats block: its frame, clock, stat, side,
@@ -521,9 +525,10 @@ fn stadium(id: i32) -> &'static str {
 }
 
 /// Stores the stats of game `game` of `match_id`, read from its kept replay
-/// (`None`: the replay has none), and notes the replay read. How many rows it
-/// stored: 10 for a replay with stats, 0 for one without, or for a game the
-/// server already has.
+/// (`None`: the replay has none), with its moments when it is a ranked game,
+/// and notes the replay read. How many rows of `game_stats` it stored: 10 for
+/// a replay with stats, 0 for one without, or for a game the server already
+/// has.
 pub(crate) async fn store(
     pool: &PgPool,
     match_id: i64,
@@ -576,7 +581,13 @@ pub(crate) async fn store(
                     },
                 ],
             };
-            (rows(stats, &context), moment_rows(stats, &context))
+            // Friends' moments stay in the replay: few look at them.
+            let moments = if context.mode == MOMENTS_MODE {
+                moment_rows(stats, &context)
+            } else {
+                Vec::new()
+            };
+            (rows(stats, &context), moments)
         }),
     };
     if let Some((rows, moments)) = found {
@@ -589,14 +600,16 @@ pub(crate) async fn store(
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        sqlx::query!(
-            "INSERT INTO game_moments
-             SELECT * FROM jsonb_populate_recordset(NULL::game_moments, $1::text::jsonb)
-             ON CONFLICT DO NOTHING",
-            Value::Array(moments).to_string(),
-        )
-        .execute(&mut *tx)
-        .await?;
+        if !moments.is_empty() {
+            sqlx::query!(
+                "INSERT INTO game_moments
+                 SELECT * FROM jsonb_populate_recordset(NULL::game_moments, $1::text::jsonb)
+                 ON CONFLICT DO NOTHING",
+                Value::Array(moments).to_string(),
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     sqlx::query!(
         "UPDATE replays SET stats_read_at = now() WHERE match_id = $1 AND game = $2",
