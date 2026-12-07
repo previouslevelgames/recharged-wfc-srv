@@ -73,6 +73,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let profiles = recharged_wfc_srv::profiles::Config::from_env()?;
     let relay = recharged_wfc_srv::relay::Config::from_env()?;
     let mut replays = recharged_wfc_srv::replays::Config::from_env()?;
+    let maintenance = recharged_wfc_srv::maintenance::Config::from_env()?;
 
     // DATABASE_URL in local development; the container provides PG* instead.
     let database = match env::var("DATABASE_URL") {
@@ -172,6 +173,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Ok(joined) => info!("Split matches joined: {joined} (each side had opened one)"),
         Err(error) => warn!("Split matches not joined: {error}"),
     }
+    match &maintenance {
+        Some(config) => {
+            let next = recharged_wfc_srv::maintenance::next_run(app.pool(), config)
+                .await
+                .map_err(|error| {
+                    format!("MAINTENANCE_TIME_ZONE: {} ({error})", config.describe())
+                })?;
+            info!("Daily maintenance at {} (next {next})", config.describe());
+        }
+        None => info!("Daily maintenance off: MAINTENANCE_AT is off"),
+    }
+    recharged_wfc_srv::maintenance::note(maintenance.as_ref());
     match app.load_stream_seats().await {
         Ok(None) => {}
         Ok(Some(limits)) => info!(
@@ -195,6 +208,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         result = app.find_replay_players() => result?,
         result = app.read_game_stats() => result?,
         result = app.record_sets() => result?,
+        result = app.maintain(maintenance) => result?,
     }
     Ok(())
 }

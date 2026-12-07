@@ -15,6 +15,7 @@ mod gamestats;
 mod gpcm;
 mod html;
 mod launcher_message;
+pub mod maintenance;
 mod master;
 mod nas;
 mod natneg;
@@ -269,6 +270,20 @@ impl App {
             Some(replays) => replays.run(self.pool.clone()).await,
             None => std::future::pending().await,
         }
+    }
+
+    /// Runs the daily maintenance (docs/install.md, "Daily maintenance") at
+    /// `config`'s time, for good; off, waits for good.
+    pub async fn maintain(&self, config: Option<maintenance::Config>) -> std::io::Result<()> {
+        match config {
+            Some(config) => maintenance::run(self.pool.clone(), self.replays.clone(), config).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// The database, for the start's checks.
+    pub fn pool(&self) -> &sqlx::PgPool {
+        &self.pool
     }
 
     /// Reads the game stats of the kept replays not read yet (docs/stats.md),

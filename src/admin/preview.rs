@@ -47,7 +47,36 @@ const EMAIL: &str = "preview@example.com";
 async fn preview_the_dashboard(pool: PgPool) {
     seed(&pool).await;
     seed_api_keys(&pool).await;
+    seed_maintenance(&pool).await;
     serve(pool).await;
+}
+
+/// Two daily maintenance runs, one with a failed task, and when it runs.
+async fn seed_maintenance(pool: &PgPool) {
+    crate::maintenance::note(crate::maintenance::Config::from_env().unwrap().as_ref());
+    sqlx::query(
+        r#"INSERT INTO maintenance_runs (started_at, finished_at, size_bytes, tasks)
+           VALUES (now() - interval '2 days', now() - interval '2 days' + interval '41 seconds',
+                   140230656,
+                   '[{"task":"settle_idle","count":3,"bytes":null,"ms":12,"error":null},
+                     {"task":"join_split","count":1,"bytes":null,"ms":30,"error":null},
+                     {"task":"expired_sessions","count":17,"bytes":null,"ms":4,"error":null},
+                     {"task":"orphan_replay_files","count":2,"bytes":91341,"ms":220,"error":null},
+                     {"task":"old_runs","count":0,"bytes":null,"ms":1,"error":null},
+                     {"task":"vacuum","count":0,"bytes":5242880,"ms":40310,"error":null}]'),
+                  (now() - interval '1 day', now() - interval '1 day' + interval '38 seconds',
+                   141557760,
+                   '[{"task":"settle_idle","count":0,"bytes":null,"ms":9,"error":null},
+                     {"task":"join_split","count":0,"bytes":null,"ms":22,"error":null},
+                     {"task":"expired_sessions","count":4,"bytes":null,"ms":3,"error":null},
+                     {"task":"orphan_replay_files","count":0,"bytes":null,"ms":0,
+                      "error":"file: Permission denied (os error 13)"},
+                     {"task":"old_runs","count":0,"bytes":null,"ms":1,"error":null},
+                     {"task":"vacuum","count":0,"bytes":0,"ms":37900,"error":null}]')"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

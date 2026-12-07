@@ -87,6 +87,8 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `REPLAYS` | no | Which online games' replays the server keeps: `all` (every game, for tests), `ranked` (every ranked game) or `top` (ranked games with a player in the first `REPLAY_TOP` places of the season's board, this season or the last). See [Replays](#replays). Unset or `off`: none. |
 | `REPLAY_TOP` | no | The places `top` counts, 1 to 1000. Default: `10`. |
 | `REPLAY_DIR` | no | Replay folder inside the container. Default: `/var/lib/recharged-wfc-srv/replays`, the mapped **Path (Replays)**. Leave unset to use this default. |
+| `MAINTENANCE_AT` | no | When the [daily maintenance](#daily-maintenance) runs, `HH:MM`. Default: `09:00`. `off`: never. |
+| `MAINTENANCE_TIME_ZONE` | no | The time zone of `MAINTENANCE_AT`, as PostgreSQL names it (e.g. `Europe/Zurich`, `UTC`). Default: `Europe/Zurich`. An unknown one stops the server at the start. |
 | `RUST_LOG` | no | Which messages to log. Default: `info`. `info,tower_http=debug` adds one line per HTTP request. |
 
 With the mapping above, the **SQL data lives on your Unraid server at**
@@ -140,6 +142,29 @@ The games of those series also stream to the server as they are played: the
 dashboard's **Matches** page then has a **Watch** button, whose file a Recharged
 set to this server opens to watch the match live ([reports.md](reports.md#live-streams)).
 The streams stay in memory only.
+
+## Daily maintenance
+
+Once a day at `MAINTENANCE_AT` (09:00 in Zurich unless set), when few play,
+the server tidies its data:
+
+- it settles the matches no report came for in 30 minutes and joins the
+  matches one series opened twice ([reports.md](reports.md#pairing)), as it
+  does at the start;
+- it deletes the expired sign-ins of the launcher's profiles;
+- it deletes the replay files in **Path (Replays)** that no replay row lists
+  any more (a deleted player's games, a file a stopped server left half
+  written), once they are a day old, and counts the listed files that are
+  missing;
+- it has PostgreSQL vacuum and analyze every table, which frees the room of
+  deleted and updated rows for new ones and keeps the planner's statistics
+  fresh (PostgreSQL's autovacuum does both too, at its own times).
+
+The dashboard's **Database** page shows when it runs next and what its runs of
+the last 90 days did, with the database's size after each. Several servers on
+one database run it once: the first takes it, and a run in the last 12 hours
+stops the others. It never deletes matches, games, stats or replays that rows
+still list.
 
 ## Connecting the game
 

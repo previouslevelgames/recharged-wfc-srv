@@ -2825,6 +2825,7 @@ function renderDatabase(data, now) {
         'No tables.',
       ),
     ),
+    maintenanceCard(db.maintenance, now),
     card(
       'Migrations',
       'Applied by the server when it starts',
@@ -2841,6 +2842,56 @@ function renderDatabase(data, now) {
       ),
     ),
   ];
+}
+
+/** What each task of the daily maintenance did, as the runs' table says it. */
+const MAINTENANCE_TASKS = {
+  settle_idle: (n) => `${integer.format(n)} quiet ${n === 1 ? 'match' : 'matches'} settled`,
+  join_split: (n) => `${integer.format(n)} split ${n === 1 ? 'match' : 'matches'} joined`,
+  expired_sessions: (n) => `${integer.format(n)} expired ${n === 1 ? 'session' : 'sessions'} deleted`,
+  orphan_replay_files: (n) => `${integer.format(n)} unlisted replay ${n === 1 ? 'file' : 'files'} deleted`,
+  missing_replay_files: (n) => `${integer.format(n)} listed replay ${n === 1 ? 'file' : 'files'} missing`,
+  old_runs: (n) => `${integer.format(n)} old ${n === 1 ? 'run' : 'runs'} forgotten`,
+};
+
+/** The daily maintenance: when it runs and what its last runs did. */
+function maintenanceCard(maintenance, now) {
+  const subtitle = maintenance.at
+    ? `Every day at ${maintenance.at}${maintenance.next_at ? ` · next ${dateTime.format(new Date(maintenance.next_at))}` : ''}`
+    : 'Off: MAINTENANCE_AT is off';
+  const done = (run) => {
+    const parts = [];
+    for (const task of run.tasks) {
+      if (task.error) {
+        parts.push(h('span', { class: 'badge', 'data-tone': 'critical', title: task.error }, `${task.task} failed`));
+      } else if (task.task === 'vacuum') {
+        parts.push(task.bytes > 0 ? `vacuumed, ${bytes(task.bytes)} freed` : 'vacuumed');
+      } else if (task.count > 0) {
+        const text = MAINTENANCE_TASKS[task.task] ? MAINTENANCE_TASKS[task.task](task.count) : `${task.task}: ${task.count}`;
+        parts.push(task.bytes > 0 ? `${text} (${bytes(task.bytes)})` : text);
+      }
+    }
+    if (!run.finished_at) parts.unshift(badge('warning', 'Unfinished'));
+    return parts.flatMap((part, index) => (index ? [' · ', part] : [part]));
+  };
+  return card(
+    'Daily maintenance',
+    subtitle,
+    table(
+      [
+        { label: 'Ran', cell: (run) => ago(run.started_at, now) },
+        {
+          label: 'Took',
+          num: true,
+          cell: (run) => (run.finished_at ? duration((Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000) : '—'),
+        },
+        { label: 'Size after', num: true, cell: (run) => (run.size_bytes == null ? '—' : bytes(run.size_bytes)) },
+        { label: 'What it did', class: 'wrap', cell: done },
+      ],
+      maintenance.runs,
+      'No runs yet.',
+    ),
+  );
 }
 
 // --- Logs ----------------------------------------------------------------
