@@ -353,6 +353,16 @@ impl Gpcm {
             .is_some_and(|session| session.login_ticket == login_ticket)
     }
 
+    /// Whether some login's game holds `login_ticket` (GPCM's `lt`): an
+    /// upload that proves a login so may come from any address, as
+    /// [`Gpcm::logged_in_with`] tells for its own profile.
+    pub fn any_login_with(&self, login_ticket: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .values()
+            .any(|session| session.login_ticket == login_ticket)
+    }
+
     /// Keeps the puts of these profiles' logins off the boards from now on:
     /// an admin deletes their scores, and a game puts its whole running total,
     /// so its next match would put the old one back. Its next login reads no

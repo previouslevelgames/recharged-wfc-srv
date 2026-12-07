@@ -26,7 +26,7 @@ use axum::{
         ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
         rejection::{BytesRejection, QueryRejection},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -127,16 +127,19 @@ pub fn router(
     router.with_state(state)
 }
 
-/// Before a dossier's body is read: a request from no login's address is
-/// refused as one from another profile's would be, without reading its
-/// bytes. The handler then checks the dossier's own profile.
+/// Before an upload's body is read: a request with no login's ticket, from no
+/// login's address, is refused as one from another profile's would be,
+/// without reading its bytes. The handler then checks the upload's own
+/// profile.
 async fn from_a_login(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
-    if !state.gpcm.any_http_login_at(peer.ip()) {
+    let ticket =
+        login_ticket(request.headers()).is_some_and(|ticket| state.gpcm.any_login_with(ticket));
+    if !ticket && !state.gpcm.any_http_login_at(peer.ip()) {
         warn!(target: "reports", %peer, path = request.uri().path(), "upload from no login");
         return json_error(
             StatusCode::FORBIDDEN,
@@ -149,6 +152,7 @@ async fn from_a_login(
 async fn receive(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -163,7 +167,7 @@ async fn receive(
             // Counted for a game logged in from here only: a stranger could
             // name any profile.
             if let Some(profile_id) = profile_id(&body)
-                && logged_in_at(&state.gpcm, profile_id, peer.ip())
+                && from_login(&state.gpcm, profile_id, peer.ip(), &headers)
             {
                 state
                     .count_refusal(profile_id, "invalid", &problem, peer)
@@ -173,15 +177,24 @@ async fn receive(
         }
     };
 
-    // As for gamestats2's puts (docs/gamestats2.md, "Trust"): a profile id
-    // is easy to learn, the login's addresses are not.
+    // A profile id is easy to learn; the login's ticket and addresses are
+    // not (Trust in docs/reports.md).
     let login = state.gpcm.login_addresses(report.profile_id);
-    if !login.is_some_and(|login| login.contains(peer.ip())) {
+    let ticket = login_ticket(&headers);
+    let by_ticket =
+        ticket.is_some_and(|ticket| state.gpcm.logged_in_with(report.profile_id, ticket));
+    let by_address = login.is_some_and(|login| login.contains(peer.ip()));
+    if by_ticket && !by_address {
+        debug!(target: "reports", profile_id = report.profile_id, %peer, "report by its login ticket from another address");
+    }
+    if !by_ticket && !by_address {
         let logged_in_from = login.map(|login| login.to_string());
-        warn!(target: "reports", profile_id = report.profile_id, %peer, ?logged_in_from, "report from elsewhere");
-        let problem = match login {
-            Some(login) => format!("logged in from {login}"),
-            None => "not logged in".to_owned(),
+        let with_ticket = ticket.is_some();
+        warn!(target: "reports", profile_id = report.profile_id, %peer, ?logged_in_from, with_ticket, "report from elsewhere");
+        let problem = match (login, with_ticket) {
+            (Some(login), false) => format!("logged in from {login}"),
+            (Some(login), true) => format!("logged in from {login}, with another login ticket"),
+            (None, _) => "not logged in".to_owned(),
         };
         state
             .count_refusal(report.profile_id, "elsewhere", &problem, peer)
@@ -227,6 +240,7 @@ async fn receive(
 async fn receive_error(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -245,10 +259,10 @@ async fn receive_error(
             "too many errors from this address",
         );
     }
-    // Only a profile logged in from where the error came is kept.
+    // Only a profile whose login sent the error is kept.
     let profile_id = error
         .profile_id
-        .filter(|&id| logged_in_at(&state.gpcm, id, peer.ip()));
+        .filter(|&id| from_login(&state.gpcm, id, peer.ip(), &headers));
     let address = peer.ip().to_string();
     match errors::store(&state.pool, &error, profile_id, &address).await {
         Ok(()) => {
@@ -271,6 +285,7 @@ async fn receive_error(
 async fn receive_dossier(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let body = match body {
@@ -287,7 +302,7 @@ async fn receive_dossier(
         Err(problem) => return refuse(peer, &problem),
     };
     let profile_id = dossier.profile_id;
-    if !logged_in_at(&state.gpcm, profile_id, peer.ip()) {
+    if !from_login(&state.gpcm, profile_id, peer.ip(), &headers) {
         warn!(target: "reports", profile_id, %peer, "dossier from elsewhere");
         return json_error(
             StatusCode::FORBIDDEN,
@@ -343,6 +358,7 @@ struct ReplayQuery {
 async fn receive_replay(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     query: Result<Query<ReplayQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -369,7 +385,7 @@ async fn receive_replay(
     let Some(replays) = state.replays.as_ref() else {
         return json_error(StatusCode::NOT_FOUND, "no replays here");
     };
-    if !logged_in_at(&state.gpcm, profile_id, peer.ip()) {
+    if !from_login(&state.gpcm, profile_id, peer.ip(), &headers) {
         warn!(target: "replays", profile_id, %peer, "replay from elsewhere");
         return json_error(
             StatusCode::FORBIDDEN,
@@ -429,6 +445,7 @@ struct StreamQuery {
 async fn receive_stream(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     query: Result<Query<StreamQuery>, QueryRejection>,
     body: Body,
 ) -> Response {
@@ -447,7 +464,7 @@ async fn receive_stream(
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    let match_id = match streamed_game(&state, peer, profile_id, series, game).await {
+    let match_id = match streamed_game(&state, peer, &headers, profile_id, series, game).await {
         Ok(match_id) => match_id,
         Err(refused) => return refused,
     };
@@ -486,6 +503,7 @@ async fn receive_stream(
 async fn streamed_game(
     state: &ReportsState,
     peer: SocketAddr,
+    headers: &HeaderMap,
     profile_id: i32,
     series: i64,
     game: i32,
@@ -496,7 +514,7 @@ async fn streamed_game(
     if !(1..=9).contains(&game) {
         return Err(json_error(StatusCode::BAD_REQUEST, "game: 1 to 9"));
     }
-    if !logged_in_at(&state.gpcm, profile_id, peer.ip()) {
+    if !from_login(&state.gpcm, profile_id, peer.ip(), headers) {
         warn!(target: "streams", profile_id, %peer, "stream from elsewhere");
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -541,6 +559,7 @@ struct SkipQuery {
 async fn receive_skip(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     query: Result<Query<SkipQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(SkipQuery {
@@ -559,7 +578,7 @@ async fn receive_skip(
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    let match_id = match streamed_game(&state, peer, profile_id, series, game).await {
+    let match_id = match streamed_game(&state, peer, &headers, profile_id, series, game).await {
         Ok(match_id) => match_id,
         Err(refused) => return refused,
     };
@@ -938,13 +957,14 @@ struct ForfeitQuery {
 async fn forfeit(
     State(state): State<ReportsState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     query: Result<Query<ForfeitQuery>, QueryRejection>,
 ) -> Response {
     let Ok(Query(ForfeitQuery { profile_id })) = query else {
         debug!(target: "reports", %peer, "forfeit asked without a profile");
         return json_error(StatusCode::BAD_REQUEST, "profile_id: a WFC profile");
     };
-    if !logged_in_at(&state.gpcm, profile_id, peer.ip()) {
+    if !from_login(&state.gpcm, profile_id, peer.ip(), &headers) {
         debug!(target: "reports", profile_id, %peer, "forfeit asked from elsewhere");
         return json_error(
             StatusCode::FORBIDDEN,
@@ -1032,6 +1052,28 @@ impl ReportsState {
             warn!(target: "reports", %error, "database error");
         }
     }
+}
+
+/// The header a Recharged game proves its WFC login with: the login ticket
+/// (`lt`) GPCM gave that login (Trust in docs/reports.md).
+pub const LOGIN_TICKET_HEADER: &str = "x-login-ticket";
+
+/// The login ticket a request carries, if it carries one.
+fn login_ticket(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(LOGIN_TICKET_HEADER)?
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|ticket| !ticket.is_empty())
+}
+
+/// Whether a request from `address` with `headers` is `profile_id`'s login's
+/// own: it carries that login's ticket, from any address, or else it comes
+/// from one of the login's addresses (games that send no ticket).
+fn from_login(gpcm: &Gpcm, profile_id: i32, address: IpAddr, headers: &HeaderMap) -> bool {
+    login_ticket(headers).is_some_and(|ticket| gpcm.logged_in_with(profile_id, ticket))
+        || logged_in_at(gpcm, profile_id, address)
 }
 
 /// Whether `profile_id` is logged in and `address` is one of its login's.
@@ -1122,6 +1164,18 @@ mod tests {
             address: [u8; 4],
             body: impl Into<Body>,
         ) -> (StatusCode, Value) {
+            self.post_with(path, address, None, body).await
+        }
+
+        /// [`Self::post_to`] with the login ticket `ticket` in its header, as
+        /// Recharged games send it.
+        async fn post_with(
+            &self,
+            path: &str,
+            address: [u8; 4],
+            ticket: Option<&str>,
+            body: impl Into<Body>,
+        ) -> (StatusCode, Value) {
             let app = router(
                 self.pool.clone(),
                 self.gpcm.clone(),
@@ -1129,11 +1183,13 @@ mod tests {
                 self.streams.clone(),
             )
             .layer(MockConnectInfo(SocketAddr::from((address, 51000))));
-            let request = Request::post(path)
+            let mut request = Request::post(path)
                 .header(header::HOST, "2.31.48.136")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(body.into())
-                .unwrap();
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(ticket) = ticket {
+                request = request.header(LOGIN_TICKET_HEADER, ticket);
+            }
+            let request = request.body(body.into()).unwrap();
             let response = app.oneshot(request).await.unwrap();
             let status = response.status();
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -1497,6 +1553,100 @@ mod tests {
         assert!(answer["match_id"].as_i64().unwrap() > 0);
         // The same report again: the same match.
         assert_eq!(server.report(ANOSCH_HOME, &body).await, (status, answer));
+    }
+
+    /// Some networks send each connection out by another address of theirs
+    /// (2026-12-06: half of a player's reports came from neither of his
+    /// login's): the login's ticket proves the report wherever it comes from.
+    #[sqlx::test]
+    async fn a_report_with_its_login_ticket_counts_from_any_address(pool: PgPool) {
+        const ELSEWHERE: [u8; 4] = [192, 0, 2, 9];
+        const REPORTS: &str = "/api/v1/wfc/reports";
+        let server = Server::new(pool);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let mut body = start();
+        body["profile_id"] = json!(anosch);
+        let body = body.to_string();
+
+        // An empty ticket, another login's or a made-up one proves nothing.
+        let refused = json!({"error": "profile not logged in from this address"});
+        for ticket in [
+            String::new(),
+            format!("ticket-{sam}"),
+            "ticket-1".to_owned(),
+        ] {
+            assert_eq!(
+                server
+                    .post_with(REPORTS, ELSEWHERE, Some(&ticket), body.clone())
+                    .await,
+                (StatusCode::FORBIDDEN, refused.clone()),
+                "{ticket}"
+            );
+        }
+        let refusal = sqlx::query_scalar!(
+            "SELECT problem FROM report_refusals WHERE profile_id = $1",
+            anosch
+        )
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal,
+            "logged in from 203.0.113.4, with another login ticket"
+        );
+
+        let ticket = format!("ticket-{anosch}");
+        let (status, answer) = server
+            .post_with(REPORTS, ELSEWHERE, Some(&ticket), body.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        // From the login's address a stale ticket still counts, as no ticket.
+        assert_eq!(
+            server
+                .post_with(REPORTS, ANOSCH_HOME, Some("ticket-1"), body)
+                .await,
+            (status, answer)
+        );
+        // The ticket is not kept with the report.
+        let kept = sqlx::query_scalar!("SELECT body FROM online_match_events")
+            .fetch_one(&server.pool)
+            .await
+            .unwrap();
+        assert!(!kept.contains(&ticket), "{kept}");
+    }
+
+    /// An upload with a login's ticket is read from any address; the handler
+    /// then wants its own profile's ticket.
+    #[sqlx::test]
+    async fn an_upload_with_a_login_ticket_is_read_from_any_address(pool: PgPool) {
+        const DESYNCS: &str = "/api/v1/wfc/desyncs";
+        const ELSEWHERE: [u8; 4] = [192, 0, 2, 9];
+        let server = Server::new(pool);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let too_big = vec![0u8; dossiers::MAX_BYTES + 1];
+        let (status, _) = server
+            .post_with(DESYNCS, ELSEWHERE, Some("ticket-1"), too_big.clone())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let ticket = format!("ticket-{anosch}");
+        let (status, _) = server
+            .post_with(DESYNCS, ELSEWHERE, Some(&ticket), too_big)
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+        let mut d = dossier(Side::Home);
+        d.profile_id = sam;
+        let (status, answer) = server
+            .post_with(DESYNCS, ELSEWHERE, Some(&ticket), d.encode())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        d.profile_id = anosch;
+        let (status, answer) = server
+            .post_with(DESYNCS, ELSEWHERE, Some(&ticket), d.encode())
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     }
 
     #[sqlx::test]

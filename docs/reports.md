@@ -621,14 +621,21 @@ and Recharged shows the reason and stops.
 
 ## Trust
 
-As for gamestats2's puts ([gamestats2.md](gamestats2.md#trust)), a report
-counts only from its `profile_id`'s login: the address its GPCM connection
-came from, or the address of the NAS login whose token GPCM accepted (some
-networks send the game's HTTP out by another address than its GPCM
-connection). The game reports while it is online, and a profile id is easy
-to learn. The rest
-is the game's word. A result two games agree on is what the server keeps; a
-game they saw differently stays disputed.
+A report counts only from its `profile_id`'s login. Newer Recharged builds
+prove it with the login's GPCM ticket (`lt`) in an `X-Login-Ticket` header, on
+reports, error codes, desync dossiers, replays, streams and forfeits alike:
+with the ticket of that profile's login, the report counts from any address.
+Some networks send a game's requests out by two or more addresses in turn
+(carrier-grade NAT), and the address check refused part of their reports.
+Without the header, or with another ticket, the server goes by the address, as
+for gamestats2's puts ([gamestats2.md](gamestats2.md#trust)): the one its GPCM
+connection came from, or the one of the NAS login whose token GPCM accepted
+(some networks send the game's HTTP out by another address than its GPCM
+connection). Refused, the answer is 403; the refusals are counted on the
+Monitoring page. The ticket is not stored with the report. The game reports
+while it is online, and a profile id is easy to learn. The rest is the game's
+word. A result two games agree on is what the server keeps; a game they saw
+differently stays disputed.
 
 ## Pairing
 
