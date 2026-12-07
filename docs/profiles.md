@@ -570,6 +570,7 @@ the launcher and the game get has
 
 ```json
 "mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812, "placement": null,
+                  "season_reward": {"number": 2, "name": "Silver", "wins": 3, "required": 5},
                   "title": "TOURNAMENT WINNER", "title_style": "tournament"}
 ```
 
@@ -577,7 +578,10 @@ the launcher and the game get has
 matches are played) and `tier` its tier, from the site's rank ladder; both
 and `elo` are `null` for a player who hides their statistics there, and
 between two seasons. `placement` is `{"played": 1, "required": 5}` while the
-placement matches are still to be played, `null` after them. `title` is the
+placement matches are still to be played, `null` after them. `season_reward`
+is their season reward level: `number` 0 (`Unranked`) during the placement
+matches, then 1 (Bronze) to 7 (Strikers Titan), with the `wins` of the
+`required` ones that level asks for; `null` with `rank`. `title` is the
 title they chose, in capitals, with its look on the site (`title_style`),
 `null` without one; the site gives MSC's titles only (an SMS or MSBL one is
 none here). `mariostrikers` is `null` without the key, for players without

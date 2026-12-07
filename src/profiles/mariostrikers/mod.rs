@@ -92,6 +92,8 @@ pub struct Standing {
     pub elo: Option<i64>,
     /// Their placement matches, while they are still to be played.
     pub placement: Option<Placement>,
+    /// Their season reward level this season.
+    pub season_reward: Option<SeasonReward>,
     /// The title they chose, in capitals, e.g. `TOURNAMENT WINNER`.
     pub title: Option<String>,
     /// Its look on the site (`free`, `season`, `special`, ...).
@@ -102,6 +104,21 @@ pub struct Standing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Placement {
     pub played: i64,
+    pub required: i64,
+}
+
+/// A season reward level: `number` 0 while the placement matches are
+/// played, then 1 (Bronze) to 7 (Strikers Titan), with the `wins` of the
+/// `required` ones the level asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SeasonReward {
+    #[serde(default)]
+    pub number: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub wins: i64,
+    #[serde(default)]
     pub required: i64,
 }
 
@@ -135,6 +152,8 @@ struct Rating {
     elo: f64,
     rank: Rank,
     placement: Option<PlacementAnswer>,
+    #[serde(default)]
+    season_reward_level: Option<SeasonReward>,
 }
 
 #[derive(Deserialize)]
@@ -576,6 +595,7 @@ impl MarioStrikers {
                     played: placement.played,
                     required: placement.required,
                 });
+            standing.season_reward = rating.season_reward_level;
         }
         let given = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         standing.title = given(player.title);
@@ -992,7 +1012,8 @@ mod tests {
             r#"{"player": {"discord_id": "195905866527014912", "player_id": 223, "name": "GoldCobra",
                 "title": "WFC 200-0 SEASON WORLD RECORD", "title_style": "special",
                 "stats_hidden": false, "msc_1v1": {"season": {"id": 3}, "elo": 811.6,
-                "rank": {"number": 5, "name": "Silver II"}, "placement": {"played": 5}}}}"#,
+                "rank": {"number": 5, "name": "Silver II"}, "placement": {"played": 5},
+                "season_reward_level": {"number": 2, "name": "Silver", "wins": 3, "required": 5}}}}"#,
         )
         .unwrap();
         assert_eq!(answer.player.title, "WFC 200-0 SEASON WORLD RECORD");
@@ -1000,6 +1021,15 @@ mod tests {
         let rating = answer.player.msc_1v1.unwrap();
         assert_eq!((rating.elo.round() as i64, rating.rank.number), (812, 5));
         assert_eq!(rating.rank.name, "Silver II");
+        assert_eq!(
+            rating.season_reward_level,
+            Some(SeasonReward {
+                number: 2,
+                name: "Silver".into(),
+                wins: 3,
+                required: 5
+            })
+        );
 
         let placing: PlacementAnswer =
             serde_json::from_str(r#"{"played": 1, "required": 5, "complete": false}"#).unwrap();
