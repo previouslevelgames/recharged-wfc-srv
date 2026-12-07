@@ -178,6 +178,11 @@ pub(crate) fn router(
         .route("/api/v1/sign-out", post(sign_out))
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/country", put(choose_country))
+        .route("/api/v1/me/mariostrikers/titles", get(mariostrikers_titles))
+        .route(
+            "/api/v1/me/mariostrikers/title",
+            put(pick_mariostrikers_title),
+        )
         .route("/api/v1/me/name", put(names::rename))
         .route("/api/v1/me/discord", delete(unlink_discord))
         .route("/api/v1/names", get(names::free))
@@ -790,6 +795,116 @@ async fn choose_country(
         }))
         .into_response(),
         Err(error) => database_error(error),
+    }
+}
+
+/// A title pick's (or the titles') refusal for the launcher and the game:
+/// what to say, and a `code` to tell them apart.
+fn title_refusal(error: mariostrikers::PickError) -> Response {
+    use mariostrikers::PickError;
+    let (status, code, message) = match &error {
+        PickError::NoSite => (
+            StatusCode::NOT_FOUND,
+            "no_site",
+            "this server has no mariostrikers.gg",
+        ),
+        PickError::NoProfile => (
+            StatusCode::NOT_FOUND,
+            "no_profile",
+            "mariostrikers.gg has no profile for the player's Discord",
+        ),
+        PickError::Token => (
+            StatusCode::UNAUTHORIZED,
+            "discord_token",
+            "Discord does not accept the player's token",
+        ),
+        PickError::WrongApplication => (
+            StatusCode::FORBIDDEN,
+            "discord_application",
+            "the Discord token is another application's",
+        ),
+        PickError::Locked(_) => (
+            StatusCode::CONFLICT,
+            "locked",
+            "a moderator's title of shame keeps the player's title for now",
+        ),
+        PickError::NotAvailable => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_available",
+            "the player cannot pick that title",
+        ),
+        PickError::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "mariostrikers.gg can't answer now",
+        ),
+    };
+    let mut body = json!({ "error": message, "code": code });
+    if let PickError::Locked(Some(until)) = error {
+        body["locked_until"] = json!(until);
+    }
+    (status, Json(body)).into_response()
+}
+
+/// The titles the signed-in Discord player can pick on mariostrikers.gg
+/// (docs/profiles.md, "Titles").
+async fn mariostrikers_titles(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let discord_id = match players::discord_id(&state.pool, player.id).await {
+        Ok(Some(discord_id)) => discord_id,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "the player has no Discord"),
+        Err(error) => return database_error(error),
+    };
+    match mariostrikers::titles(&discord_id).await {
+        Ok(titles) => Json(titles).into_response(),
+        Err(error) => title_refusal(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct TitlePick {
+    discord_access_token: String,
+    title: String,
+}
+
+/// The signed-in Discord player picks their title with their Discord access
+/// token, which goes to mariostrikers.gg with this one request: their
+/// standing with it.
+async fn pick_mariostrikers_title(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(pick): Json<TitlePick>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let discord_id = match players::discord_id(&state.pool, player.id).await {
+        Ok(Some(discord_id)) => discord_id,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "the player has no Discord"),
+        Err(error) => return database_error(error),
+    };
+    if pick.discord_access_token.is_empty() {
+        return title_refusal(mariostrikers::PickError::Token);
+    }
+    let token = discord::AccessToken::given(pick.discord_access_token);
+    match mariostrikers::pick_title(token, &pick.title).await {
+        // The site acted for the token's account, which is the player's own.
+        Ok((picked, _)) if !picked.is_empty() && picked != discord_id => {
+            warn!(target: "profiles", "a title pick came with another Discord account's token");
+            json_error(
+                StatusCode::FORBIDDEN,
+                "the Discord token is another account's",
+            )
+        }
+        Ok((_, standing)) => Json(json!({ "mariostrikers": standing })).into_response(),
+        Err(error) => title_refusal(error),
     }
 }
 
