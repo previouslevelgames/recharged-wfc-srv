@@ -36,8 +36,10 @@ use super::discord::AccessToken;
 
 pub mod ladder;
 mod reports;
+mod titles;
 
 pub use ladder::ladder;
+pub use titles::{PickError, pick_title, titles};
 
 /// The site, unless `MARIOSTRIKERS_URL` names another (a test server's).
 pub const DEFAULT_URL: &str = "https://mariostrikers.gg";
@@ -117,6 +119,9 @@ struct PlayerAnswer {
 
 #[derive(Deserialize)]
 struct RatedPlayer {
+    /// The Discord account's id (a title pick's answer says whose it is).
+    #[serde(default)]
+    discord_id: String,
     /// The site's `""` for none, and for a title of another game.
     #[serde(default)]
     title: String,
@@ -554,6 +559,11 @@ impl MarioStrikers {
         let Some(PlayerAnswer { player }) = self.get(&path, true).await? else {
             return Ok(Answer::NoProfile);
         };
+        Ok(Answer::Profile(self.standing_of(player).await))
+    }
+
+    /// The standing of the site's `player`; none with nothing to show.
+    async fn standing_of(&self, player: RatedPlayer) -> Option<Standing> {
         let mut standing = Standing::default();
         if let Some(rating) = player.msc_1v1 {
             standing.tier = self.tier(rating.rank.number).await;
@@ -572,7 +582,7 @@ impl MarioStrikers {
         if standing.title.is_some() {
             standing.title_style = given(player.title_style);
         }
-        Ok(Answer::Profile((!standing.is_empty()).then_some(standing)))
+        (!standing.is_empty()).then_some(standing)
     }
 
     async fn log_in(&self, discord_id: String, token: AccessToken) {

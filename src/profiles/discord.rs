@@ -80,12 +80,18 @@ pub struct Account {
 }
 
 /// The access token of a sign-in, for what the server does with it right
-/// after (mariostrikers.gg's login). It stays out of logs and never reaches
-/// the launcher.
+/// after (mariostrikers.gg's login), or one a player's launcher or game sent
+/// for a title pick there. It stays out of logs, and the server's own never
+/// reach the launcher.
 #[derive(Clone)]
 pub struct AccessToken(String);
 
 impl AccessToken {
+    /// A token the player's launcher or game sent, for one request.
+    pub fn given(token: String) -> Self {
+        Self(token)
+    }
+
     pub fn secret(&self) -> &str {
         &self.0
     }
