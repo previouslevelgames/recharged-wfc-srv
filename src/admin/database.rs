@@ -78,7 +78,7 @@ struct Connection {
     query: Option<String>,
 }
 
-/// An applied migration (`_sqlx_migrations`).
+/// An applied migration (`_sqlx_migrations`), the latest first.
 #[derive(Serialize)]
 struct Migration {
     version: i64,
@@ -177,7 +177,7 @@ async fn migrations(conn: &mut PgConnection) -> Result<Vec<Migration>, sqlx::Err
                   success,
                   execution_time / 1000000 AS "execution_ms!"
            FROM _sqlx_migrations
-           ORDER BY version"#
+           ORDER BY version DESC"#
     )
     .fetch_all(conn)
     .await

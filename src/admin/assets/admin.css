@@ -2295,7 +2295,8 @@ dialog.set-dialog {
 }
 
 /* The tournaments hidden from the game: a line each, its menu at the end. */
-.tournament-tabs {
+.tournament-tabs,
+.page-tabs {
   justify-self: start;
 }
 

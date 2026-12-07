@@ -2777,6 +2777,71 @@ function renderDatabase(data, now) {
   const rate = samples.at(-1);
   const tone = { active: 'accent', 'idle in transaction': 'warning', 'idle in transaction (aborted)': 'critical' };
 
+  const cards = {
+    maintenance: () => maintenanceCard(db.maintenance, now, data.viewer.owner),
+    tables: () =>
+      card(
+        'Tables',
+        "Row counts are PostgreSQL's estimates · the largest first",
+        table(
+          [
+            { label: 'Table', cell: (t) => h('code', null, t.name) },
+            { label: 'Rows', num: true, cell: (t) => integer.format(t.rows) },
+            { label: 'Size', num: true, cell: (t) => bytes(t.total_bytes) },
+            { label: 'Indexes', num: true, cell: (t) => bytes(t.index_bytes) },
+            { label: 'Dead rows', num: true, cell: (t) => integer.format(t.dead_rows) },
+            { label: 'Seq. scans', num: true, cell: (t) => count(t.seq_scans) },
+            { label: 'Index scans', num: true, cell: (t) => (t.index_scans == null ? '—' : count(t.index_scans)) },
+            { label: 'Vacuumed', cell: (t) => ago(t.last_vacuum, now) },
+            { label: 'Analyzed', cell: (t) => ago(t.last_analyze, now) },
+          ],
+          db.tables,
+          'No tables.',
+        ),
+      ),
+    connections: () =>
+      card(
+        'Connections',
+        'Clients of PostgreSQL, besides this dashboard',
+        table(
+          [
+            { label: 'PID', num: true, cell: (c) => `${c.pid}` },
+            { label: 'State', cell: (c) => badge(tone[c.state], c.state || 'unknown') },
+            { label: 'For', cell: (c) => (c.state_since ? duration(since(c.state_since, now)) : '—') },
+            { label: 'Application', cell: (c) => [c.application || '—', h('span', { class: 'sub' }, [c.user, c.database].filter(Boolean).join(' @ '))] },
+            { label: 'Client', cell: (c) => c.client || 'local socket' },
+            { label: 'Connected', cell: (c) => (c.connected_at ? ago(c.connected_at, now) : '—') },
+            { label: 'Waiting for', cell: (c) => c.wait || '—' },
+            { label: 'Query', class: 'query', cell: (c) => (c.query ? h('code', { title: c.query }, c.query) : '—') },
+          ],
+          db.connections,
+          'No other connections.',
+        ),
+      ),
+    migrations: () =>
+      card(
+        'Migrations',
+        'Applied by the server when it starts · the latest first',
+        table(
+          [
+            { label: 'Version', cell: (m) => h('code', null, `${m.version}`) },
+            { label: 'Description', cell: (m) => m.description },
+            { label: 'Applied', cell: (m) => ago(m.installed_on, now) },
+            { label: 'Took', num: true, cell: (m) => (m.execution_ms < 1 ? '<1 ms' : `${integer.format(m.execution_ms)} ms`) },
+            { label: 'Status', cell: (m) => badge(m.success ? 'good' : 'critical', m.success ? 'Applied' : 'Failed') },
+          ],
+          db.migrations,
+          'No migrations applied.',
+        ),
+      ),
+  };
+  const counts = {
+    maintenance: db.maintenance.running ? 'Running' : null,
+    tables: integer.format(db.tables.length),
+    connections: integer.format(db.connections.length),
+    migrations: integer.format(db.migrations.length),
+  };
+
   return [
     banner(databaseHealth(db, now)),
     h(
@@ -2788,60 +2853,56 @@ function renderDatabase(data, now) {
       tile('Cache hit ratio', blocks ? percent.format(db.blocks_hit / blocks) : '—', `${count(db.blocks_read)} blocks read from disk`),
       tile('Transactions', rate ? [rate.rate.toFixed(1), h('small', null, '/s')] : '—', `${count(db.commits)} commits · ${count(db.rollbacks)} rollbacks`, sparkline()),
     ),
-    card(
-      'Connections',
-      'Clients of PostgreSQL, besides this dashboard',
-      table(
-        [
-          { label: 'PID', num: true, cell: (c) => `${c.pid}` },
-          { label: 'State', cell: (c) => badge(tone[c.state], c.state || 'unknown') },
-          { label: 'For', cell: (c) => (c.state_since ? duration(since(c.state_since, now)) : '—') },
-          { label: 'Application', cell: (c) => [c.application || '—', h('span', { class: 'sub' }, [c.user, c.database].filter(Boolean).join(' @ '))] },
-          { label: 'Client', cell: (c) => c.client || 'local socket' },
-          { label: 'Connected', cell: (c) => (c.connected_at ? ago(c.connected_at, now) : '—') },
-          { label: 'Waiting for', cell: (c) => c.wait || '—' },
-          { label: 'Query', class: 'query', cell: (c) => (c.query ? h('code', { title: c.query }, c.query) : '—') },
-        ],
-        db.connections,
-        'No other connections.',
-      ),
-    ),
-    card(
-      'Tables',
-      "Row counts are PostgreSQL's estimates",
-      table(
-        [
-          { label: 'Table', cell: (t) => h('code', null, t.name) },
-          { label: 'Rows', num: true, cell: (t) => integer.format(t.rows) },
-          { label: 'Size', num: true, cell: (t) => bytes(t.total_bytes) },
-          { label: 'Indexes', num: true, cell: (t) => bytes(t.index_bytes) },
-          { label: 'Dead rows', num: true, cell: (t) => integer.format(t.dead_rows) },
-          { label: 'Seq. scans', num: true, cell: (t) => count(t.seq_scans) },
-          { label: 'Index scans', num: true, cell: (t) => (t.index_scans == null ? '—' : count(t.index_scans)) },
-          { label: 'Vacuumed', cell: (t) => ago(t.last_vacuum, now) },
-          { label: 'Analyzed', cell: (t) => ago(t.last_analyze, now) },
-        ],
-        db.tables,
-        'No tables.',
-      ),
-    ),
-    maintenanceCard(db.maintenance, now, data.viewer.owner),
-    card(
-      'Migrations',
-      'Applied by the server when it starts',
-      table(
-        [
-          { label: 'Version', cell: (m) => h('code', null, `${m.version}`) },
-          { label: 'Description', cell: (m) => m.description },
-          { label: 'Applied', cell: (m) => ago(m.installed_on, now) },
-          { label: 'Took', num: true, cell: (m) => (m.execution_ms < 1 ? '<1 ms' : `${integer.format(m.execution_ms)} ms`) },
-          { label: 'Status', cell: (m) => badge(m.success ? 'good' : 'critical', m.success ? 'Applied' : 'Failed') },
-        ],
-        db.migrations,
-        'No migrations applied.',
-      ),
-    ),
+    databaseTabs.render(counts),
+    cards[databaseTabs.tab](),
   ];
+}
+
+/** The Database page's tabs below its figures, one card each, kept in the
+ * address (#tables) so a reload stays on them. Every poll brings all four:
+ * a tab only redraws. */
+const databaseTabs = {
+  NAMES: { maintenance: 'Maintenance', tables: 'Tables', connections: 'Connections', migrations: 'Migrations' },
+  tab: 'maintenance',
+
+  read() {
+    const tab = window.location.hash.slice(1);
+    this.tab = Object.hasOwn(this.NAMES, tab) ? tab : 'maintenance';
+  },
+
+  go(tab) {
+    this.tab = tab;
+    const hash = tab === 'maintenance' ? '' : `#${tab}`;
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
+    if (lastData) render(lastData);
+  },
+
+  render(counts) {
+    // A redraw keeps the focus on the tab that had it.
+    const had = document.activeElement?.dataset?.tab;
+    const node = h(
+      'div',
+      { class: 'segmented page-tabs', role: 'group', 'aria-label': 'Database' },
+      Object.entries(this.NAMES).map(([name, label]) =>
+        h(
+          'button',
+          { type: 'button', 'aria-pressed': String(name === this.tab), 'data-tab': name, onclick: () => this.go(name) },
+          label,
+          counts[name] && h('span', { class: 'tab-count' }, counts[name]),
+        ),
+      ),
+    );
+    if (had) queueMicrotask(() => node.querySelector(`[data-tab="${had}"]`)?.focus());
+    return node;
+  },
+};
+
+databaseTabs.read();
+if (section.api === 'database') {
+  window.addEventListener('hashchange', () => {
+    databaseTabs.read();
+    if (lastData) render(lastData);
+  });
 }
 
 /** What each task of the daily maintenance did, as the runs' table says it. */

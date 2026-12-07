@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT version,\n                  description,\n                  installed_on,\n                  success,\n                  execution_time / 1000000 AS \"execution_ms!\"\n           FROM _sqlx_migrations\n           ORDER BY version",
+  "query": "SELECT version,\n                  description,\n                  installed_on,\n                  success,\n                  execution_time / 1000000 AS \"execution_ms!\"\n           FROM _sqlx_migrations\n           ORDER BY version DESC",
   "describe": {
     "columns": [
       {
@@ -65,5 +65,5 @@
       null
     ]
   },
-  "hash": "cee652a386c22a13aada47a92e9c42a9d5aeb67d218fbc2b2b185a899f9c529c"
+  "hash": "ae7cceeb48dda66e3e7f325735455a379521744d28f96a14854bd250889ee3ae"
 }
