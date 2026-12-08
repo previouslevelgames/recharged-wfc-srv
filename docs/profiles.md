@@ -570,6 +570,7 @@ the launcher and the game get has
 
 ```json
 "mariostrikers": {"rank": "Silver II", "tier": "Silver", "elo": 812, "placement": null,
+                  "season_reward": {"number": 2, "name": "Silver", "wins": 3, "required": 5},
                   "title": "TOURNAMENT WINNER", "title_style": "tournament"}
 ```
 
@@ -577,7 +578,10 @@ the launcher and the game get has
 matches are played) and `tier` its tier, from the site's rank ladder; both
 and `elo` are `null` for a player who hides their statistics there, and
 between two seasons. `placement` is `{"played": 1, "required": 5}` while the
-placement matches are still to be played, `null` after them. `title` is the
+placement matches are still to be played, `null` after them. `season_reward`
+is their season reward level: `number` 0 (`Unranked`) during the placement
+matches, then 1 (Bronze) to 7 (Strikers Titan), with the `wins` of the
+`required` ones that level asks for; `null` with `rank`. `title` is the
 title they chose, in capitals, with its look on the site (`title_style`),
 `null` without one; the site gives MSC's titles only (an SMS or MSBL one is
 none here). `mariostrikers` is `null` without the key, for players without
@@ -599,11 +603,48 @@ again.
 RANKED results go to the site too, once an owner switches them on
 ([reports.md](reports.md#mariostrikersgg)).
 
+### Titles
+
+A Discord player picks their title among those the site lets them pick in
+Recharged (MSC's: the Free Titles and the titles they won), from 1.3.28. The
+pick becomes their title in Recharged, on mariostrikers.gg and on Discord.
+
+`GET /api/v1/me/mariostrikers/titles` (with a session) is the site's list:
+
+```json
+{"selected": "recharged-dev", "locked_until": null,
+ "titles": [{"code": "recharged-dev", "title": "RECHARGED DEV", "title_style": "developer"},
+            {"code": "three-ghosts", "title": "3 GHOSTS", "title_style": "free"}]}
+```
+
+`selected` is the code of the title shown (`""` for none; while a title of
+shame shows, its code, in no list); `locked_until` is set while a
+moderator's title of shame keeps the player from picking (ISO 8601).
+
+`PUT /api/v1/me/mariostrikers/title` with
+`{"discord_access_token": "…", "title": "three-ghosts"}` (`""` for no title)
+picks it: the site acts for the Discord account of the token, which the
+launcher or the game holds from the player's Discord sign-in (see "Discord
+friends"); the server sends it with this one request to the site and keeps
+nothing of it. The answer is `{"mariostrikers": …}`, the player's standing
+with the new title, which every player list has from then on.
+
+Both answer `{"error", "code"}` otherwise: 404 `no_site` without
+`MARIOSTRIKERS_API_KEY`, 404 `no_profile` when the site has no profile for
+the player's Discord (and 404 for a player without Discord), 401
+`discord_token` when Discord does not take the token (sign in with Discord
+again), 403 `discord_application` for another application's token (and 403
+for another account's), 409 `locked` with `locked_until` while a title of
+shame keeps the title, 422 `not_available` for a title the player cannot
+pick, 503 `unavailable` when the site or Discord can't answer.
+
 `GET /api/v1/wfc/{profile_id}/mariostrikers` (with a session) is
-`{"mariostrikers": …}` of whoever the WFC profile plays for: the game's RANKED
-rows show its opponent's rank and title by it, as the draft knows the
-opponent only by their WFC profile. `null` as above, and for a profile of
-nobody. For one of the asking player's own profiles it also has
+`{"mariostrikers": …, "avatar_url": …, "name": …}` of whoever the WFC profile
+plays for: the game's RANKED rows show its opponent's rank and title by it,
+as the draft knows the opponent only by their WFC profile, and their Discord
+picture and Discord username (`name`, as of their last sign-in) in place of
+the Mii's. `null` as above, and for a profile of nobody;
+`avatar_url` and `name` are null without Discord. For one of the asking player's own profiles it also has
 `"ranked_ticket": {"ticket": "<base64>", "key": "<base64>"}` (see "RANKED
 tickets"), from 1.3.17. Where RANKED needs Discord, a Discord player the
 site has no profile for (it answered 404) gets
