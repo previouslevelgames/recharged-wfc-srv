@@ -239,7 +239,7 @@ days. The database keeps only the token's SHA-256.
 |---|---|
 | `GET /api/v1/server` | `{"version", "revision", "sign_in": {"discord": true, "test": false, "mii": true}, "discord_application": "<client id>", "ranked_needs_discord": true}`, without a session: what the launcher can offer (`discord_application` is `null` without Discord sign-in; see "Discord friends"; `mii` from 1.2.3; `ranked_needs_discord`: see "RANKED needs Discord") |
 | `GET /api/v1/me` | the player, as in a sign-in, with `wfc` (see "Friend codes") and `discord_id`: the Discord account id (a string; `null` for test and Mii players), from which the launcher makes the player's Mii |
-| `POST /api/v1/sign-out` | 204; the session is closed. A Mii player comes back by its game's WFC login (see "Playing without Discord") |
+| `POST /api/v1/sign-out` | 204; the session is closed, and the player leaves their party (see "Parties"). A Mii player comes back by its game's WFC login (see "Playing without Discord") |
 
 Every request with a session is also the player's heartbeat, as is a
 sign-in: their Recharged (the launcher, or the game it started) is open. A
@@ -397,6 +397,10 @@ whose player closed Recharged ends. Searches move on with every request to the
 server. `GET /api/v1/matches/current` has the player's `search` (`null` when
 they don't search) and asks again every 2 seconds while they search.
 
+A search asks only players of its player's shape (see "Parties"): nobody in
+a party of two, and a player with a local player 2 only another one, as one
+without only one without. Nobody in a party of two searches.
+
 ## Mii profiles
 
 The game's own online players without a Recharged launcher show in the
@@ -508,6 +512,102 @@ disturb, see "Available for random games"). A rematch of a set that ended, a
 search's challenge and a tournament's sets don't ask. From 1.3.12; from 1.3.3
 up to 1.3.11 a player available for random games or searching took anybody's
 challenge, and the others only their own friends'.
+
+## Parties
+
+Two friends play 2v2 as one team: a **party of two**. A player can also play
+with a **local player 2**, a second controller at the same computer, who has
+no account: the server keeps only that it is there. A party with a partner or
+a local player 2 is full. The player who invited leads the party: the leader
+starts its matches. From 1.3.29.
+
+The server keeps parties in memory, not in the database: a restart ends every
+party, invite and local player 2, and the players make them again.
+
+- A player invites a friend (see "Friends") who has Recharged open, whose game
+  is in its menus (`game`, see "Activity") and who has no set that is open,
+  goes or plays. Neither player's party may be full.
+- An invite waits 60 seconds for its answer; sent again, it waits its whole
+  time again. A player has at most 5 invites waiting.
+- The invited player accepts, or declines; the player who invited can take it
+  back. An invite back accepts the one that waits: the party forms, led by the
+  player who invited first.
+- When a party forms, every other invite to or from its players goes, and
+  their searches for a random opponent stop.
+- The leader can make the other member the leader. The leader takes the
+  other member out, or a member leaves: either ends the party. So does a
+  member who closes Recharged (no heartbeat for 60 seconds); one who signs
+  out leaves it.
+- A local player 2 comes only to a player without a partner, and takes the
+  invites to and from them away. It goes when its player leaves (also
+  without a party), signs out or closes Recharged.
+- The requests that read parties settle them first (the party's routes,
+  `GET /api/v1/matches/current`, the lists): nothing watches them in between.
+
+Every route answers the player's party:
+
+```json
+{"id": 7, "leader": 12, "members": [{…}, {…}], "guest": false,
+ "invites": [{"from": {…}, "expires_in": 41}],
+ "invites_sent": [{"to": {…}, "expires_in": 41}],
+ "ended": {"by": {…}, "why": "left", "at": 1765300000}}
+```
+
+`id` is the party's, counted from 1 in each run of the server (0 without a
+party), and `leader` its leader (the player themself without a party).
+`members` are its two players as in `GET /api/v1/players`, the leader first
+(`[]` without a party of two). `guest` says whether a local player 2 plays
+with the player. `invites` are the invites to the player and `invites_sent`
+theirs, the latest first, each with the seconds it still waits. `ended` says
+how the player's last party ended when the other member ended it: `left`,
+`kicked` or `offline` (closed Recharged), by whom, and when (Unix seconds);
+for 2 minutes, or until another party forms, else `null`.
+
+| Route | |
+|---|---|
+| `GET /api/v1/party` | The player's party. |
+| `POST /api/v1/party/invites` | `{"player_id": <id>}`: invites them, sends the invite again, or accepts theirs. |
+| `POST /api/v1/party/invites/<id>/accept` | Accepts the invite of player `<id>`, who leads the party. |
+| `DELETE /api/v1/party/invites/<id>` | Ends the invite between the player and player `<id>`, either way: declines theirs, or takes the player's back. None is no error. |
+| `PUT /api/v1/party/leader` | `{"player_id": <id>}`: the leader makes the other member the leader. |
+| `DELETE /api/v1/party/members/<id>` | The leader takes the other member out: the party ends (`kicked` for them). |
+| `DELETE /api/v1/party` | The player leaves: the party ends (`left` for the other member), and their local player 2 goes. Without either, nothing happens. |
+| `PUT /api/v1/party/guest` | `{"guest": true}` or `false`: a local player 2 plays with the player, or no longer. |
+
+A refusal is `{"error": "<a sentence for the player>", "code": "<code>"}`:
+
+| `code` | | |
+|---|---|---|
+| `yourself` | 400 | An invite to the player themself |
+| `no_player` | 404 | An invite to nobody |
+| `not_friends` | 403 | An invite to a player who isn't a friend |
+| `offline` | 409 | An invite to a player without Recharged open; the accept of an invite from a player who closed it |
+| `busy` | 409 | An invite to a player whose game isn't in its menus, or who has a set that is open, goes or plays; a change of the local player 2 while the player's set is open, goes or plays |
+| `in_party` | 409 | An invite to a player whose party is full; the accept of a player whose own party is full; a one-on-one set with a party of two (see "Sets of a party") |
+| `party_full` | 409 | An invite from a player whose party is full; the accept of an invite whose player's party is full; a local player 2 in a party of two |
+| `too_many_invites` | 409 | A sixth invite waiting |
+| `invite_gone` | 404 | The accept of an invite that ran out, was declined or taken back |
+| `not_leader` | 403 | The other member hands over, takes out, or starts a one-on-one set (see "Sets of a party") |
+| `not_member` | 404 | Handing over to, or taking out, a player who isn't the other member, or without a party |
+| `party_shape` | 409 | A one-on-one set with another number of players on each side (see "Sets of a party") |
+
+The lists show every player's `party` (see "Matches"): while online, their
+party is full, with a partner or a local player 2, and nobody can invite
+them. `GET /api/v1/matches/current` has the player's `party`, as above, and
+asks again within 2 seconds while they have a party, a local player 2 or
+invites either way.
+
+### Sets of a party
+
+A party of two plays no one-on-one set. Its leader's challenge, search,
+accept or rematch is refused (`in_party`, 409: leave the party first), the
+other member's too (`not_leader`, 403), and so is one with either as the
+opponent (`in_party`, 409). A one-on-one set has as many players on both
+sides, a local player 2 on each or on neither; another challenge, accept or
+rematch is refused (`party_shape`, 409). Nobody changes their local player 2
+while their set is open, goes or plays; a challenge waiting for its answer
+doesn't keep them. A search asks only players of its player's shape (see
+"Random opponents").
 
 ## Chat
 
@@ -904,10 +1004,10 @@ by other rules" for a game left out so.
 
 | Route | |
 |---|---|
-| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). |
+| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
-| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"). |
-| `GET /api/v1/matches/current` | `{"match": …, "search": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null`; the player's search (see "Random opponents"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise) |
+| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). |
+| `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null`; the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
 | `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns" |
 | `POST /api/v1/matches/<id>/cancel` | Either player, before the result |
@@ -931,8 +1031,11 @@ A match as the player sees it:
  "stage": "open", "reason": null, "you_ready": true, "opponent_ready": false,
  "opponent_online": true, "go_at": null, "playing_at": null, "rematch_of": null,
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
- "tournament": null}
+ "tournament": null, "local_players": {"you": 1, "opponent": 1}}
 ```
+
+`local_players` are the players at each side's computer: 2 with a local
+player 2, else 1 (see "Parties").
 
 `opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
 and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the
