@@ -334,7 +334,8 @@ client's challenge mixed with the secret key `B4LdGW` and header bytes 7 to 19.
 
 Games kept for a Recharged match change what a ranked search lists
 ([profiles.md](profiles.md), "Meeting in RANKED"): a kept game's search lists
-only its opponent's game, and nobody else's search lists a kept game.
+only the set's other games (one, or up to three with a party of two), once
+all are ready, and nobody else's search lists a kept game.
 
 ### Filters
 
