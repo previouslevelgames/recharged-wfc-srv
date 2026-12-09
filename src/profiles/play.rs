@@ -21,7 +21,7 @@ use super::{
     mariostrikers::{self, Look, RankedProfile},
     matches::{self, Game, Match, Refusal},
     mii_sign_in::{ClientAddress, MAX_NAME},
-    miis,
+    miis, parties,
     players::{self, Player},
     rules::{self, RuleSet, Rules},
     search,
@@ -340,6 +340,12 @@ pub(super) async fn current(
         Ok(found) => found,
         Err(error) => return database_error(error),
     };
+    // Their party, which its screens follow closely.
+    let (party, lively) = match parties::routes::view(&state, player.id).await {
+        Ok(party) => party,
+        Err(error) => return database_error(error),
+    };
+    let soon = |interval: u32| if lively { interval.min(2) } else { interval };
     match matches::current(&state.pool, player.id).await {
         Ok(Some(found)) => {
             // The lobby follows a set waiting for its players closely.
@@ -352,7 +358,8 @@ pub(super) async fn current(
                 Ok(view) => Json(json!({
                     "match": view,
                     "search": searching,
-                    "poll_interval": if searching.is_some() { 2 } else { poll_interval },
+                    "party": party,
+                    "poll_interval": soon(if searching.is_some() { 2 } else { poll_interval }),
                     "server_time": server_time,
                 }))
                 .into_response(),
@@ -362,7 +369,8 @@ pub(super) async fn current(
         Ok(None) => Json(json!({
             "match": null,
             "search": searching,
-            "poll_interval": if searching.is_some() { 2 } else { 5 },
+            "party": party,
+            "poll_interval": soon(if searching.is_some() { 2 } else { 5 }),
             "server_time": server_time,
         }))
         .into_response(),
@@ -390,7 +398,7 @@ pub(super) async fn players(
     if let Err(response) = state.sweep().await {
         return response;
     }
-    let recent = match players::recent_opponents(&state.pool, player.id).await {
+    let mut recent = match players::recent_opponents(&state.pool, player.id).await {
         Ok(recent) => recent,
         Err(error) => return database_error(error),
     };
@@ -406,15 +414,19 @@ pub(super) async fn players(
         return database_error(error);
     }
     match friends::lists(&state.pool, player.id).await {
-        Ok(lists) => Json(json!({
-            "recent": recent,
-            "friends": lists.friends,
-            "requests": lists.requests,
-            "requests_sent": lists.requests_sent,
-            "mii_friends": mii_friends,
-            "available_count": available_count,
-        }))
-        .into_response(),
+        Ok(mut lists) => {
+            state.mark_parties(&mut recent);
+            state.mark_lists(&mut lists);
+            Json(json!({
+                "recent": recent,
+                "friends": lists.friends,
+                "requests": lists.requests,
+                "requests_sent": lists.requests_sent,
+                "mii_friends": mii_friends,
+                "available_count": available_count,
+            }))
+            .into_response()
+        }
         Err(error) => database_error(error),
     }
 }
@@ -449,8 +461,14 @@ pub(super) async fn search_players(
             ),
         );
     }
+    if let Err(response) = state.sweep_parties().await {
+        return response;
+    }
     match players::search(&state.pool, player.id, query).await {
-        Ok(found) => Json(json!({ "players": found })).into_response(),
+        Ok(mut found) => {
+            state.mark_parties(&mut found);
+            Json(json!({ "players": found })).into_response()
+        }
         Err(error) => database_error(error),
     }
 }
@@ -706,8 +724,14 @@ pub(super) async fn remove_friend(
 }
 
 async fn friends_answer(state: &ProfilesState, player_id: i64) -> Response {
+    if let Err(response) = state.sweep_parties().await {
+        return response;
+    }
     match friends::lists(&state.pool, player_id).await {
-        Ok(lists) => Json(lists).into_response(),
+        Ok(mut lists) => {
+            state.mark_lists(&mut lists);
+            Json(lists).into_response()
+        }
         Err(error) => database_error(error),
     }
 }
@@ -1097,6 +1121,8 @@ impl ProfilesState {
         super::tournaments::store::seat_invited(&self.pool)
             .await
             .map_err(database_error)?;
+        // Players who closed Recharged leave their parties.
+        self.sweep_parties().await?;
         // Searches ask their next player.
         search::advance(&self.pool, &self.busy_profiles())
             .await

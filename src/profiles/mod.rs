@@ -17,7 +17,8 @@
 //! a rule set the server's admins keep ([`rules`]). The port proves which
 //! WFC profile its game is logged in as, says when the game is ready, and
 //! reports the games it played ([`play`]); two ready games find only each
-//! other in RANKED ([`crate::pairing`]).
+//! other in RANKED ([`crate::pairing`]). Two friends play 2v2 as a party, or
+//! a player with a local player 2 ([`parties`]).
 
 mod chat;
 mod config;
@@ -34,6 +35,7 @@ pub(crate) mod mii_sign_in;
 mod miis;
 mod name_search;
 mod names;
+mod parties;
 mod play;
 pub(crate) mod players;
 mod ranked_ticket;
@@ -119,6 +121,8 @@ struct ProfilesState {
     page: String,
     /// The key that signs RANKED tickets.
     ranked_tickets: ranked_ticket::TicketKey,
+    /// The parties of two and local players 2, in memory.
+    parties: Arc<parties::Parties>,
 }
 
 pub(crate) fn router(
@@ -127,6 +131,18 @@ pub(crate) fn router(
     pairings: Arc<Pairings>,
     countries: Arc<countries::Countries>,
     config: Config,
+) -> Router {
+    router_with(pool, gpcm, pairings, countries, config, Arc::default())
+}
+
+/// [`router`] with `parties`, which the tests keep a hand on.
+fn router_with(
+    pool: PgPool,
+    gpcm: Arc<Gpcm>,
+    pairings: Arc<Pairings>,
+    countries: Arc<countries::Countries>,
+    config: Config,
+    parties: Arc<parties::Parties>,
 ) -> Router {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -159,6 +175,7 @@ pub(crate) fn router(
         countries,
         page,
         ranked_tickets,
+        parties,
     });
     let mut router = Router::new()
         .route("/api/v1/server", get(server))
@@ -212,6 +229,25 @@ pub(crate) fn router(
             post(play::ready_to_play),
         )
         .route("/api/v1/matches/{id}/rematch", post(play::rematch))
+        .route(
+            "/api/v1/party",
+            get(parties::routes::get).delete(parties::routes::leave),
+        )
+        .route("/api/v1/party/invites", post(parties::routes::invite))
+        .route(
+            "/api/v1/party/invites/{player_id}",
+            delete(parties::routes::decline),
+        )
+        .route(
+            "/api/v1/party/invites/{player_id}/accept",
+            post(parties::routes::accept),
+        )
+        .route("/api/v1/party/leader", put(parties::routes::hand_over))
+        .route(
+            "/api/v1/party/members/{player_id}",
+            delete(parties::routes::kick),
+        )
+        .route("/api/v1/party/guest", put(parties::routes::guest))
         .route("/api/v1/tournaments", get(tournaments::routes::list))
         .route("/api/v1/tournaments/{id}", get(tournaments::routes::get))
         .route(
@@ -257,6 +293,12 @@ pub(crate) fn router(
 /// A JSON error: `{"error": message}`.
 fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// A JSON error the launcher and the game tell apart by its `code`:
+/// `{"error": message, "code": code}`.
+fn coded_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({ "error": message, "code": code }))).into_response()
 }
 
 fn database_error(error: sqlx::Error) -> Response {
@@ -747,8 +789,23 @@ async fn sign_out(State(state): State<Arc<ProfilesState>>, headers: HeaderMap) -
     let Some(token) = bearer(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, "signed out");
     };
+    // Signing out leaves the party (docs/profiles.md, "Parties"). Without
+    // any party, local player 2 or invite, nobody has one to leave.
+    let player_id = if state.parties.is_empty() {
+        None
+    } else {
+        match players::session_owner(&state.pool, token).await {
+            Ok(player_id) => player_id,
+            Err(error) => return database_error(error),
+        }
+    };
     match players::close_session(&state.pool, token).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            if let Some(player_id) = player_id {
+                state.parties.sign_out(player_id);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => json_error(StatusCode::UNAUTHORIZED, "signed out"),
         Err(error) => database_error(error),
     }
