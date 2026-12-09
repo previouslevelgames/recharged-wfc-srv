@@ -168,8 +168,8 @@ async fn tick(
 
 /// Makes the rows of the matches due since `since`: RANKED, finished with a
 /// winner who won more games, both sides reported by games of two different
-/// Discord players, no set of those two playing then, both sides ended or
-/// ended a while ago.
+/// Discord players, no set of those two playing then (as leaders or
+/// partners), both sides ended or ended a while ago.
 async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Error> {
     let due = sqlx::query!(
         r#"SELECT DISTINCT ON (m.match_id)
@@ -197,7 +197,8 @@ async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Erro
              AND NOT EXISTS (
                  SELECT 1 FROM matches s
                  WHERE s.playing_at IS NOT NULL
-                   AND home.player_id IN (s.home, s.away) AND away.player_id IN (s.home, s.away)
+                   AND home.player_id IN (s.home, s.away, s.home_partner, s.away_partner)
+                   AND away.player_id IN (s.home, s.away, s.home_partner, s.away_partner)
                    AND s.playing_at <= m.ended_at
                    AND (s.state = 'accepted' OR s.updated_at >= m.started_at))
            ORDER BY m.match_id"#,

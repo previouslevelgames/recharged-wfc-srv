@@ -174,7 +174,8 @@ pub async fn advance(
                     OR EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id))
                AND NOT EXISTS (SELECT 1 FROM matches
                                WHERE matches.state IN ('challenged', 'accepted')
-                                 AND players.player_id IN (matches.home, matches.away))
+                                 AND players.player_id IN (matches.home, matches.away,
+                                                           matches.home_partner, matches.away_partner))
                AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles
                                WHERE player_wfc_profiles.player_id = players.player_id
                                  AND player_wfc_profiles.profile_id = ANY($4))

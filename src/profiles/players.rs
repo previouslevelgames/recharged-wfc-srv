@@ -398,7 +398,8 @@ pub async fn by_identity(
 /// tournaments, as a profile made a moment ago on a fresh install.
 pub async fn played_nothing(pool: &PgPool, player_id: i64) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar!(
-        r#"SELECT NOT (EXISTS (SELECT 1 FROM matches WHERE home = $1 OR away = $1)
+        r#"SELECT NOT (EXISTS (SELECT 1 FROM matches
+                            WHERE home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)
                     OR EXISTS (SELECT 1 FROM friends WHERE player_id = $1 OR friend_id = $1)
                     OR EXISTS (SELECT 1 FROM friend_profiles WHERE player_id = $1)
                     OR EXISTS (SELECT 1 FROM chat_messages WHERE sender = $1 OR recipient = $1)
@@ -1144,14 +1145,19 @@ pub async fn refuses_challenge(
     Ok(refuses.unwrap_or(false))
 }
 
-/// The last 10 players `player_id` played a set with, the latest first.
+/// The last 10 players `player_id` played a set against, the latest first:
+/// in a set of parties, the other side's leader and partner.
 pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Listed>, sqlx::Error> {
     let ids = sqlx::query_scalar!(
         r#"SELECT opponent AS "opponent!" FROM (
-               SELECT CASE WHEN home = $1 THEN away ELSE home END AS opponent, updated_at
+               SELECT unnest(CASE WHEN $1 IN (home, home_partner) THEN ARRAY[away, away_partner]
+                                  ELSE ARRAY[home, home_partner] END) AS opponent,
+                      updated_at
                FROM matches
-               WHERE (home = $1 OR away = $1) AND state IN ('finished', 'disputed')
+               WHERE $1 IN (home, away, home_partner, away_partner)
+                 AND state IN ('finished', 'disputed')
            ) AS played
+           WHERE opponent IS NOT NULL
            GROUP BY opponent
            ORDER BY max(updated_at) DESC
            LIMIT 10"#,
@@ -1279,7 +1285,7 @@ pub(super) async fn listed(
                   EXISTS (SELECT 1 FROM matches
                           WHERE (state = 'challenged'
                                  OR state = 'accepted' AND (go_at IS NOT NULL OR playing_at IS NOT NULL))
-                            AND (home = players.player_id OR away = players.player_id))
+                            AND players.player_id IN (home, away, home_partner, away_partner))
                       AS "busy!", players.game,
                   extract(epoch FROM players.heartbeat_at)::bigint AS last_online,
                   EXISTS (SELECT 1 FROM friends
@@ -1325,17 +1331,18 @@ pub(super) async fn listed(
                WHERE identity.player_id = players.player_id AND identity.provider = 'wfc'
                ORDER BY bound.bound_at DESC NULLS LAST, identity.linked_at
                LIMIT 1) main ON true
-           -- Their set still to be played: one that keeps them busy first.
+           -- Their set still to be played: one that keeps them busy first. A
+           -- partner's is their leader's, against the other side's leader.
            LEFT JOIN LATERAL (
                SELECT m.state, m.go_at IS NOT NULL AS went, m.playing_at IS NOT NULL AS met,
-                      m.home = players.player_id AS challenger,
+                      coalesce(players.player_id IN (m.home, m.home_partner), false) AS challenger,
                       opponent.display_name AS opponent,
                       (m.rules::jsonb ->> 'games')::smallint AS games
                FROM matches m
                JOIN players opponent
-                 ON opponent.player_id = CASE WHEN m.home = players.player_id THEN m.away
-                                              ELSE m.home END
-               WHERE (m.home = players.player_id OR m.away = players.player_id)
+                 ON opponent.player_id = CASE WHEN players.player_id IN (m.home, m.home_partner)
+                                              THEN m.away ELSE m.home END
+               WHERE players.player_id IN (m.home, m.away, m.home_partner, m.away_partner)
                  AND m.state IN ('challenged', 'accepted')
                ORDER BY (m.state = 'challenged' OR m.go_at IS NOT NULL OR m.playing_at IS NOT NULL) DESC,
                         m.created_at DESC

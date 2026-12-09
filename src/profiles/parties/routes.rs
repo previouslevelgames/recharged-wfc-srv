@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::info;
 
-use super::{Invited, Refusal};
+use super::{Invited, Refusal, Role};
 use crate::profiles::{
     ProfilesState, chat, coded_error, database_error, friends, matches,
     players::{self, Activity, Listed, Player},
@@ -105,11 +105,53 @@ async fn player(state: &ProfilesState, headers: &HeaderMap) -> Result<Player, Re
     Ok(player)
 }
 
-/// Whether `player_id` has a set that is open, goes or plays.
+/// Whether `player_id` has a set that is open, goes or plays, as a leader
+/// or a partner.
 async fn in_set(pool: &PgPool, player_id: i64) -> Result<bool, sqlx::Error> {
     Ok(matches::current(pool, player_id)
         .await?
         .is_some_and(|found| found.state == "accepted"))
+}
+
+/// Whether `player_id`'s party is in a set that is open, goes or plays: one
+/// with an online partner on their side, or with their local player 2. It
+/// keeps its players until the set is over (docs/profiles.md, "Sets of a
+/// party").
+async fn party_in_set(state: &ProfilesState, player_id: i64) -> Result<bool, sqlx::Error> {
+    let guest = state.parties.has_guest(player_id);
+    if !guest && state.parties.role(player_id) == Role::Alone {
+        return Ok(false);
+    }
+    Ok(matches::current(&state.pool, player_id)
+        .await?
+        .is_some_and(|found| {
+            found.state == "accepted"
+                && (guest
+                    || found
+                        .member_side(player_id)
+                        .is_some_and(|side| found.partners[side].is_some()))
+        }))
+}
+
+/// The refusal of a change to a party in a set ([`party_in_set`]).
+fn in_set_refusal() -> Response {
+    coded_error(
+        StatusCode::CONFLICT,
+        "in_set",
+        "Your set goes on: change your party after it.",
+    )
+}
+
+/// The refusal of a leader's change to their party in a set, if it is.
+async fn leader_in_set(state: &ProfilesState, player_id: i64) -> Option<Response> {
+    if state.parties.role(player_id) != Role::Leader {
+        return None;
+    }
+    match party_in_set(state, player_id).await {
+        Ok(true) => Some(in_set_refusal()),
+        Ok(false) => None,
+        Err(error) => Some(database_error(error)),
+    }
 }
 
 /// The searches of the two players of a party that formed stop: a party of
@@ -312,6 +354,7 @@ pub(in crate::profiles) async fn decline(
 }
 
 /// `PUT /api/v1/party/leader`: the leader makes the other member the leader.
+/// Not during the party's set: its leader stays.
 pub(in crate::profiles) async fn hand_over(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -321,6 +364,9 @@ pub(in crate::profiles) async fn hand_over(
         Ok(player) => player,
         Err(response) => return response,
     };
+    if let Some(refusal) = leader_in_set(&state, player.id).await {
+        return refusal;
+    }
     if let Err(refusal) = state.parties.hand_over(player.id, request.player_id) {
         return leader_refusal(refusal);
     }
@@ -328,7 +374,7 @@ pub(in crate::profiles) async fn hand_over(
 }
 
 /// `DELETE /api/v1/party/members/{player_id}`: the leader takes the other
-/// member out, which ends the party.
+/// member out, which ends the party. Not during the party's set.
 pub(in crate::profiles) async fn kick(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -338,6 +384,9 @@ pub(in crate::profiles) async fn kick(
         Ok(player) => player,
         Err(response) => return response,
     };
+    if let Some(refusal) = leader_in_set(&state, player.id).await {
+        return refusal;
+    }
     if let Err(refusal) = state.parties.kick(player.id, member) {
         return leader_refusal(refusal);
     }
@@ -345,7 +394,7 @@ pub(in crate::profiles) async fn kick(
 }
 
 /// `DELETE /api/v1/party`: the player leaves their party, which ends, and
-/// their local player 2 goes.
+/// their local player 2 goes. Not while either plays a set with them.
 pub(in crate::profiles) async fn leave(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -354,6 +403,11 @@ pub(in crate::profiles) async fn leave(
         Ok(player) => player,
         Err(response) => return response,
     };
+    match party_in_set(&state, player.id).await {
+        Ok(false) => {}
+        Ok(true) => return in_set_refusal(),
+        Err(error) => return database_error(error),
+    }
     state.parties.leave(player.id);
     answer(&state, player.id).await
 }
@@ -381,7 +435,7 @@ pub(in crate::profiles) async fn guest(
             "Your party is full: leave it to play with a local player 2.",
         )
     };
-    if request.guest && state.parties.role(player.id) != super::Role::Alone {
+    if request.guest && state.parties.role(player.id) != Role::Alone {
         return full();
     }
     if state.parties.has_guest(player.id) != request.guest {

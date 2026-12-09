@@ -143,7 +143,7 @@ impl Seen {
     }
 }
 
-/// Where a player stands for one-on-one sets.
+/// Where a player stands in their party.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// Without a partner, with a local player 2 or not.
@@ -244,6 +244,19 @@ impl Parties {
             Some(party) if party.leader == player_id => Role::Leader,
             Some(_) => Role::Member,
         }
+    }
+
+    /// `player_id`'s partner in their party of two.
+    pub fn partner(&self, player_id: i64) -> Option<i64> {
+        self.store()
+            .party_of(player_id)
+            .and_then(|party| party.partner(player_id))
+    }
+
+    /// The players of `player_id`'s side in a set: 2 with a partner or a
+    /// local player 2, else 1.
+    pub fn team_size(&self, player_id: i64) -> u8 {
+        if self.store().full(player_id) { 2 } else { 1 }
     }
 
     /// Whether a local player 2 plays with `player_id`.
@@ -591,6 +604,9 @@ mod tests {
         assert_eq!(parties.role(1), Role::Leader);
         assert_eq!(parties.role(2), Role::Member);
         assert_eq!(parties.full(), online(&[1, 2]));
+        assert_eq!((parties.partner(1), parties.partner(2)), (Some(2), Some(1)));
+        assert_eq!(parties.partner(3), None);
+        assert_eq!((parties.team_size(2), parties.team_size(3)), (2, 1));
 
         assert_eq!(parties.hand_over(1, 1), Err(Refusal::NotMember));
         assert_eq!(parties.hand_over(1, 3), Err(Refusal::NotMember));
@@ -742,6 +758,7 @@ mod tests {
         parties.invite(1, 4).unwrap();
         parties.set_guest(1, true).unwrap();
         assert_eq!(parties.local_players(1), 2);
+        assert_eq!((parties.team_size(1), parties.partner(1)), (2, None));
         assert!(parties.seen(1).lively());
         assert!(parties.seen(3).invites_sent.is_empty() && parties.seen(4).invites.is_empty());
         assert_eq!(

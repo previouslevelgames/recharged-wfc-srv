@@ -1354,8 +1354,8 @@ mod tests {
         let pairings = Arc::<Pairings>::default();
         let gpcm = Gpcm::new(pool.clone(), Arc::new(Tickets::default()), Arc::default())
             .with_pairings(pairings.clone());
-        pairings.ready(challenge, 0, mario, "R4QE");
-        pairings.ready(search, 0, bowser, "R4QE");
+        pairings.ready_one_on_one(challenge, 0, mario, "R4QE");
+        pairings.ready_one_on_one(search, 0, bowser, "R4QE");
         for profile_id in profiles.iter().copied() {
             gpcm.fake_login(profile_id, std::net::IpAddr::from([10, 0, 0, 1]));
             gpcm.fake_status(profile_id, 3);

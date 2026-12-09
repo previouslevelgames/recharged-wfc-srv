@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, rematch_of,\n                              home_ready_at, random, first_pick)\n         VALUES ('test', 'challenged', $1, $2, $3, $4, $5, $6, now(), $7, $8)\n         RETURNING match_id, created_at, home_ready_at",
+  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, rematch_of,\n                              home_ready_at, random, first_pick, home_partner, away_partner)\n         VALUES ('test', 'challenged', $1, $2, $3, $4, $5, $6, now(), $7, $8, $9, $10)\n         RETURNING match_id, created_at, home_ready_at",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,8 @@
         "Text",
         "Int8",
         "Bool",
+        "Int8",
+        "Int8",
         "Int8"
       ]
     },
@@ -55,5 +57,5 @@
       true
     ]
   },
-  "hash": "50029dfaa03ddbdf709c999498674decc0bf8790cc86a433d9aa38311becb715"
+  "hash": "397d8f89a37f6a7ce37cc961fef811b4137fd325616776ac004af842bd3c0d1f"
 }

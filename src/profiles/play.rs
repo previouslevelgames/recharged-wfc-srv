@@ -27,7 +27,7 @@ use super::{
     rules::{self, RuleSet, Rules},
     search,
 };
-use crate::pairing::Pairing;
+use crate::pairing::{Pairing, Seat};
 
 /// The rule sets a challenge can pick.
 pub(super) async fn rule_sets(State(state): State<Arc<ProfilesState>>) -> Response {
@@ -269,7 +269,7 @@ pub(super) async fn challenge(
     if let Err(response) = state.sweep().await {
         return response;
     }
-    if let Some(refusal) = state.refuses_one_on_one(player.id) {
+    if let Some(refusal) = state.refuses_member(player.id) {
         return refusal;
     }
     let opponent = match (&request.opponent_id, &request.opponent) {
@@ -311,7 +311,7 @@ pub(super) async fn challenge(
         }
         Err(error) => return database_error(error),
     }
-    if let Some(refusal) = state.refuses_opponent(player.id, opponent) {
+    if let Some(refusal) = state.refuses_sides(player.id, opponent) {
         return refusal;
     }
     let rule_set = match rules_of(&state, request.rules, request.rule_set, request.name).await {
@@ -331,9 +331,17 @@ pub(super) async fn challenge(
             Err(error) => return database_error(error),
         }
     }
-    match matches::challenge(&state.pool, player.id, opponent, &rule_set, None, false).await {
+    match matches::challenge_sides(
+        &state.pool,
+        player.id,
+        opponent,
+        &rule_set,
+        &state.partner_of(),
+    )
+    .await
+    {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, rule_set = found.rule_set, "challenge");
+            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, rule_set = found.rule_set, "challenge");
             state.respond(StatusCode::CREATED, &found, &player).await
         }
         Ok(Err(refusal)) => refused(refusal),
@@ -394,6 +402,27 @@ pub(super) async fn current(
             "server_time": server_time,
         }))
         .into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
+/// `GET /api/v1/matches/<id>`: the set `id` as the player sees it, one of
+/// its leaders or partners (docs/profiles.md, "Matches").
+pub(super) async fn get_match(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    match matches::get_member(&state.pool, id, player.id).await {
+        Ok(Some(found)) => state.respond(StatusCode::OK, &found, &player).await,
+        Ok(None) => refused(Refusal::NotFound),
         Err(error) => database_error(error),
     }
 }
@@ -893,15 +922,24 @@ async fn answer(
     if accept && let Err(response) = state.may_take(id, &player).await {
         return response;
     }
-    match matches::answer(&state.pool, id, player.id, accept, pick.stadium.as_deref()).await {
+    match matches::answer(
+        &state.pool,
+        id,
+        player.id,
+        accept,
+        pick.stadium.as_deref(),
+        &state.partner_of(),
+    )
+    .await
+    {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = id, state = found.state, "answered");
+            info!(target: "profiles", match_id = id, state = found.state, partners = ?found.partners, "answered");
             if !accept {
                 state.pairings.end(id);
             }
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -921,7 +959,7 @@ pub(super) async fn cancel(
             state.pairings.end(id);
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -933,6 +971,7 @@ pub(super) struct ReadyToPlay {
 
 /// The player presses (or takes back) Ready to play! in the launcher. Once
 /// both are, the set's stage is `go` and both launchers start their games.
+/// A partner has none: their leader's counts for their side.
 pub(super) async fn ready_to_play(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -958,7 +997,7 @@ pub(super) async fn ready_to_play(
             }
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -985,12 +1024,20 @@ pub(super) async fn rematch(
     if let Err(response) = state.may_take(id, &player).await {
         return response;
     }
-    match matches::rematch(&state.pool, id, player.id, pick.stadium.as_deref()).await {
+    match matches::rematch(
+        &state.pool,
+        id,
+        player.id,
+        pick.stadium.as_deref(),
+        &state.partner_of(),
+    )
+    .await
+    {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), "rematch");
+            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), partners = ?found.partners, "rematch");
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -1005,7 +1052,8 @@ pub(super) struct Ready {
 }
 
 /// The player's game is online and plays by the match's rules: keep it for
-/// the match in RANKED. The port says it again every few seconds.
+/// the match in RANKED. The port says it again every few seconds. A
+/// partner's game too: it takes their seat in the set.
 pub(super) async fn ready(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -1016,17 +1064,24 @@ pub(super) async fn ready(
         Ok(player) => player,
         Err(response) => return response,
     };
-    let found = match matches::get(&state.pool, id, player.id).await {
+    let found = match matches::get_member(&state.pool, id, player.id).await {
         Ok(Some(found)) if found.state == "accepted" => found,
         Ok(Some(found)) => return refused(Refusal::State(found.state)),
         Ok(None) => return refused(Refusal::NotFound),
         Err(error) => return database_error(error),
     };
-    let side = found.side(player.id).expect("the match is the player's");
+    let side = found
+        .member_side(player.id)
+        .expect("the match is the player's");
+    let seat = if found.is_partner(player.id) {
+        Seat::partner(side)
+    } else {
+        Seat::leader(side)
+    };
     // The game still plays the set, even if the checks below refuse it (a
     // GPCM login lost after a restart, while the match goes on): the sweep
     // ends a set only once its game stopped calling.
-    if let Err(error) = matches::game_called(&state.pool, found.id, side).await {
+    if let Err(error) = matches::game_called(&state.pool, found.id, seat).await {
         return database_error(error);
     }
     if request.rules_hash != found.rules_hash {
@@ -1050,16 +1105,20 @@ pub(super) async fn ready(
     if state.gpcm.logged_in_from(profile.profile_id).is_none() {
         return json_error(StatusCode::CONFLICT, "that WFC profile is not online");
     }
-    let pairing = state
-        .pairings
-        .ready(found.id, side, profile.profile_id, &profile.game);
+    let pairing = state.pairings.ready(
+        found.id,
+        seat,
+        found.set_games(),
+        profile.profile_id,
+        &profile.game,
+    );
     // Its ranked search (and the match it finds) is the set's, not RANKED,
     // also when it began before this ready.
     state.gpcm.plays_set(profile.profile_id, found.id);
     // Another game of the player's took the set: this one leaves it.
     if pairing != Pairing::Replaced
         && let Err(error) =
-            matches::game_ready(&state.pool, found.id, side, pairing == Pairing::Paired).await
+            matches::game_ready(&state.pool, found.id, seat, pairing == Pairing::Paired).await
     {
         return database_error(error);
     }
@@ -1094,7 +1153,7 @@ pub(super) async fn report(
             }
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -1125,7 +1184,7 @@ pub(super) async fn forfeit(
             state.pairings.end(id);
             state.respond(StatusCode::OK, &found, &player).await
         }
-        Ok(Err(refusal)) => refused(refusal),
+        Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
         Err(error) => database_error(error),
     }
 }
@@ -1157,9 +1216,10 @@ impl ProfilesState {
         Ok(())
     }
 
-    /// The answer that refuses `player_id` a one-on-one set: a player in a
-    /// party of two plays none (docs/profiles.md, "Parties"). Its leader
-    /// leaves the party first, and the other member starts no match.
+    /// The answer that refuses `player_id` a search for a random opponent:
+    /// a party of two finds none (docs/profiles.md, "Parties"). Its leader
+    /// challenges another party instead, and the other member starts no
+    /// match.
     fn refuses_one_on_one(&self, player_id: i64) -> Option<Response> {
         match self.parties.role(player_id) {
             Role::Alone => None,
@@ -1168,53 +1228,77 @@ impl ProfilesState {
                 "in_party",
                 "Leave your party to play one on one.",
             )),
-            Role::Member => Some(coded_error(
-                StatusCode::FORBIDDEN,
-                "not_leader",
-                "Only the party leader can start a match.",
-            )),
+            Role::Member => Some(not_leader()),
         }
     }
 
-    /// The answer that refuses `player_id` a set with `opponent`: one in a
-    /// party of two, or with another number of local players
-    /// (docs/profiles.md, "Parties").
-    fn refuses_opponent(&self, player_id: i64, opponent: i64) -> Option<Response> {
-        if self.parties.role(opponent) != Role::Alone {
+    /// The answer that refuses `player_id` starting or answering a set: the
+    /// other member of a party of two leaves that to its leader
+    /// (docs/profiles.md, "Sets of a party").
+    fn refuses_member(&self, player_id: i64) -> Option<Response> {
+        (self.parties.role(player_id) == Role::Member).then(not_leader)
+    }
+
+    /// The answer that refuses a set of `player_id`'s side against
+    /// `opponent`'s: the opponent is the other member of a party, whose
+    /// leader plays for it, or the two sides have different numbers of
+    /// players (docs/profiles.md, "Sets of a party").
+    fn refuses_sides(&self, player_id: i64, opponent: i64) -> Option<Response> {
+        if self.parties.role(opponent) == Role::Member {
             return Some(coded_error(
                 StatusCode::CONFLICT,
                 "in_party",
-                "That player is in a party.",
+                "Challenge their party leader.",
             ));
         }
-        if self.parties.local_players(player_id) != self.parties.local_players(opponent) {
+        if self.parties.team_size(player_id) != self.parties.team_size(opponent) {
             return Some(coded_error(
                 StatusCode::CONFLICT,
                 "party_shape",
-                "You need as many players as your opponent: a local player 2 on both sides, or on neither.",
+                "You need as many players as your opponent: two on each side, or one.",
             ));
         }
         None
     }
 
     /// Whether `player` may take match `id`, a challenge or a rematch: as a
-    /// challenge of theirs, by [`Self::refuses_one_on_one`] and
-    /// [`Self::refuses_opponent`]. Whether it is theirs, the answer says.
+    /// challenge of theirs, by [`Self::refuses_member`] and
+    /// [`Self::refuses_sides`]. Whether it is theirs, the answer says.
     async fn may_take(&self, id: i64, player: &Player) -> Result<(), Response> {
         // Without any party or local player 2, nothing to look at.
         if self.parties.is_empty() {
             return Ok(());
         }
-        if let Some(refusal) = self.refuses_one_on_one(player.id) {
+        if let Some(refusal) = self.refuses_member(player.id) {
             return Err(refusal);
         }
         match matches::get(&self.pool, id, player.id).await {
             Ok(Some(found)) => self
-                .refuses_opponent(player.id, found.opponent(player.id))
+                .refuses_sides(player.id, found.opponent(player.id))
                 .map_or(Ok(()), Err),
             Ok(None) => Ok(()),
             Err(error) => Err(database_error(error)),
         }
+    }
+
+    /// Each player's online partner, as the parties stand: a set's partners
+    /// ([`matches::PartnerOf`]).
+    fn partner_of(&self) -> impl Fn(i64) -> Option<i64> + Sync + '_ {
+        |player_id| self.parties.partner(player_id)
+    }
+
+    /// The answer to `player_id`'s request about set `id` that `refusal`
+    /// refuses: a partner of the set, who has no say in it (its leaders
+    /// answer, get ready, report and forfeit for their side), is told so.
+    async fn refused_to(&self, refusal: Refusal, id: i64, player_id: i64) -> Response {
+        if refusal == Refusal::NotFound {
+            match matches::find(&self.pool, id).await {
+                Ok(Some(found)) if found.is_partner(player_id) => return not_leader(),
+                Ok(_) => {}
+                Err(error) => return database_error(error),
+            }
+        }
+        refused(refusal)
     }
 
     /// The WFC profiles in the game's own online matchmaking or match now
@@ -1235,57 +1319,49 @@ impl ProfilesState {
         }
     }
 
-    /// `found` as `player` sees it (docs/profiles.md, "Matches").
+    /// `found` as `player` sees it (docs/profiles.md, "Matches"): a partner
+    /// in a set of parties sees it from their leader's side
+    /// (docs/profiles.md, "Sets of a party").
     pub(super) async fn view(&self, found: &Match, player: &Player) -> Result<Value, sqlx::Error> {
-        let opponent_id = found.opponent(player.id);
-        let opponent = players::player(&self.pool, opponent_id).await?;
-        let opponent_wfc = players::wfc_profiles(&self.pool, opponent_id).await?;
+        let side = found.member_side(player.id).unwrap_or(0);
+        // Who plays for the player's side: they themselves, or their leader.
+        let leader = found.leader(side);
+        let opponent_id = found.leader(1 - side);
+        let opponent = self.set_player(opponent_id).await?;
         let opponent_online = players::is_online(&self.pool, opponent_id).await?;
-        let reported = matches::reported(&self.pool, found.id, player.id).await?;
+        let reported = matches::reported(&self.pool, found.id, leader).await?;
         let ended = matches!(found.state.as_str(), "finished" | "disputed");
         let games = if ended {
-            matches::games(&self.pool, found.id, player.id).await?
+            matches::games(&self.pool, found.id, leader).await?
         } else {
             Vec::new()
         };
         let winner = match (found.state.as_str(), found.winner) {
-            ("finished", Some(winner)) if winner == player.id => json!("you"),
+            ("finished", Some(winner)) if winner == leader => json!("you"),
             ("finished", Some(_)) => json!("opponent"),
             ("finished", None) => json!("draw"),
             _ => Value::Null,
         };
         let forfeited_by = found.forfeited_by.map(|forfeiter| {
-            if forfeiter == player.id {
+            if forfeiter == leader {
                 "you"
             } else {
                 "opponent"
             }
         });
         let tournament = match found.tournament_set {
-            Some(set) => super::tournaments::store::set_context(&self.pool, set, player.id).await?,
+            Some(set) => super::tournaments::store::set_context(&self.pool, set, leader).await?,
             None => None,
         };
-        let side = found.side(player.id).unwrap_or(0);
         let unix = |time: Option<OffsetDateTime>| time.map(OffsetDateTime::unix_timestamp);
         let stage = found.stage();
-        Ok(json!({
+        let mut view = json!({
             "id": found.id,
             "state": found.state,
             "stage": stage,
             "reason": (stage == "dissolved").then_some(found.state.as_str()),
-            "side": if found.home == player.id { "challenger" } else { "challenged" },
-            "opponent": opponent.map(|opponent| json!({
-                "id": opponent.id,
-                "name": opponent.name,
-                "avatar_url": opponent.avatar_url,
-                "mii_data": opponent.mii_data,
-                "discord": opponent.discord,
-                "account": opponent.account,
-                "friend_code": opponent.friend_code,
-                "wfc": opponent_wfc,
-                "mariostrikers": opponent.mariostrikers,
-                "country": opponent.country,
-            })),
+            "side": if side == 0 { "challenger" } else { "challenged" },
+            "opponent": opponent,
             "you_mariostrikers": player.mariostrikers,
             "you_country": player.country,
             "rule_set": found.rule_set,
@@ -1302,7 +1378,7 @@ impl ProfilesState {
             "go_at": unix(found.go_at),
             "playing_at": unix(found.playing_at),
             "rematch_of": found.rematch_of,
-            "first_pick": found.first_pick.map(|first| if first == player.id { "you" } else { "opponent" }),
+            "first_pick": found.first_pick.map(|first| if first == leader { "you" } else { "opponent" }),
             "random": found.random,
             "forfeited_by": forfeited_by,
             "forfeited_at": unix(found.forfeited_at),
@@ -1311,8 +1387,79 @@ impl ProfilesState {
                 "you": self.parties.local_players(player.id),
                 "opponent": self.parties.local_players(opponent_id),
             },
-        }))
+        });
+        if let Some(team) = self.team(found, player.id, side).await? {
+            view["team"] = team;
+        }
+        Ok(view)
     }
+
+    /// The other players of a set with a party of two (docs/profiles.md,
+    /// "Sets of a party"), as `player_id` on `side` sees them; none in a set
+    /// without online partners.
+    async fn team(
+        &self,
+        found: &Match,
+        player_id: i64,
+        side: usize,
+    ) -> Result<Option<Value>, sqlx::Error> {
+        if found.partners == [None, None] {
+            return Ok(None);
+        }
+        let is_partner = found.is_partner(player_id);
+        // A partner's partner is their leader.
+        let partner = if is_partner {
+            Some(found.leader(side))
+        } else {
+            found.partners[side]
+        };
+        let mut team = json!({
+            "you": if is_partner { "partner" } else { "leader" },
+            "games": found.set_games().iter().sum::<usize>(),
+        });
+        for (key, member) in [
+            ("partner", partner),
+            ("opponent_partner", found.partners[1 - side]),
+        ] {
+            let Some(member) = member else { continue };
+            if let Some(mut view) = self.set_player(member).await? {
+                view["online"] = json!(players::is_online(&self.pool, member).await?);
+                team[key] = view;
+            }
+        }
+        Ok(Some(team))
+    }
+
+    /// `player_id` as a set shows them to its other players: the opponent,
+    /// and the partners in a set of parties.
+    async fn set_player(&self, player_id: i64) -> Result<Option<Value>, sqlx::Error> {
+        let Some(found) = players::player(&self.pool, player_id).await? else {
+            return Ok(None);
+        };
+        let wfc = players::wfc_profiles(&self.pool, player_id).await?;
+        Ok(Some(json!({
+            "id": found.id,
+            "name": found.name,
+            "avatar_url": found.avatar_url,
+            "mii_data": found.mii_data,
+            "discord": found.discord,
+            "account": found.account,
+            "friend_code": found.friend_code,
+            "wfc": wfc,
+            "mariostrikers": found.mariostrikers,
+            "country": found.country,
+        })))
+    }
+}
+
+/// The refusal of what only a party's leader does (docs/profiles.md, "Sets
+/// of a party").
+fn not_leader() -> Response {
+    coded_error(
+        StatusCode::FORBIDDEN,
+        "not_leader",
+        "Only the party leader can do that.",
+    )
 }
 
 fn refused(refusal: Refusal) -> Response {

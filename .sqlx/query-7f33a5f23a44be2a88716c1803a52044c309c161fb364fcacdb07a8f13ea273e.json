@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick\n         FROM matches\n         WHERE (home = $1 OR away = $1)\n           AND (state IN ('challenged', 'accepted') OR updated_at > now() - interval '1 hour')\n         ORDER BY state IN ('challenged', 'accepted') DESC, created_at DESC\n         LIMIT 1",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner\n         FROM matches WHERE match_id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -211,6 +211,28 @@
             "name": "first_pick"
           }
         }
+      },
+      {
+        "ordinal": 19,
+        "name": "home_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "away_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner"
+          }
+        }
       }
     ],
     "parameters": {
@@ -237,8 +259,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "a12021c2f836f237dd5d1699033b15c92cca2ceea604d4fc0c9ad5536632f20f"
+  "hash": "7f33a5f23a44be2a88716c1803a52044c309c161fb364fcacdb07a8f13ea273e"
 }
