@@ -3924,3 +3924,363 @@ async fn a_local_player_2_plays_with_the_player(pool: PgPool) {
         );
     }
 }
+
+/// A one-on-one set has as many players on both sides: a local player 2 on
+/// each, or on neither. They stay as many while the set goes on.
+#[sqlx::test]
+async fn a_set_has_as_many_players_on_both_sides(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let daisy = world.sign_in("Daisy").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.befriend(&mario, &daisy).await;
+    world.befriend(&mario, &bowser).await;
+    let mario_id = world.in_menus(&mario).await;
+    let daisy_id = world.in_menus(&daisy).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let post = async |token: &str, path: &str| world.game("POST", path, token, Value::Null).await;
+
+    // A local player 2 plays with Mario, none with Bowser.
+    assert_eq!(world.guest(&mario, true).await.0, StatusCode::OK);
+    assert_refused(
+        &world.challenge(&mario, bowser_id).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    assert_refused(
+        &world.challenge(&bowser, mario_id).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+
+    // And one with Daisy: two on each side.
+    assert_eq!(world.guest(&daisy, true).await.0, StatusCode::OK);
+    let (status, challenge) = world.challenge(&mario, daisy_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{challenge}");
+    assert_eq!(challenge["local_players"], json!({"you": 2, "opponent": 2}));
+    let id = challenge["id"].as_i64().unwrap();
+    let accept = format!("/api/v1/matches/{id}/accept");
+    // Mario's goes before Daisy accepts: refused; back, she accepts.
+    assert_eq!(world.guest(&mario, false).await.0, StatusCode::OK);
+    let current = world.current(&daisy).await;
+    assert_eq!(
+        current["match"]["local_players"],
+        json!({"you": 2, "opponent": 1})
+    );
+    assert_eq!(current["party"]["guest"], true);
+    assert!(current["poll_interval"].as_u64().unwrap() <= 2, "{current}");
+    assert_refused(
+        &post(&daisy, &accept).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    assert_eq!(world.guest(&mario, true).await.0, StatusCode::OK);
+    let (status, go) = post(&daisy, &accept).await;
+    assert_eq!(status, StatusCode::OK, "{go}");
+    assert_eq!(
+        (&go["stage"], &go["local_players"]),
+        (&json!("go"), &json!({"you": 2, "opponent": 2}))
+    );
+
+    // While the set goes on, neither sends theirs away.
+    for token in [&mario, &daisy] {
+        assert_refused(
+            &world.guest(token, false).await,
+            StatusCode::CONFLICT,
+            "busy",
+        );
+        assert_eq!(world.guest(token, true).await.0, StatusCode::OK);
+    }
+
+    // After it, Mario's goes: no rematch while Daisy's stays.
+    world.finished(id).await;
+    assert_eq!(world.guest(&mario, false).await.0, StatusCode::OK);
+    let rematch = format!("/api/v1/matches/{id}/rematch");
+    for token in [&mario, &daisy] {
+        assert_refused(
+            &post(token, &rematch).await,
+            StatusCode::CONFLICT,
+            "party_shape",
+        );
+    }
+    assert_eq!(world.guest(&daisy, false).await.0, StatusCode::OK);
+    let (status, offered) = post(&mario, &rematch).await;
+    assert_eq!(status, StatusCode::OK, "{offered}");
+    assert_eq!(
+        (&offered["stage"], &offered["local_players"]),
+        (&json!("invited"), &json!({"you": 1, "opponent": 1}))
+    );
+}
+
+/// A party of two plays no one-on-one set: its leader leaves the party
+/// first, its other member starts none, and nobody plays one with them.
+#[sqlx::test]
+async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    let toad = world.sign_in("Toad").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&mario, &bowser).await;
+    world.befriend(&peach, &bowser).await;
+    world.befriend(&peach, &wario).await;
+    world.befriend(&toad, &mario).await;
+    world.befriend(&toad, &peach).await;
+    let mario_id = world.in_menus(&mario).await;
+    let peach_id = world.in_menus(&peach).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let post =
+        async |token: &str, path: String| world.game("POST", &path, token, Value::Null).await;
+    let id = |created: (StatusCode, Value)| {
+        assert_eq!(created.0, StatusCode::CREATED, "{}", created.1);
+        created.1["id"].as_i64().unwrap()
+    };
+
+    // Before the party: Mario played a set with Bowser, who challenges him
+    // again; Wario challenges Peach.
+    let earlier = id(world.challenge(&mario, bowser_id).await);
+    let accepted = post(&bowser, format!("/api/v1/matches/{earlier}/accept")).await;
+    assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+    world.finished(earlier).await;
+    let bowsers = id(world.challenge(&bowser, mario_id).await);
+    let warios = id(world.challenge(&wario, peach_id).await);
+    world.party_up(&mario, &peach).await;
+
+    // The leader and the other member start nothing.
+    let search = json!({"rule_set": 1, "game": "R4QE"});
+    for (token, status, code) in [
+        (&mario, StatusCode::CONFLICT, "in_party"),
+        (&peach, StatusCode::FORBIDDEN, "not_leader"),
+    ] {
+        assert_refused(&world.challenge(token, bowser_id).await, status, code);
+        assert_refused(
+            &world
+                .game("POST", "/api/v1/search", token, search.clone())
+                .await,
+            status,
+            code,
+        );
+    }
+    assert_refused(
+        &post(&mario, format!("/api/v1/matches/{bowsers}/accept")).await,
+        StatusCode::CONFLICT,
+        "in_party",
+    );
+    assert_refused(
+        &post(&peach, format!("/api/v1/matches/{warios}/accept")).await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+    assert_refused(
+        &post(&mario, format!("/api/v1/matches/{earlier}/rematch")).await,
+        StatusCode::CONFLICT,
+        "in_party",
+    );
+
+    // Nobody plays one with them either.
+    for member in [mario_id, peach_id] {
+        assert_refused(
+            &world.challenge(&toad, member).await,
+            StatusCode::CONFLICT,
+            "in_party",
+        );
+    }
+    assert_refused(
+        &post(&bowser, format!("/api/v1/matches/{earlier}/rematch")).await,
+        StatusCode::CONFLICT,
+        "in_party",
+    );
+
+    // Mario leaves the party: he takes Bowser's challenge.
+    world
+        .game("DELETE", "/api/v1/party", &mario, Value::Null)
+        .await;
+    let (status, go) = post(&mario, format!("/api/v1/matches/{bowsers}/accept")).await;
+    assert_eq!((status, &go["stage"]), (StatusCode::OK, &json!("go")));
+}
+
+/// A search asks only players of its player's shape: nobody in a party of
+/// two, and a player with a local player 2 only another one, as one without
+/// only one without. A party that forms stops its players' searches.
+#[sqlx::test]
+async fn a_search_pairs_players_of_one_shape(pool: PgPool) {
+    let world = World::new(pool);
+    let mut tokens = Vec::new();
+    for name in ["Mario", "Peach", "Luigi", "Daisy", "Wario"] {
+        tokens.push(world.sign_in(name).await);
+    }
+    let [mario, peach, luigi, daisy, wario]: [String; 5] = tokens.try_into().unwrap();
+    for token in [&peach, &luigi, &daisy, &wario] {
+        let (status, _) = world
+            .send(
+                "PUT",
+                "/api/v1/me/available",
+                token,
+                json!({"available": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    world.befriend(&mario, &luigi).await;
+    world.befriend(&daisy, &wario).await;
+    // Peach, Luigi, Daisy and Wario take challenges; Daisy and Wario are a
+    // party, and a local player 2 plays with Peach.
+    world.party_up(&daisy, &wario).await;
+    assert_eq!(world.guest(&peach, true).await.0, StatusCode::OK);
+    let search = json!({"rule_set": 1, "game": "R4QE"});
+    let searched = async |token: &str| {
+        let (status, body) = world
+            .game("POST", "/api/v1/search", token, search.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        world.current(token).await
+    };
+    let decline = async |token: &str, current: &Value| {
+        let id = current["match"]["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/matches/{id}/decline");
+        let (status, _) = world.game("POST", &uri, token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+    };
+
+    // Mario alone: only Luigi is asked. He declines, and nobody else is.
+    let now = searched(&mario).await;
+    assert_eq!(
+        (&now["search"]["asked"], &now["match"]["opponent"]["name"]),
+        (&json!(1), &json!("Luigi"))
+    );
+    decline(&luigi, &now).await;
+    let now = world.current(&mario).await;
+    assert_eq!(now["search"]["asked"], 1);
+    assert_ne!(now["match"]["state"], "challenged");
+
+    // Mario with a local player 2: only Peach.
+    let (status, _) = world
+        .game("DELETE", "/api/v1/search", &mario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(world.guest(&mario, true).await.0, StatusCode::OK);
+    let now = searched(&mario).await;
+    assert_eq!(
+        (&now["search"]["asked"], &now["match"]["opponent"]["name"]),
+        (&json!(1), &json!("Peach"))
+    );
+    decline(&peach, &now).await;
+    let now = world.current(&mario).await;
+    assert_eq!(now["search"]["asked"], 1);
+    assert_ne!(now["match"]["state"], "challenged");
+
+    // Luigi searches: nobody of his shape is free. Mario stops, his local
+    // player 2 goes, and he invites Luigi to a party: Luigi's search stops.
+    world
+        .game("DELETE", "/api/v1/search", &mario, Value::Null)
+        .await;
+    assert_eq!(world.guest(&mario, false).await.0, StatusCode::OK);
+    let now = searched(&luigi).await;
+    assert_eq!(now["search"]["asked"], 0);
+    let party = world.party_up(&mario, &luigi).await;
+    assert_eq!(party["members"].as_array().unwrap().len(), 2);
+    assert_eq!(world.current(&luigi).await["search"], Value::Null);
+}
+
+/// Parties and local players 2 of others change nothing for players without
+/// either: their sets, polls, lists and sign-out stay as they were.
+#[sqlx::test]
+async fn players_alone_play_as_before(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let daisy = world.sign_in("Daisy").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&bowser, &mario).await;
+    world.befriend(&bowser, &daisy).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let wario_id = world.in_menus(&wario).await;
+    world.in_menus(&daisy).await;
+    world.party_up(&mario, &peach).await;
+    assert_eq!(world.guest(&daisy, true).await.0, StatusCode::OK);
+    let post =
+        async |token: &str, path: String| world.game("POST", &path, token, Value::Null).await;
+
+    // Bowser and Wario see no party, and their games ask as often as before.
+    for (token, id) in [(&bowser, bowser_id), (&wario, wario_id)] {
+        let current = world.current(token).await;
+        assert_eq!(
+            (&current["party"], &current["poll_interval"]),
+            (&alone(id), &json!(5))
+        );
+    }
+
+    // Their set and its rematch go as before, a player on each side.
+    let (status, challenge) = world.challenge(&bowser, wario_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{challenge}");
+    assert_eq!(challenge["local_players"], json!({"you": 1, "opponent": 1}));
+    let id = challenge["id"].as_i64().unwrap();
+    let current = world.current(&wario).await;
+    assert_eq!(
+        (&current["party"], &current["poll_interval"]),
+        (&alone(wario_id), &json!(2))
+    );
+    let (status, go) = post(&wario, format!("/api/v1/matches/{id}/accept")).await;
+    assert_eq!((status, &go["stage"]), (StatusCode::OK, &json!("go")));
+    world.finished(id).await;
+    assert_eq!(world.current(&bowser).await["poll_interval"], 5);
+    let rematch = format!("/api/v1/matches/{id}/rematch");
+    let (status, offered) = post(&bowser, rematch.clone()).await;
+    assert_eq!(
+        (status, &offered["stage"]),
+        (StatusCode::OK, &json!("invited"))
+    );
+    let (status, taken) = post(&wario, rematch).await;
+    assert_eq!(
+        (status, &taken["stage"], &taken["local_players"]),
+        (
+            StatusCode::OK,
+            &json!("go"),
+            &json!({"you": 1, "opponent": 1})
+        )
+    );
+
+    // Bowser's list says who has a full party: Mario with Peach, Daisy with
+    // her local player 2.
+    let (status, lists) = world
+        .send("GET", "/api/v1/players", &bowser, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lists}");
+    let mut parties: Vec<(String, bool)> = lists["friends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|friend| {
+            let name = friend["name"].as_str().unwrap().to_owned();
+            (name, friend["party"].as_bool().unwrap())
+        })
+        .collect();
+    parties.sort();
+    assert_eq!(
+        parties,
+        [
+            ("Daisy".to_owned(), true),
+            ("Mario".to_owned(), true),
+            ("Wario".to_owned(), false)
+        ]
+    );
+
+    // Wario signs out as before; the party and the local player 2 stay.
+    let (status, _) = world
+        .send("POST", "/api/v1/sign-out", &wario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        world.party(&peach).await["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(world.party(&daisy).await["guest"], true);
+}

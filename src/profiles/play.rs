@@ -17,11 +17,12 @@ use time::OffsetDateTime;
 use tracing::info;
 
 use super::{
-    ProfilesState, chat, database_error, friends, json_error,
+    ProfilesState, chat, coded_error, database_error, friends, json_error,
     mariostrikers::{self, Look, RankedProfile},
     matches::{self, Game, Match, Refusal},
     mii_sign_in::{ClientAddress, MAX_NAME},
-    miis, parties,
+    miis,
+    parties::{self, Role},
     players::{self, Player},
     rules::{self, RuleSet, Rules},
     search,
@@ -182,6 +183,9 @@ pub(super) async fn search_start(
     if let Err(response) = state.sweep().await {
         return response;
     }
+    if let Some(refusal) = state.refuses_one_on_one(player.id) {
+        return refusal;
+    }
     if request.game.len() != 4
         || !request
             .game
@@ -210,10 +214,20 @@ pub(super) async fn search_start(
         &rule_set,
         &request.game,
         &state.busy_profiles(),
+        &state.parties.shapes(),
     )
     .await
     {
         return database_error(error);
+    }
+    // A party formed meanwhile: the search stops at once.
+    if let Some(refusal) = state.refuses_one_on_one(player.id) {
+        match search::stop(&state.pool, player.id).await {
+            Ok(Some(match_id)) => state.pairings.end(match_id),
+            Ok(None) => {}
+            Err(error) => return database_error(error),
+        }
+        return refusal;
     }
     info!(target: "profiles", player = player.id, rule_set = rule_set.name, "search");
     match search::get(&state.pool, player.id).await {
@@ -255,6 +269,9 @@ pub(super) async fn challenge(
     if let Err(response) = state.sweep().await {
         return response;
     }
+    if let Some(refusal) = state.refuses_one_on_one(player.id) {
+        return refusal;
+    }
     let opponent = match (&request.opponent_id, &request.opponent) {
         (Some(id), _) => match players::player(&state.pool, *id).await {
             Ok(Some(found)) => found.id,
@@ -293,6 +310,9 @@ pub(super) async fn challenge(
             );
         }
         Err(error) => return database_error(error),
+    }
+    if let Some(refusal) = state.refuses_opponent(player.id, opponent) {
+        return refusal;
     }
     let rule_set = match rules_of(&state, request.rules, request.rule_set, request.name).await {
         Ok(rule_set) => rule_set,
@@ -870,6 +890,9 @@ async fn answer(
     if let Err(response) = state.sweep().await {
         return response;
     }
+    if accept && let Err(response) = state.may_take(id, &player).await {
+        return response;
+    }
     match matches::answer(&state.pool, id, player.id, accept, pick.stadium.as_deref()).await {
         Ok(Ok(found)) => {
             info!(target: "profiles", match_id = id, state = found.state, "answered");
@@ -957,6 +980,9 @@ pub(super) async fn rematch(
         Err(response) => return response,
     };
     if let Err(response) = state.sweep().await {
+        return response;
+    }
+    if let Err(response) = state.may_take(id, &player).await {
         return response;
     }
     match matches::rematch(&state.pool, id, player.id, pick.stadium.as_deref()).await {
@@ -1121,13 +1147,74 @@ impl ProfilesState {
         super::tournaments::store::seat_invited(&self.pool)
             .await
             .map_err(database_error)?;
-        // Players who closed Recharged leave their parties.
+        // Players who closed Recharged leave their parties, before the
+        // searches pair players by them.
         self.sweep_parties().await?;
         // Searches ask their next player.
-        search::advance(&self.pool, &self.busy_profiles())
+        search::advance(&self.pool, &self.busy_profiles(), &self.parties.shapes())
             .await
             .map_err(database_error)?;
         Ok(())
+    }
+
+    /// The answer that refuses `player_id` a one-on-one set: a player in a
+    /// party of two plays none (docs/profiles.md, "Parties"). Its leader
+    /// leaves the party first, and the other member starts no match.
+    fn refuses_one_on_one(&self, player_id: i64) -> Option<Response> {
+        match self.parties.role(player_id) {
+            Role::Alone => None,
+            Role::Leader => Some(coded_error(
+                StatusCode::CONFLICT,
+                "in_party",
+                "Leave your party to play one on one.",
+            )),
+            Role::Member => Some(coded_error(
+                StatusCode::FORBIDDEN,
+                "not_leader",
+                "Only the party leader can start a match.",
+            )),
+        }
+    }
+
+    /// The answer that refuses `player_id` a set with `opponent`: one in a
+    /// party of two, or with another number of local players
+    /// (docs/profiles.md, "Parties").
+    fn refuses_opponent(&self, player_id: i64, opponent: i64) -> Option<Response> {
+        if self.parties.role(opponent) != Role::Alone {
+            return Some(coded_error(
+                StatusCode::CONFLICT,
+                "in_party",
+                "That player is in a party.",
+            ));
+        }
+        if self.parties.local_players(player_id) != self.parties.local_players(opponent) {
+            return Some(coded_error(
+                StatusCode::CONFLICT,
+                "party_shape",
+                "You need as many players as your opponent: a local player 2 on both sides, or on neither.",
+            ));
+        }
+        None
+    }
+
+    /// Whether `player` may take match `id`, a challenge or a rematch: as a
+    /// challenge of theirs, by [`Self::refuses_one_on_one`] and
+    /// [`Self::refuses_opponent`]. Whether it is theirs, the answer says.
+    async fn may_take(&self, id: i64, player: &Player) -> Result<(), Response> {
+        // Without any party or local player 2, nothing to look at.
+        if self.parties.is_empty() {
+            return Ok(());
+        }
+        if let Some(refusal) = self.refuses_one_on_one(player.id) {
+            return Err(refusal);
+        }
+        match matches::get(&self.pool, id, player.id).await {
+            Ok(Some(found)) => self
+                .refuses_opponent(player.id, found.opponent(player.id))
+                .map_or(Ok(()), Err),
+            Ok(None) => Ok(()),
+            Err(error) => Err(database_error(error)),
+        }
     }
 
     /// The WFC profiles in the game's own online matchmaking or match now
@@ -1220,6 +1307,10 @@ impl ProfilesState {
             "forfeited_by": forfeited_by,
             "forfeited_at": unix(found.forfeited_at),
             "tournament": tournament,
+            "local_players": {
+                "you": self.parties.local_players(player.id),
+                "opponent": self.parties.local_players(opponent_id),
+            },
         }))
     }
 }

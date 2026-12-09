@@ -20,6 +20,8 @@ use std::{
 use time::OffsetDateTime;
 use tracing::info;
 
+use super::search::Shapes;
+
 /// An invite waits this long for its answer.
 pub const INVITE_SECS: u64 = 60;
 /// The player left behind learns this long why their party ended.
@@ -249,6 +251,12 @@ impl Parties {
         self.store().guests.contains(&player_id)
     }
 
+    /// The players at `player_id`'s Recharged: 2 with a local player 2, else
+    /// 1.
+    pub fn local_players(&self, player_id: i64) -> u8 {
+        if self.has_guest(player_id) { 2 } else { 1 }
+    }
+
     /// The players whose party is full: in a party of two, or with a local
     /// player 2.
     pub fn full(&self) -> HashSet<i64> {
@@ -257,6 +265,15 @@ impl Parties {
             .members()
             .chain(store.guests.iter().copied())
             .collect()
+    }
+
+    /// Who plays in a party, for the searches.
+    pub fn shapes(&self) -> Shapes {
+        let store = self.store();
+        Shapes {
+            paired: store.members().collect(),
+            guests: store.guests.iter().copied().collect(),
+        }
     }
 
     /// Whether an invite from `from` to `to` waits for its answer.
@@ -724,8 +741,16 @@ mod tests {
         parties.invite(3, 1).unwrap();
         parties.invite(1, 4).unwrap();
         parties.set_guest(1, true).unwrap();
+        assert_eq!(parties.local_players(1), 2);
         assert!(parties.seen(1).lively());
         assert!(parties.seen(3).invites_sent.is_empty() && parties.seen(4).invites.is_empty());
+        assert_eq!(
+            parties.shapes(),
+            Shapes {
+                paired: vec![],
+                guests: vec![1]
+            }
+        );
         assert!(!parties.is_empty());
     }
 
