@@ -13,9 +13,10 @@ pub struct Merge {
     pub into: Side,
     /// The WFC profiles that move to `into`.
     pub profiles: i64,
-    /// The sets of `from` that become `into`'s.
+    /// The sets of `from` that become `into`'s, as a leader or a partner.
     pub matches: i64,
-    /// The sets between the two, which go (a player can't play themselves).
+    /// The sets with the two, which go (a player can't play themselves, or
+    /// partner themselves).
     pub between: i64,
     /// The friends (both ways) and Mii friends that move.
     pub friends: i64,
@@ -197,7 +198,8 @@ pub async fn plan(
     }
     let open = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM matches WHERE state IN ('challenged', 'accepted')
-                          AND (home IN ($1, $2) OR away IN ($1, $2))) AS "open!""#,
+                          AND ($1 IN (home, away, home_partner, away_partner)
+                               OR $2 IN (home, away, home_partner, away_partner))) AS "open!""#,
         from,
         into,
     )
@@ -226,9 +228,12 @@ pub async fn plan(
         r#"SELECT
              (SELECT count(*) FROM player_wfc_profiles WHERE player_id = $1) AS "profiles!",
              (SELECT count(*) FROM matches
-              WHERE (home = $1 OR away = $1) AND NOT (home = $2 OR away = $2)) AS "matches!",
+              WHERE $1 IN (home, away, home_partner, away_partner)
+                AND NOT coalesce($2 IN (home, away, home_partner, away_partner), false))
+               AS "matches!",
              (SELECT count(*) FROM matches
-              WHERE (home = $1 AND away = $2) OR (home = $2 AND away = $1)) AS "between!",
+              WHERE $1 IN (home, away, home_partner, away_partner)
+                AND $2 IN (home, away, home_partner, away_partner)) AS "between!",
              (SELECT count(*) FROM friends WHERE (player_id = $1 AND friend_id <> $2)
                                               OR (friend_id = $1 AND player_id <> $2))
                + (SELECT count(*) FROM friend_profiles WHERE player_id = $1) AS "friends!""#,
@@ -270,8 +275,11 @@ pub async fn merge(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let mut tx = pool.begin().await?;
+    // A set with both, as opponents or in one party.
     sqlx::query!(
-        "DELETE FROM matches WHERE (home = $1 AND away = $2) OR (home = $2 AND away = $1)",
+        "DELETE FROM matches
+         WHERE $1 IN (home, away, home_partner, away_partner)
+           AND $2 IN (home, away, home_partner, away_partner)",
         from,
         into
     )
@@ -290,6 +298,20 @@ pub async fn merge(
     sqlx::query!("UPDATE matches SET away = $2 WHERE away = $1", from, into)
         .execute(&mut *tx)
         .await?;
+    sqlx::query!(
+        "UPDATE matches SET home_partner = $2 WHERE home_partner = $1",
+        from,
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE matches SET away_partner = $2 WHERE away_partner = $1",
+        from,
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "UPDATE matches SET winner = $2 WHERE winner = $1",
         from,
@@ -704,5 +726,33 @@ mod tests {
             Err("no such WFC profile")
         );
         assert_eq!(player_of(europe).await, Some(paired.player_id));
+    }
+
+    #[sqlx::test]
+    async fn a_partner_merges_too(pool: PgPool) {
+        // Birnen (1) and Birnen's Mii player (2), Kiki (3), Toad (4), Luigi
+        // (5): player 2 played a set as Kiki's partner, and one in a party
+        // with Birnen.
+        run(
+            &pool,
+            "INSERT INTO players (display_name)
+                 VALUES ('Birnen'), ('Birnen Mii'), ('Kiki'), ('Toad'), ('Luigi');
+             INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                  home_partner, away_partner) VALUES
+                 ('test', 'finished', 3, 4, 'x', '{}', 'h', 2, 5),
+                 ('test', 'finished', 1, 4, 'x', '{}', 'h', 2, 5)",
+        )
+        .await;
+        let planned = plan(&pool, 2, 1).await.unwrap().unwrap();
+        assert_eq!((planned.matches, planned.between), (1, 1));
+        merge(&pool, 2, 1).await.unwrap().unwrap();
+        assert_eq!(
+            pairs(
+                &pool,
+                "SELECT home, home_partner FROM matches ORDER BY match_id"
+            )
+            .await,
+            [(3, 1)]
+        );
     }
 }

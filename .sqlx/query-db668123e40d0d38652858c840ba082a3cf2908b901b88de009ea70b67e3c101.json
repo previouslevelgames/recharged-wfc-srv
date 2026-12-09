@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM matches WHERE (home = $1 AND away = $2) OR (home = $2 AND away = $1)",
+  "query": "UPDATE matches SET away_partner = $2 WHERE away_partner = $1",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "0f63254faaa9fe1db99424ac396e052465aacc31738bda7c3e18e0128bccee7f"
+  "hash": "db668123e40d0d38652858c840ba082a3cf2908b901b88de009ea70b67e3c101"
 }

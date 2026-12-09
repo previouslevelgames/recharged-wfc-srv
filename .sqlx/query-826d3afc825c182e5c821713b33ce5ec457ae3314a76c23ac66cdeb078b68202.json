@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT count(*) FROM player_wfc_profiles WHERE player_id = $1) AS \"profiles!\",\n             (SELECT count(*) FROM matches\n              WHERE $1 IN (home, away, home_partner, away_partner)\n                AND NOT coalesce($2 IN (home, away, home_partner, away_partner), false))\n               AS \"matches!\",\n             (SELECT count(*) FROM matches\n              WHERE $1 IN (home, away, home_partner, away_partner)\n                AND $2 IN (home, away, home_partner, away_partner)) AS \"between!\",\n             (SELECT count(*) FROM friends WHERE (player_id = $1 AND friend_id <> $2)\n                                              OR (friend_id = $1 AND player_id <> $2))\n               + (SELECT count(*) FROM friend_profiles WHERE player_id = $1) AS \"friends!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profiles!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "matches!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "between!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "friends!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "826d3afc825c182e5c821713b33ce5ec457ae3314a76c23ac66cdeb078b68202"
+}
