@@ -4,7 +4,9 @@
 //! first decides), has Recharged open and has no set to play, whichever
 //! version of the game they play. A decline, or [`RANDOM_ANSWER_SECS`]
 //! without an answer, and it asks another player, until the search stops or
-//! a challenge is accepted.
+//! a challenge is accepted. It pairs only players of one shape
+//! (docs/profiles.md, "Parties"): nobody in a party of two, and a player
+//! with a local player 2 only with another one.
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -13,6 +15,16 @@ use super::{
     matches::{self, HEARTBEAT_TIMEOUT_SECS},
     rules::{RuleSet, Rules},
 };
+
+/// Who plays in a party (docs/profiles.md, "Parties"), as the parties have it
+/// when the searches pair players.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shapes {
+    /// The players in a party of two, who play no one-on-one sets.
+    pub paired: Vec<i64>,
+    /// The players with a local player 2, who play only another one.
+    pub guests: Vec<i64>,
+}
 
 /// A search as its player sees it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -30,13 +42,15 @@ pub struct Search {
 /// searches by `rule_set` for an opponent, starting over if they searched
 /// already. The search asks its first player at once when it can.
 /// `busy`: the WFC profiles in the game's own online matchmaking or match
-/// now (GPCM's DWC status), whose players are not asked.
+/// now (GPCM's DWC status), whose players are not asked; `shapes`: who plays
+/// in a party.
 pub async fn start(
     pool: &PgPool,
     player_id: i64,
     rule_set: &RuleSet,
     game: &str,
     busy: &[i32],
+    shapes: &Shapes,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "INSERT INTO searches (player_id, rule_set, rules, rules_hash, game)
@@ -52,7 +66,7 @@ pub async fn start(
     )
     .execute(pool)
     .await?;
-    advance(pool, busy).await?;
+    advance(pool, busy, shapes).await?;
     Ok(())
 }
 
@@ -105,8 +119,14 @@ pub async fn get(pool: &PgPool, player_id: i64) -> Result<Option<Search>, sqlx::
 /// others without a challenge waiting ask another player (oldest search
 /// first). Returns the challenges sent.
 /// Nobody busy is asked: in a match or a set, or with a WFC profile in
-/// `busy` (the game's own online matchmaking or match).
-pub async fn advance(pool: &PgPool, busy: &[i32]) -> Result<Vec<i64>, sqlx::Error> {
+/// `busy` (the game's own online matchmaking or match). Of `shapes`, nobody
+/// in a party of two searches or is asked, and a player with a local player
+/// 2 asks only another one, as one without asks only one without.
+pub async fn advance(
+    pool: &PgPool,
+    busy: &[i32],
+    shapes: &Shapes,
+) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query!(
         "DELETE FROM searches USING matches
          WHERE searches.match_id = matches.match_id AND matches.state NOT IN ('challenged', 'declined',
@@ -133,9 +153,15 @@ pub async fn advance(pool: &PgPool, busy: &[i32]) -> Result<Vec<i64>, sqlx::Erro
     .await?;
     let mut sent = Vec::new();
     for search in waiting {
+        // A party of two plays no one-on-one set: its search waits (it
+        // stopped when the party formed).
+        if shapes.paired.contains(&search.player_id) {
+            continue;
+        }
         let Ok(rules) = Rules::from_json(&search.rules) else {
             continue;
         };
+        let guest = shapes.guests.contains(&search.player_id);
         // Someone free, open to challenges or searching, of any version of
         // the game: Recharged plays a match between two by the European one's
         // rules.
@@ -152,11 +178,17 @@ pub async fn advance(pool: &PgPool, busy: &[i32]) -> Result<Vec<i64>, sqlx::Erro
                AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles
                                WHERE player_wfc_profiles.player_id = players.player_id
                                  AND player_wfc_profiles.profile_id = ANY($4))
+               -- Of the searcher's shape.
+               AND NOT (players.player_id = ANY($5))
+               AND (players.player_id = ANY($6)) = $7
              ORDER BY random() LIMIT 1",
             search.player_id,
             &search.asked,
             f64::from(HEARTBEAT_TIMEOUT_SECS),
             busy,
+            &shapes.paired,
+            &shapes.guests,
+            guest,
         )
         .fetch_optional(pool)
         .await?;

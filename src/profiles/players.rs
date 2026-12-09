@@ -4,7 +4,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -980,6 +980,19 @@ pub async fn is_online(pool: &PgPool, player_id: i64) -> Result<bool, sqlx::Erro
     .is_some())
 }
 
+/// Those of `ids` who have Recharged open.
+pub async fn online_among(pool: &PgPool, ids: &[i64]) -> Result<HashSet<i64>, sqlx::Error> {
+    let online = sqlx::query_scalar!(
+        "SELECT player_id FROM players
+         WHERE player_id = ANY($1) AND heartbeat_at > now() - make_interval(secs => $2)",
+        ids,
+        f64::from(super::matches::HEARTBEAT_TIMEOUT_SECS),
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(online.into_iter().collect())
+}
+
 /// What `player_id`'s Recharged is doing; none while it is closed.
 pub async fn activity(pool: &PgPool, player_id: i64) -> Result<Option<Activity>, sqlx::Error> {
     Ok(sqlx::query!(
@@ -1030,6 +1043,10 @@ pub struct Listed {
     pub screen: Option<&'static str>,
     /// While online: they search for a random opponent.
     pub searching: bool,
+    /// While online: their party is full, with a partner or a local player 2
+    /// (docs/profiles.md, "Parties"). Nobody can invite them. [`listed`]
+    /// leaves it false; the requests mark it from the parties in memory.
+    pub party: bool,
     /// While online: their set to play, or playing.
     pub set: Option<ListedSet>,
     /// They take no challenge from the player who asks: the two aren't
@@ -1379,6 +1396,7 @@ pub(super) async fn listed(
                 .flatten()
                 .map(Screen::name),
             searching: row.online && row.searching,
+            party: false,
             do_not_disturb: row.do_not_disturb,
             set: row.set_state.filter(|_| row.online).map(|state| ListedSet {
                 stage: match state.as_str() {
@@ -1510,6 +1528,18 @@ pub async fn session(pool: &PgPool, token: &str) -> Result<Option<i64>, sqlx::Er
         .await?;
     }
     Ok(Some(row.player_id))
+}
+
+/// The player whose session `token` is, without using it as [`session`]
+/// does.
+pub async fn session_owner(pool: &PgPool, token: &str) -> Result<Option<i64>, sqlx::Error> {
+    let token_hash = hash(token);
+    sqlx::query_scalar!(
+        "SELECT player_id FROM player_sessions WHERE token_hash = $1",
+        token_hash.as_slice(),
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 /// Closes the session of `token`. Whether there was one.

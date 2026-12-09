@@ -181,8 +181,14 @@ pub(super) async fn players_by_discord(
     {
         return json_error(StatusCode::BAD_REQUEST, "Discord account ids are numbers");
     }
+    if let Err(response) = state.sweep_parties().await {
+        return response;
+    }
     match players::by_discord(&state.pool, player.id, &request.ids).await {
-        Ok(found) => Json(json!({ "players": found })).into_response(),
+        Ok(mut found) => {
+            state.mark_parties(&mut found);
+            Json(json!({ "players": found })).into_response()
+        }
         Err(error) => database_error(error),
     }
 }
