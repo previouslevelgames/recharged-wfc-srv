@@ -1064,13 +1064,16 @@ pub struct ListedSet {
     pub stage: &'static str,
     /// They sent the challenge (else they got it).
     pub challenger: bool,
-    /// Their opponent's name.
+    /// Their opponent's name; in a co-op set, their partner's.
     pub opponent: String,
     /// The games of its series.
     pub games: i16,
     /// The game of the series their game plays, or last played between two,
     /// when it says.
     pub game: Option<i16>,
+    /// A co-op set: the two play together against the game's CPU
+    /// (docs/profiles.md, "Co-op against the CPU").
+    pub coop: bool,
 }
 
 /// Whether `player_id` is available for random games.
@@ -1146,7 +1149,8 @@ pub async fn refuses_challenge(
 }
 
 /// The last 10 players `player_id` played a set against, the latest first:
-/// in a set of parties, the other side's leader and partner.
+/// in a set of parties, the other side's leader and partner. A co-op set
+/// has nobody against them.
 pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Listed>, sqlx::Error> {
     let ids = sqlx::query_scalar!(
         r#"SELECT opponent AS "opponent!" FROM (
@@ -1155,7 +1159,7 @@ pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Liste
                       updated_at
                FROM matches
                WHERE $1 IN (home, away, home_partner, away_partner)
-                 AND state IN ('finished', 'disputed')
+                 AND state IN ('finished', 'disputed') AND NOT coop
            ) AS played
            WHERE opponent IS NOT NULL
            GROUP BY opponent
@@ -1317,7 +1321,8 @@ pub(super) async fn listed(
                       AS "do_not_disturb!",
                   player_set.state AS "set_state?", player_set.went AS "set_went?",
                   player_set.met AS "set_met?", player_set.challenger AS "set_challenger?",
-                  player_set.opponent AS "set_opponent?", player_set.games AS "set_games?"
+                  player_set.opponent AS "set_opponent?", player_set.games AS "set_games?",
+                  player_set.coop AS "set_coop?"
            FROM players
            LEFT JOIN player_identities discord
                   ON discord.player_id = players.player_id AND discord.provider = 'discord'
@@ -1337,7 +1342,7 @@ pub(super) async fn listed(
                SELECT m.state, m.go_at IS NOT NULL AS went, m.playing_at IS NOT NULL AS met,
                       coalesce(players.player_id IN (m.home, m.home_partner), false) AS challenger,
                       opponent.display_name AS opponent,
-                      (m.rules::jsonb ->> 'games')::smallint AS games
+                      (m.rules::jsonb ->> 'games')::smallint AS games, m.coop
                FROM matches m
                JOIN players opponent
                  ON opponent.player_id = CASE WHEN players.player_id IN (m.home, m.home_partner)
@@ -1416,6 +1421,7 @@ pub(super) async fn listed(
                 opponent: row.set_opponent.unwrap_or_default(),
                 games: row.set_games.unwrap_or(1),
                 game: row.set_game,
+                coop: row.set_coop.unwrap_or(false),
             }),
         })
         .collect();

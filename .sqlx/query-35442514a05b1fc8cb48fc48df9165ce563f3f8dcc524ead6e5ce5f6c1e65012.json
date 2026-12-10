@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.file AS \"file!\", r.sha256 AS \"sha256!\"\n               FROM replays r JOIN online_matches m ON m.match_id = r.match_id\n               WHERE r.match_id = $1 AND r.game = $2 AND r.file IS NOT NULL\n                 AND m.mode = 'ranked' AND r.received_at >= $3",
+  "query": "SELECT r.file AS \"file!\", r.sha256 AS \"sha256!\"\n               FROM replays r JOIN online_matches m ON m.match_id = r.match_id\n               WHERE r.match_id = $1 AND r.game = $2 AND r.file IS NOT NULL\n                 AND m.mode = 'ranked' AND NOT coop_online_match(m.match_id)\n                 AND r.received_at >= $3",
   "describe": {
     "columns": [
       {
@@ -38,5 +38,5 @@
       true
     ]
   },
-  "hash": "6caac91e2b088867b4a84512a4885f8f8c74b466dfc8bfe5623406005357e46d"
+  "hash": "35442514a05b1fc8cb48fc48df9165ce563f3f8dcc524ead6e5ce5f6c1e65012"
 }

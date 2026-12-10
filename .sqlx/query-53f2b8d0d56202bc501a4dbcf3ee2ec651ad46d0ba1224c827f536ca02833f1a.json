@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner\n         FROM matches WHERE match_id = $1 FOR UPDATE",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result\n         FROM matches WHERE match_id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -233,6 +233,28 @@
             "name": "away_partner"
           }
         }
+      },
+      {
+        "ordinal": 21,
+        "name": "coop",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "coop"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "coop_result",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "coop_result"
+          }
+        }
       }
     ],
     "parameters": {
@@ -261,8 +283,10 @@
       true,
       true,
       true,
+      true,
+      false,
       true
     ]
   },
-  "hash": "7f33a5f23a44be2a88716c1803a52044c309c161fb364fcacdb07a8f13ea273e"
+  "hash": "53f2b8d0d56202bc501a4dbcf3ee2ec651ad46d0ba1224c827f536ca02833f1a"
 }

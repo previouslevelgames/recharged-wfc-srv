@@ -3079,6 +3079,56 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(read, (0, true));
+
+        // A co-op set's game is read and keeps nothing (docs/profiles.md,
+        // "Co-op against the CPU").
+        let mut ids = Vec::new();
+        for name in ["mario", "peach"] {
+            let identity = crate::profiles::players::Identity {
+                provider: "test",
+                external_id: name,
+                username: name,
+                display_name: name,
+                avatar_url: None,
+            };
+            ids.push(
+                crate::profiles::players::sign_in(&pool, &identity)
+                    .await
+                    .unwrap(),
+            );
+        }
+        crate::profiles::players::bind_wfc(&pool, ids[0], anosch)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                  playing_at, coop)
+             VALUES ('test', 'accepted', $1, $2, 'x', '{}', 'h', now() - interval '1 hour', true)",
+        )
+        .bind(ids[0])
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO replays (match_id, game, side, file, bytes, steps, received_at)
+             VALUES ($1, 5, 'home', $2, 1, 1, now() - interval '2 minutes')",
+        )
+        .bind(match_id)
+        .bind(older)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(replays.read_pending_stats(&pool).await.unwrap(), (1, 0));
+        let coop: (i64, bool) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM game_stats WHERE match_id = $1 AND game = 5),
+                    (SELECT stats_read_at IS NOT NULL FROM replays WHERE match_id = $1 AND game = 5)",
+        )
+        .bind(match_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(coop, (0, true));
     }
 
     #[sqlx::test]

@@ -3,7 +3,11 @@
 //! and what both games report. Readiness for meeting in RANKED is in
 //! [`crate::pairing`]. A side may be a party of two (docs/profiles.md, "Sets
 //! of a party"): its leader plays the set as above, and its online partner
-//! only plays its games, with a game of their own.
+//! only plays its games, with a game of their own. A party of two may also
+//! play a set together against the game's CPU (docs/profiles.md, "Co-op
+//! against the CPU"): its leader and partner are the set's two players.
+
+use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -87,6 +91,13 @@ pub struct Match {
     /// computer, while their leader (`home`, `away`) answers, gets ready,
     /// reports and forfeits for the side.
     pub partners: [Option<i64>; 2],
+    /// A co-op set: `home`, a party's leader, and `away`, its partner, play
+    /// on one side against the game's CPU, at the rules' skill. It has no
+    /// winner: [`Match::coop_result`] says how it went.
+    pub coop: bool,
+    /// A finished co-op set's result: `players` (the two won more of the
+    /// games that count), `cpu` or `draw`.
+    pub coop_result: Option<String>,
 }
 
 /// A player's online partner in their party of two, if any, as the parties
@@ -276,9 +287,9 @@ impl Game {
     }
 }
 
-/// The result of the counting games of a report (`player_id`'s view): its
-/// winner, or none for as many won as lost; `None` when no game counts.
-fn result_of(rules: &Rules, games: &[Game], player_id: i64, opponent: i64) -> Option<Option<i64>> {
+/// The counting games of a report, from the reporter's side: more won than
+/// lost, fewer, or as many; `None` when no game counts.
+fn tally(rules: &Rules, games: &[Game]) -> Option<Ordering> {
     let counted: Vec<&Game> = games.iter().filter(|game| game.counts(rules)).collect();
     if counted.is_empty() {
         return None;
@@ -291,10 +302,26 @@ fn result_of(rules: &Rules, games: &[Game], player_id: i64, opponent: i64) -> Op
         .iter()
         .filter(|game| game.my_score < game.opponent_score)
         .count();
-    Some(match won.cmp(&lost) {
-        std::cmp::Ordering::Greater => Some(player_id),
-        std::cmp::Ordering::Less => Some(opponent),
-        std::cmp::Ordering::Equal => None,
+    Some(won.cmp(&lost))
+}
+
+/// The result of the counting games of a report (`player_id`'s view): its
+/// winner, or none for as many won as lost; `None` when no game counts.
+fn result_of(rules: &Rules, games: &[Game], player_id: i64, opponent: i64) -> Option<Option<i64>> {
+    tally(rules, games).map(|won| match won {
+        Ordering::Greater => Some(player_id),
+        Ordering::Less => Some(opponent),
+        Ordering::Equal => None,
+    })
+}
+
+/// A co-op set's result ([`Match::coop_result`]) from a report of the
+/// players' side; `None` when no game counts.
+fn coop_result_of(rules: &Rules, games: &[Game]) -> Option<&'static str> {
+    tally(rules, games).map(|won| match won {
+        Ordering::Greater => "players",
+        Ordering::Less => "cpu",
+        Ordering::Equal => "draw",
     })
 }
 
@@ -318,6 +345,8 @@ pub enum Refusal {
     NotYourPick,
     /// A stadium that is not one of the rules'.
     BadStadium(String),
+    /// What a co-op set has no part of: a forfeit (nobody wins it).
+    Coop,
 }
 
 /// A match's row.
@@ -343,6 +372,8 @@ struct Row {
     first_pick: Option<i64>,
     home_partner: Option<i64>,
     away_partner: Option<i64>,
+    coop: bool,
+    coop_result: Option<String>,
 }
 
 /// Ends the sets that waited too long or lost a player, and sends back the
@@ -486,7 +517,7 @@ pub async fn current(pool: &PgPool, player_id: i64) -> Result<Option<Match>, sql
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
                 forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
-                away_partner
+                away_partner, coop, coop_result
          FROM matches
          WHERE (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)
            AND (state IN ('challenged', 'accepted') OR updated_at > now() - interval '1 hour')
@@ -533,7 +564,7 @@ pub async fn find(
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
                 forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
-                away_partner
+                away_partner, coop, coop_result
          FROM matches WHERE match_id = $1",
         match_id,
     )
@@ -646,7 +677,49 @@ async fn challenge_with_turn(
         tournament_set: None,
         first_pick: Some(first_pick),
         partners,
+        coop: false,
+        coop_result: None,
     }))
+}
+
+/// A co-op set (docs/profiles.md, "Co-op against the CPU"): `leader` and
+/// `partner`, a party of two, play `rule_set` together against the game's
+/// CPU, perhaps again (`rematch_of`). It needs no answer and no Ready to
+/// play!: both are ready, and it goes at once. Like a challenge, it waits
+/// while either has a set to be played, and calls off their stopped ones.
+pub async fn coop(
+    pool: &PgPool,
+    leader: i64,
+    partner: i64,
+    rule_set: &RuleSet,
+    rematch_of: Option<i64>,
+) -> Result<Result<Match, Refusal>, sqlx::Error> {
+    let players = [leader, partner];
+    let mut transaction = pool.begin().await?;
+    lock_players(&mut transaction, &players).await?;
+    if busy(&mut transaction, &players, None).await? {
+        return Ok(Err(Refusal::Busy));
+    }
+    for player_id in players {
+        release_stopped(&mut transaction, player_id, None).await?;
+    }
+    let match_id = sqlx::query_scalar!(
+        "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, rematch_of,
+                              home_ready_at, away_ready_at, go_at, coop)
+         VALUES ('test', 'accepted', $1, $2, $3, $4, $5, $6, now(), now(), now(), true)
+         RETURNING match_id",
+        leader,
+        partner,
+        rule_set.name,
+        rule_set.rules.to_json(),
+        rule_set.hash,
+        rematch_of,
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let made = find(&mut *transaction, match_id).await?;
+    transaction.commit().await?;
+    Ok(made.ok_or(Refusal::NotFound))
 }
 
 /// The match of tournament set `tournament_set` between `home` and `away`,
@@ -1043,7 +1116,9 @@ pub async fn game_ready(
 /// that player picks its stadium: `stadium` when it is this one, else the
 /// ended set's stays until their accept picks one ([`answer`]). Each side's
 /// online partner is taken as the parties stand (`partner_of`), as in
-/// [`challenge_sides`].
+/// [`challenge_sides`]. A co-op set's rematch is a [`coop`] set at once,
+/// whose leader is `player_id` (the route checks the party is still the
+/// two of them, led by `player_id`).
 pub async fn rematch(
     pool: &PgPool,
     match_id: i64,
@@ -1058,6 +1133,15 @@ pub async fn rematch(
         return Ok(Err(Refusal::State(found.stage().into())));
     }
     let opponent = found.opponent(player_id);
+    // A co-op set's goes at once, led by the player asking: the party's
+    // leader, who picks its stadium too.
+    if found.coop {
+        let rule_set = match again(&found, stadium) {
+            Ok(rule_set) => rule_set,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        return coop(pool, player_id, opponent, &rule_set, Some(match_id)).await;
+    }
     let offered = sqlx::query_scalar!(
         "SELECT match_id FROM matches
          WHERE rematch_of = $1 AND state = 'challenged' AND home = $2 AND away = $3",
@@ -1079,23 +1163,9 @@ pub async fn rematch(
     if stadium.is_some() && first_pick != player_id {
         return Ok(Err(Refusal::NotYourPick));
     }
-    let rules = match stadium {
-        Some(stadium) => match with_stadium(&found.rules, stadium) {
-            Ok(rules) => rules,
-            Err(refusal) => return Ok(Err(refusal)),
-        },
-        None => found.rules.clone(),
-    };
-    let rule_set = RuleSet {
-        id: 0,
-        name: found.rule_set.clone(),
-        hash: if rules == found.rules {
-            found.rules_hash.clone()
-        } else {
-            rules.hash()
-        },
-        rules,
-        official: false,
+    let rule_set = match again(&found, stadium) {
+        Ok(rule_set) => rule_set,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     challenge_with_turn(
         pool,
@@ -1107,6 +1177,25 @@ pub async fn rematch(
         first_pick,
     )
     .await
+}
+
+/// The rules of `found` played again, with `stadium` if one was picked.
+fn again(found: &Match, stadium: Option<&str>) -> Result<RuleSet, Refusal> {
+    let rules = match stadium {
+        Some(stadium) => with_stadium(&found.rules, stadium)?,
+        None => found.rules.clone(),
+    };
+    Ok(RuleSet {
+        id: 0,
+        name: found.rule_set.clone(),
+        hash: if rules == found.rules {
+            found.rules_hash.clone()
+        } else {
+            rules.hash()
+        },
+        rules,
+        official: false,
+    })
 }
 
 /// `rules` with the stadium `stadium` (`random` or one of the stadiums).
@@ -1122,6 +1211,8 @@ fn with_stadium(rules: &Rules, stadium: &str) -> Result<Rules, Refusal> {
 /// `player_id`'s game reports the series. The second report settles it: the
 /// match is `finished` if both saw the same games, else `disputed`. After
 /// the opponent's forfeit ([`forfeit`]) the report is kept, and changes
+/// nothing. In a co-op set either player's report, from the players' side,
+/// settles it at once ([`settle_coop`]); the other's is kept, and changes
 /// nothing.
 pub async fn report(
     pool: &PgPool,
@@ -1147,7 +1238,16 @@ pub async fn report(
     let forfeited = locked
         .forfeited_by
         .is_some_and(|forfeiter| forfeiter != player_id);
-    if locked.state != "accepted" && !forfeited {
+    // A co-op set the other player's report settled.
+    let settled_coop = found.coop
+        && locked.state != "accepted"
+        && sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM match_reports WHERE match_id = $1) AS "reported!""#,
+            match_id,
+        )
+        .fetch_one(&mut *transaction)
+        .await?;
+    if locked.state != "accepted" && !forfeited && !settled_coop {
         return Ok(Err(Refusal::State(locked.state)));
     }
     let inserted = sqlx::query!(
@@ -1163,9 +1263,15 @@ pub async fn report(
     if inserted == 0 {
         return Ok(Err(Refusal::Reported));
     }
-    if forfeited {
+    if forfeited || settled_coop {
+        let kept = find(&mut *transaction, match_id).await?;
         transaction.commit().await?;
-        return Ok(Ok(found));
+        return Ok(Ok(kept.unwrap_or(found)));
+    }
+    if found.coop {
+        let settled = settle_coop(&mut transaction, &found, games).await?;
+        transaction.commit().await?;
+        return Ok(Ok(settled));
     }
     let opponent = found.opponent(player_id);
     let other = sqlx::query_scalar!(
@@ -1189,7 +1295,7 @@ pub async fn report(
 /// `finished`, won by the opponent whatever the score, and `games`, the ones
 /// played to the end before (perhaps none), are the player's report. Only
 /// while the set plays (stage `playing`: accepted, the games met) and the
-/// player has not reported it.
+/// player has not reported it; never in a co-op set.
 pub async fn forfeit(
     pool: &PgPool,
     match_id: i64,
@@ -1199,6 +1305,9 @@ pub async fn forfeit(
     let Some(found) = get(pool, match_id, player_id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
+    if found.coop {
+        return Ok(Err(Refusal::Coop));
+    }
     if let Err(problem) = check_games(&found.rules, games, 0) {
         return Ok(Err(Refusal::BadReport(problem)));
     }
@@ -1209,7 +1318,7 @@ pub async fn forfeit(
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
                 forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
-                away_partner
+                away_partner, coop, coop_result
          FROM matches WHERE match_id = $1 FOR UPDATE",
         match_id,
     )
@@ -1336,6 +1445,36 @@ async fn settle(
     })
 }
 
+/// A co-op set's first report, from the players' side, settles it: it is
+/// `finished` with its [`Match::coop_result`] when a game counts
+/// ([`Game::counts`]), else `dissolved`. Never `disputed`: nobody reports the
+/// CPU's side.
+async fn settle_coop(
+    transaction: &mut Transaction<'_, Postgres>,
+    found: &Match,
+    games: &[Game],
+) -> Result<Match, sqlx::Error> {
+    let result = coop_result_of(&found.rules, games);
+    let state = if result.is_some() {
+        "finished"
+    } else {
+        "dissolved"
+    };
+    sqlx::query!(
+        "UPDATE matches SET state = $2, coop_result = $3, updated_at = now() WHERE match_id = $1",
+        found.id,
+        state,
+        result,
+    )
+    .execute(&mut **transaction)
+    .await?;
+    Ok(Match {
+        state: state.into(),
+        coop_result: result.map(str::to_owned),
+        ..found.clone()
+    })
+}
+
 /// A report fits a series by `rules`: at least `fewest` games and no more
 /// than it has, plausible scores and names.
 fn check_games(rules: &Rules, games: &[Game], fewest: usize) -> Result<(), String> {
@@ -1428,6 +1567,8 @@ fn stored(row: Row) -> Option<Match> {
         tournament_set: row.tournament_set_id,
         first_pick: row.first_pick,
         partners: [row.home_partner, row.away_partner],
+        coop: row.coop,
+        coop_result: row.coop_result,
     })
 }
 

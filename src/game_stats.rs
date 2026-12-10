@@ -527,8 +527,9 @@ fn stadium(id: i32) -> &'static str {
 /// Stores the stats of game `game` of `match_id`, read from its kept replay
 /// (`None`: the replay has none), with its moments when it is a ranked game,
 /// and notes the replay read. How many rows of `game_stats` it stored: 10 for
-/// a replay with stats, 0 for one without, or for a game the server already
-/// has.
+/// a replay with stats, 0 for one without, for a game the server already
+/// has, or for a co-op set's game (docs/profiles.md, "Co-op against the
+/// CPU"), which counts nowhere.
 pub(crate) async fn store(
     pool: &PgPool,
     match_id: i64,
@@ -552,7 +553,8 @@ pub(crate) async fn store(
                JOIN online_matches m ON m.match_id = r.match_id
                LEFT JOIN online_match_sides h ON h.match_id = r.match_id AND h.side = 'home'
                LEFT JOIN online_match_sides a ON a.match_id = r.match_id AND a.side = 'away'
-               WHERE r.match_id = $1 AND r.game = $2 AND r.received_at IS NOT NULL"#,
+               WHERE r.match_id = $1 AND r.game = $2 AND r.received_at IS NOT NULL
+                 AND NOT coop_online_match(r.match_id)"#,
             match_id,
             game,
         )

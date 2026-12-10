@@ -481,6 +481,7 @@ impl ApiState {
                    ORDER BY g.side = r.side DESC LIMIT 1
                ) g ON true
                WHERE r.file IS NOT NULL AND m.mode = 'ranked'
+                 AND NOT coop_online_match(m.match_id)
                  AND r.received_at >= $1 AND r.received_at < $2
                  AND ($3::TIMESTAMPTZ IS NULL
                       OR (r.received_at, r.match_id, r.game) > ($3, $4::BIGINT, $5::INTEGER))
@@ -599,7 +600,8 @@ impl ApiState {
             r#"SELECT r.file AS "file!", r.sha256 AS "sha256!"
                FROM replays r JOIN online_matches m ON m.match_id = r.match_id
                WHERE r.match_id = $1 AND r.game = $2 AND r.file IS NOT NULL
-                 AND m.mode = 'ranked' AND r.received_at >= $3"#,
+                 AND m.mode = 'ranked' AND NOT coop_online_match(m.match_id)
+                 AND r.received_at >= $3"#,
             match_id,
             game,
             OffsetDateTime::now_utc() - MAX_AGE,

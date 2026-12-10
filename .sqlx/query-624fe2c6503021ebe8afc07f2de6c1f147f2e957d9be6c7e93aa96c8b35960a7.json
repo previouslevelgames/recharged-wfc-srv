@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,\n                                      playing_at, updated_at, coop, coop_result)\n                 VALUES ('test', 'finished', $1, $2, 'x', '{}', 'h',\n                         now() - interval '1 day', $3::text::timestamptz, true, 'players')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "624fe2c6503021ebe8afc07f2de6c1f147f2e957d9be6c7e93aa96c8b35960a7"
+}

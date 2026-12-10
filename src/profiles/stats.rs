@@ -70,14 +70,14 @@ async fn read(pool: &PgPool, player_id: i64, today: Date) -> Result<Stats, sqlx:
     let last_day = season::last_day(SEASON, first_day);
     let mut conn = pool.acquire().await?;
     // Each match once: one between two of the player's own profiles counts
-    // from its home side.
+    // from its home side. A co-op set's games count nowhere.
     let rows = sqlx::query!(
         r#"SELECT DISTINCT ON (m.match_id) m.match_id, m.mode, m.state, m.winner, m.started_at,
                   mine.side
            FROM player_wfc_profiles bound
            JOIN online_match_sides mine ON mine.profile_id = bound.profile_id
            JOIN online_matches m ON m.match_id = mine.match_id
-           WHERE bound.player_id = $1
+           WHERE bound.player_id = $1 AND NOT coop_online_match(m.match_id)
            ORDER BY m.match_id, mine.side = 'home' DESC"#,
         player_id,
     )
@@ -296,5 +296,54 @@ mod tests {
                 .iter()
                 .all(|mode| { (mode.all, mode.season, mode.today) == Default::default() })
         );
+    }
+
+    /// The games of a co-op set count nowhere (docs/profiles.md, "Co-op
+    /// against the CPU"): those played while it went on, by either of its
+    /// players.
+    #[sqlx::test]
+    async fn a_co_op_sets_games_are_not_counted(pool: PgPool) {
+        let today = OffsetDateTime::now_utc().date();
+        let games = Games::new(pool).await;
+        let pool = &games.pool;
+        let mario = player(pool, "mario").await;
+        let peach = player(pool, "peach").await;
+        players::bind_wfc(pool, mario, games.anosch).await.unwrap();
+        players::bind_wfc(pool, peach, games.sam).await.unwrap();
+        // Their games met in a match.
+        let home = games.report(games.anosch, 100, "home", "start");
+        let away = games.report(games.sam, 200, "away", "start");
+        games.send(&home).await;
+        games.send(&away).await;
+        games.send(&Games::game(home, 1, 3, 1)).await;
+        games.send(&Games::game(away, 1, 3, 1)).await;
+        let played = async |player_id: i64| {
+            read(pool, player_id, today).await.unwrap().modes[0]
+                .all
+                .series
+                .played
+        };
+        assert_eq!((played(mario).await, played(peach).await), (1, 1));
+
+        // A co-op set of Mario's that ended before the match began hides
+        // nothing; one whose games met before it and that ended since does.
+        let coop = async |ended: &str| {
+            sqlx::query!(
+                "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                      playing_at, updated_at, coop, coop_result)
+                 VALUES ('test', 'finished', $1, $2, 'x', '{}', 'h',
+                         now() - interval '1 day', $3::text::timestamptz, true, 'players')",
+                mario,
+                peach,
+                ended,
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        };
+        coop("2000-01-01 00:00:00Z").await;
+        assert_eq!((played(mario).await, played(peach).await), (1, 1));
+        coop("3000-01-01 00:00:00Z").await;
+        assert_eq!((played(mario).await, played(peach).await), (0, 0));
     }
 }
