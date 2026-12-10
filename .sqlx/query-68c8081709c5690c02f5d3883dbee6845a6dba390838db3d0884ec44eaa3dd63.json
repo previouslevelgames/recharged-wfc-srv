@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET state = $2, coop_result = $3, updated_at = now() WHERE match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "68c8081709c5690c02f5d3883dbee6845a6dba390838db3d0884ec44eaa3dd63"
+}

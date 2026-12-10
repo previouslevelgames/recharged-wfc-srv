@@ -43,6 +43,12 @@ struct Match {
     winner: Option<String>,
     /// The name of the player who gave the set up, which the other won.
     forfeited_by: Option<String>,
+    /// A co-op set's CPU skill: the challenger, a party's leader, and the
+    /// challenged, its partner, play it together against the game's CPU
+    /// (docs/profiles.md, "Co-op against the CPU").
+    coop: Option<String>,
+    /// A finished co-op set's result: `players`, `cpu` or `draw`.
+    coop_result: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -82,7 +88,8 @@ pub async fn read(pool: &PgPool) -> Result<Competitive, sqlx::Error> {
         r#"SELECT matches.match_id AS id, matches.state, matches.rule_set,
                   home.display_name AS challenger, away.display_name AS challenged,
                   winner.display_name AS "winner?", forfeiter.display_name AS "forfeited_by?",
-                  matches.created_at, matches.updated_at
+                  CASE WHEN matches.coop THEN matches.rules::jsonb ->> 'skill' END AS coop,
+                  matches.coop_result, matches.created_at, matches.updated_at
            FROM matches
            JOIN players home ON home.player_id = matches.home
            JOIN players away ON away.player_id = matches.away

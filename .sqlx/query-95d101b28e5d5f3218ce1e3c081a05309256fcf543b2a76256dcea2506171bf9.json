@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT opponent AS \"opponent!\" FROM (\n               SELECT unnest(CASE WHEN $1 IN (home, home_partner) THEN ARRAY[away, away_partner]\n                                  ELSE ARRAY[home, home_partner] END) AS opponent,\n                      updated_at\n               FROM matches\n               WHERE $1 IN (home, away, home_partner, away_partner)\n                 AND state IN ('finished', 'disputed') AND NOT coop\n           ) AS played\n           WHERE opponent IS NOT NULL\n           GROUP BY opponent\n           ORDER BY max(updated_at) DESC\n           LIMIT 10",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "opponent!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "95d101b28e5d5f3218ce1e3c081a05309256fcf543b2a76256dcea2506171bf9"
+}

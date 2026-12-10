@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.received_at AS \"played_at!\", m.mode, m.best_of,\n                      h.profile_id AS \"home_profile?\", h.release AS \"home_release?\",\n                      h.build AS \"home_build?\", h.rules AS \"home_rules?\",\n                      a.profile_id AS \"away_profile?\", a.release AS \"away_release?\",\n                      a.build AS \"away_build?\", a.rules AS \"away_rules?\",\n                      (SELECT g.ending FROM online_match_games g\n                       WHERE g.match_id = r.match_id AND g.number = r.game\n                       ORDER BY g.side = r.side DESC LIMIT 1) AS ending\n               FROM replays r\n               JOIN online_matches m ON m.match_id = r.match_id\n               LEFT JOIN online_match_sides h ON h.match_id = r.match_id AND h.side = 'home'\n               LEFT JOIN online_match_sides a ON a.match_id = r.match_id AND a.side = 'away'\n               WHERE r.match_id = $1 AND r.game = $2 AND r.received_at IS NOT NULL",
+  "query": "SELECT r.received_at AS \"played_at!\", m.mode, m.best_of,\n                      h.profile_id AS \"home_profile?\", h.release AS \"home_release?\",\n                      h.build AS \"home_build?\", h.rules AS \"home_rules?\",\n                      a.profile_id AS \"away_profile?\", a.release AS \"away_release?\",\n                      a.build AS \"away_build?\", a.rules AS \"away_rules?\",\n                      (SELECT g.ending FROM online_match_games g\n                       WHERE g.match_id = r.match_id AND g.number = r.game\n                       ORDER BY g.side = r.side DESC LIMIT 1) AS ending\n               FROM replays r\n               JOIN online_matches m ON m.match_id = r.match_id\n               LEFT JOIN online_match_sides h ON h.match_id = r.match_id AND h.side = 'home'\n               LEFT JOIN online_match_sides a ON a.match_id = r.match_id AND a.side = 'away'\n               WHERE r.match_id = $1 AND r.game = $2 AND r.received_at IS NOT NULL\n                 AND NOT coop_online_match(r.match_id)",
   "describe": {
     "columns": [
       {
@@ -152,5 +152,5 @@
       null
     ]
   },
-  "hash": "b89c9a84c009d47fe422e47df1fde86e64d9588b100faafeba3337ce4e0524d9"
+  "hash": "af8ac4f6c0dfd8d181464b7a2e7500f61da211429972d8cf7d61717879e91b2b"
 }

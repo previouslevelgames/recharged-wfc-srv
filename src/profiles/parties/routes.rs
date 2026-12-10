@@ -114,9 +114,9 @@ async fn in_set(pool: &PgPool, player_id: i64) -> Result<bool, sqlx::Error> {
 }
 
 /// Whether `player_id`'s party is in a set that is open, goes or plays: one
-/// with an online partner on their side, or with their local player 2. It
-/// keeps its players until the set is over (docs/profiles.md, "Sets of a
-/// party").
+/// with an online partner on their side, with their local player 2, or a
+/// co-op set. It keeps its players until the set is over (docs/profiles.md,
+/// "Sets of a party", "Co-op against the CPU").
 async fn party_in_set(state: &ProfilesState, player_id: i64) -> Result<bool, sqlx::Error> {
     let guest = state.parties.has_guest(player_id);
     if !guest && state.parties.role(player_id) == Role::Alone {
@@ -127,6 +127,7 @@ async fn party_in_set(state: &ProfilesState, player_id: i64) -> Result<bool, sql
         .is_some_and(|found| {
             found.state == "accepted"
                 && (guest
+                    || found.coop
                     || found
                         .member_side(player_id)
                         .is_some_and(|side| found.partners[side].is_some()))

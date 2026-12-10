@@ -236,8 +236,9 @@ struct Online {
 #[derive(Serialize)]
 struct PlayedSet {
     match_id: i64,
-    /// `challenge` (a challenge or a rematch), `random` (a search's) or
-    /// `tournament` (a tournament's set); none for a set no longer there.
+    /// `challenge` (a challenge or a rematch), `random` (a search's),
+    /// `tournament` (a tournament's set) or `coop` (a party against the CPU);
+    /// none for a set no longer there.
     kind: Option<&'static str>,
 }
 
@@ -270,7 +271,7 @@ impl Online {
 }
 
 /// The kind of each set the logins of `presence` search for or play:
-/// `challenge`, `random` or `tournament`, by match id.
+/// `challenge`, `random`, `tournament` or `coop`, by match id.
 async fn set_kinds<'a>(
     conn: &mut PgConnection,
     presence: impl IntoIterator<Item = &'a Presence>,
@@ -286,7 +287,7 @@ async fn set_kinds<'a>(
         return Ok(HashMap::new());
     }
     let rows = sqlx::query!(
-        r#"SELECT match_id, random, tournament_set_id IS NOT NULL AS "tournament!"
+        r#"SELECT match_id, random, tournament_set_id IS NOT NULL AS "tournament!", coop
            FROM matches WHERE match_id = ANY($1)"#,
         &ids,
     )
@@ -295,7 +296,9 @@ async fn set_kinds<'a>(
     Ok(rows
         .into_iter()
         .map(|row| {
-            let kind = if row.tournament {
+            let kind = if row.coop {
+                "coop"
+            } else if row.tournament {
                 "tournament"
             } else if row.random {
                 "random"

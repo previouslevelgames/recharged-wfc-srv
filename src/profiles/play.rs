@@ -116,6 +116,10 @@ pub(super) struct Challenge {
     /// challenger's word (docs/profiles.md, "Challenges").
     #[serde(default)]
     discord_friend: bool,
+    /// A co-op set instead: the player's party of two against the game's
+    /// CPU, without an opponent (docs/profiles.md, "Co-op against the CPU").
+    #[serde(default)]
+    coop: bool,
 }
 
 /// A challenge's or a search's rules: one of the server's rule sets, or rules
@@ -266,6 +270,9 @@ pub(super) async fn challenge(
         Ok(player) => player,
         Err(response) => return response,
     };
+    if request.coop {
+        return coop(&state, &player, request).await;
+    }
     if let Err(response) = state.sweep().await {
         return response;
     }
@@ -343,6 +350,39 @@ pub(super) async fn challenge(
         Ok(Ok(found)) => {
             info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, rule_set = found.rule_set, "challenge");
             state.respond(StatusCode::CREATED, &found, &player).await
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(error) => database_error(error),
+    }
+}
+
+/// A co-op set of the player's party (docs/profiles.md, "Co-op against the
+/// CPU"): its leader and their online partner against the game's CPU, at
+/// once at its stage `go`.
+async fn coop(state: &ProfilesState, player: &Player, request: Challenge) -> Response {
+    if request.opponent.is_some() || request.opponent_id.is_some() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "a co-op set has no opponent: the CPU plays against you",
+        );
+    }
+    // Before the sweep, which ends the party of a partner who closed
+    // Recharged: the leader learns why.
+    let partner = match state.coop_partner(player.id).await {
+        Ok(partner) => partner,
+        Err(refusal) => return refusal,
+    };
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    let rule_set = match rules_of(state, request.rules, request.rule_set, request.name).await {
+        Ok(rule_set) => rule_set,
+        Err(response) => return response,
+    };
+    match matches::coop(&state.pool, player.id, partner, &rule_set, None).await {
+        Ok(Ok(found)) => {
+            info!(target: "profiles", match_id = found.id, home = player.id, away = partner, rule_set = found.rule_set, skill = found.rules.skill, "co-op set");
+            state.respond(StatusCode::CREATED, &found, player).await
         }
         Ok(Err(refusal)) => refused(refusal),
         Err(error) => database_error(error),
@@ -1003,7 +1043,8 @@ pub(super) async fn ready_to_play(
 }
 
 /// The player plays the ended set again with the same opponent and rules;
-/// the stadium is the new set's turn's pick.
+/// the stadium is the new set's turn's pick. A co-op set's leader plays it
+/// again with the same partner, at once, and picks the stadium.
 pub(super) async fn rematch(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -1018,10 +1059,20 @@ pub(super) async fn rematch(
         Ok(player) => player,
         Err(response) => return response,
     };
+    // A co-op set is played again by the same party, led by the player.
+    let coop = match matches::get(&state.pool, id, player.id).await {
+        Ok(Some(found)) if found.coop => match state.coop_partner(player.id).await {
+            Ok(partner) if partner == found.opponent(player.id) => true,
+            Ok(_) => return coop_party_shape(),
+            Err(refusal) => return refusal,
+        },
+        Ok(_) => false,
+        Err(error) => return database_error(error),
+    };
     if let Err(response) = state.sweep().await {
         return response;
     }
-    if let Err(response) = state.may_take(id, &player).await {
+    if !coop && let Err(response) = state.may_take(id, &player).await {
         return response;
     }
     match matches::rematch(
@@ -1261,6 +1312,30 @@ impl ProfilesState {
         None
     }
 
+    /// The online partner `player_id` plays a co-op set with
+    /// (docs/profiles.md, "Co-op against the CPU"): the other member of
+    /// their party of two, which they lead, while that one has Recharged
+    /// open.
+    async fn coop_partner(&self, player_id: i64) -> Result<i64, Response> {
+        let partner = match self.parties.role(player_id) {
+            Role::Member => return Err(not_leader()),
+            Role::Alone => None,
+            Role::Leader => self.parties.partner(player_id),
+        };
+        let Some(partner) = partner else {
+            return Err(coop_party_shape());
+        };
+        match players::is_online(&self.pool, partner).await {
+            Ok(true) => Ok(partner),
+            Ok(false) => Err(coded_error(
+                StatusCode::CONFLICT,
+                "partner_offline",
+                "Your partner doesn't have Recharged open.",
+            )),
+            Err(error) => Err(database_error(error)),
+        }
+    }
+
     /// Whether `player` may take match `id`, a challenge or a rematch: as a
     /// challenge of theirs, by [`Self::refuses_member`] and
     /// [`Self::refuses_sides`]. Whether it is theirs, the answer says.
@@ -1321,7 +1396,9 @@ impl ProfilesState {
 
     /// `found` as `player` sees it (docs/profiles.md, "Matches"): a partner
     /// in a set of parties sees it from their leader's side
-    /// (docs/profiles.md, "Sets of a party").
+    /// (docs/profiles.md, "Sets of a party"); in a co-op set each of the two
+    /// sees the other as the opponent (docs/profiles.md, "Co-op against the
+    /// CPU").
     pub(super) async fn view(&self, found: &Match, player: &Player) -> Result<Value, sqlx::Error> {
         let side = found.member_side(player.id).unwrap_or(0);
         // Who plays for the player's side: they themselves, or their leader.
@@ -1331,16 +1408,35 @@ impl ProfilesState {
         let opponent_online = players::is_online(&self.pool, opponent_id).await?;
         let reported = matches::reported(&self.pool, found.id, leader).await?;
         let ended = matches!(found.state.as_str(), "finished" | "disputed");
-        let games = if ended {
+        let mut games = if ended {
             matches::games(&self.pool, found.id, leader).await?
         } else {
             Vec::new()
         };
+        // A co-op set's one report, from the players' side, is both's.
+        if ended && found.coop && games.is_empty() {
+            games = matches::games(&self.pool, found.id, opponent_id).await?;
+        }
+        // A co-op set's is the players' (`you`, for both) or the CPU's.
         let winner = match (found.state.as_str(), found.winner) {
+            ("finished", _) if found.coop => match found.coop_result.as_deref() {
+                Some("players") => json!("you"),
+                Some("cpu") => json!("opponent"),
+                _ => json!("draw"),
+            },
             ("finished", Some(winner)) if winner == leader => json!("you"),
             ("finished", Some(_)) => json!("opponent"),
             ("finished", None) => json!("draw"),
             _ => Value::Null,
+        };
+        // In a co-op set each of the two plays at their own computer.
+        let local_players = if found.coop {
+            json!({"you": 1, "opponent": 1})
+        } else {
+            json!({
+                "you": self.parties.local_players(player.id),
+                "opponent": self.parties.local_players(opponent_id),
+            })
         };
         let forfeited_by = found.forfeited_by.map(|forfeiter| {
             if forfeiter == leader {
@@ -1383,10 +1479,9 @@ impl ProfilesState {
             "forfeited_by": forfeited_by,
             "forfeited_at": unix(found.forfeited_at),
             "tournament": tournament,
-            "local_players": {
-                "you": self.parties.local_players(player.id),
-                "opponent": self.parties.local_players(opponent_id),
-            },
+            "local_players": local_players,
+            "coop": found.coop,
+            "coop_result": found.coop_result,
         });
         if let Some(team) = self.team(found, player.id, side).await? {
             view["team"] = team;
@@ -1462,6 +1557,16 @@ fn not_leader() -> Response {
     )
 }
 
+/// The refusal of a co-op set to a player without a party of two with an
+/// online partner (a local player 2 plays no co-op set).
+fn coop_party_shape() -> Response {
+    coded_error(
+        StatusCode::CONFLICT,
+        "party_shape",
+        "Co-op needs a party of two: invite a friend.",
+    )
+}
+
 fn refused(refusal: Refusal) -> Response {
     match refusal {
         Refusal::NotFound => json_error(StatusCode::NOT_FOUND, "no such match of yours"),
@@ -1481,5 +1586,9 @@ fn refused(refusal: Refusal) -> Response {
             "the stadium is the pick of the player whose turn the set is",
         ),
         Refusal::BadStadium(problem) => json_error(StatusCode::BAD_REQUEST, &problem),
+        Refusal::Coop => json_error(
+            StatusCode::CONFLICT,
+            "a co-op set has no forfeit: cancel it instead",
+        ),
     }
 }

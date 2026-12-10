@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,\n                created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,\n                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at,\n                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at\n         FROM matches WHERE match_id = $1",
+  "query": "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,\n                created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,\n                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at,\n                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at,\n                CASE WHEN coop THEN rules::jsonb ->> 'skill' END AS coop_skill, coop_result\n         FROM matches WHERE match_id = $1",
   "describe": {
     "columns": [
       {
@@ -244,6 +244,23 @@
             "name": "away_partner_game_ready_at"
           }
         }
+      },
+      {
+        "ordinal": 22,
+        "name": "coop_skill",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 23,
+        "name": "coop_result",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "coop_result"
+          }
+        }
       }
     ],
     "parameters": {
@@ -273,8 +290,10 @@
       true,
       true,
       true,
+      true,
+      null,
       true
     ]
   },
-  "hash": "dde856f0f6c3a0ec0352ebdeaf779df61745d835e66f2fa1177f248327eca70f"
+  "hash": "f857cadf0925d66340e699538da2a677c6cd0a283a5ec70ec0b1d10bef5f32a8"
 }

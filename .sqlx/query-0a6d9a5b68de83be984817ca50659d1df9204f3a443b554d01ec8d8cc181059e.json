@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET state = 'finished'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0a6d9a5b68de83be984817ca50659d1df9204f3a443b554d01ec8d8cc181059e"
+}

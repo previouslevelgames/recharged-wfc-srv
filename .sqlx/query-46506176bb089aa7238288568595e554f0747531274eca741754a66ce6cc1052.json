@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, random, tournament_set_id IS NOT NULL AS \"tournament!\"\n           FROM matches WHERE match_id = ANY($1)",
+  "query": "SELECT match_id, random, tournament_set_id IS NOT NULL AS \"tournament!\", coop\n           FROM matches WHERE match_id = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -30,6 +30,17 @@
         "name": "tournament!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "coop",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "coop"
+          }
+        }
       }
     ],
     "parameters": {
@@ -40,8 +51,9 @@
     "nullable": [
       false,
       false,
-      null
+      null,
+      false
     ]
   },
-  "hash": "7efed99493c3f07b95f092d5cf31fa27ab04b85d55ef303fed9307bfa68e65ef"
+  "hash": "46506176bb089aa7238288568595e554f0747531274eca741754a66ce6cc1052"
 }

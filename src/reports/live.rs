@@ -2,9 +2,9 @@
 //! games"): the ranked matches whose games stream and the tournament sets
 //! under way, with their players, captains and sidekicks, how far the series
 //! is and the game being played, and a Watch link for anyone. No friends'
-//! matches: only those everyone may watch. Each holder of a link takes a
-//! seat while they watch ([`crate::streams::Seats`]); the list says how many
-//! watch and whether the seats are taken.
+//! matches or co-op sets' games: only those everyone may watch. Each holder
+//! of a link takes a seat while they watch ([`crate::streams::Seats`]); the
+//! list says how many watch and whether the seats are taken.
 //!
 //! Every launcher with the page open asks every few seconds: the database
 //! is asked at most once in [`FRESH_FOR`], the seats each time.
@@ -172,7 +172,12 @@ async fn look(
             watched.push(Watched::Set(set.id));
         }
     }
-    for playing in admin::playing(pool, None, MOST_GAMES as i64).await? {
+    let playing = admin::playing(pool, None, MOST_GAMES as i64).await?;
+    // Co-op sets' games are their players' own (docs/profiles.md, "Co-op
+    // against the CPU").
+    let ids: Vec<i64> = playing.iter().map(|playing| playing.id).collect();
+    in_sets.extend(coop_games(pool, &ids).await?);
+    for playing in playing {
         if playing.mode != "ranked" || in_sets.contains(&playing.id) || !streams.live(playing.id) {
             continue;
         }
@@ -200,6 +205,19 @@ async fn look(
     games.truncate(MOST_GAMES);
     watched.truncate(MOST_GAMES);
     Ok((games, watched))
+}
+
+/// Those of the online matches `ids` that are games of a co-op set.
+async fn coop_games(pool: &PgPool, ids: &[i64]) -> Result<Vec<i64>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM unnest($1::BIGINT[]) AS id WHERE coop_online_match(id)"#,
+        ids,
+    )
+    .fetch_all(pool)
+    .await
 }
 
 /// The game of `match_id` being played and its goals: as a side's game told
@@ -327,4 +345,57 @@ async fn set_game(
         seats: None,
         full: false,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        admin::Games,
+        profiles::players::{self, Identity},
+    };
+
+    /// The games of a co-op set are not listed (docs/profiles.md, "Co-op
+    /// against the CPU"); a set between two sides' are.
+    #[sqlx::test]
+    async fn a_co_op_sets_games_are_left_out(pool: PgPool) {
+        let games = Games::new(pool).await;
+        let pool = &games.pool;
+        let match_id = games
+            .send(&games.report(games.anosch, 100, "home", "start"))
+            .await;
+        let mut ids = Vec::new();
+        for name in ["mario", "peach"] {
+            let identity = Identity {
+                provider: "test",
+                external_id: name,
+                username: name,
+                display_name: name,
+                avatar_url: None,
+            };
+            ids.push(players::sign_in(pool, &identity).await.unwrap());
+        }
+        players::bind_wfc(pool, ids[0], games.anosch).await.unwrap();
+        let set = async |coop: bool| {
+            sqlx::query!(
+                "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                      playing_at, coop)
+                 VALUES ('test', 'accepted', $1, $2, 'x', '{}', 'h', now(), $3)",
+                ids[0],
+                ids[1],
+                coop,
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        };
+        set(false).await;
+        assert!(coop_games(pool, &[match_id]).await.unwrap().is_empty());
+        sqlx::query!("UPDATE matches SET state = 'finished'")
+            .execute(pool)
+            .await
+            .unwrap();
+        set(true).await;
+        assert_eq!(coop_games(pool, &[match_id]).await.unwrap(), [match_id]);
+    }
 }
