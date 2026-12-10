@@ -26,7 +26,8 @@ pub struct Timeline {
     /// How the server keeps the set's games for RANKED (in memory).
     pairing: View,
     /// The challenger, the challenged, then in a set of parties their online
-    /// partners (docs/profiles.md, "Sets of a party").
+    /// partners (docs/profiles.md, "Sets of a party"). In a co-op set, the
+    /// party's leader and partner, together against the CPU.
     sides: Vec<Side>,
     reports: Vec<Report>,
     /// The matchmaking events of the players' WFC profiles since the set
@@ -44,6 +45,13 @@ struct Set {
     random: bool,
     rematch_of: Option<i64>,
     winner: Option<i64>,
+    /// A co-op set (docs/profiles.md, "Co-op against the CPU"): `co-op vs CPU
+    /// (<skill>)`, its two players on one side; none for a set between sides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coop: Option<String>,
+    /// A finished co-op set's result: `players`, `cpu` or `draw`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coop_result: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -129,7 +137,8 @@ pub async fn timeline(
         "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,
                 created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,
                 home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at,
-                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at
+                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at,
+                CASE WHEN coop THEN rules::jsonb ->> 'skill' END AS coop_skill, coop_result
          FROM matches WHERE match_id = $1",
         id,
     )
@@ -284,6 +293,10 @@ pub async fn timeline(
             random: set.random,
             rematch_of: set.rematch_of,
             winner: set.winner,
+            coop: set
+                .coop_skill
+                .map(|skill| format!("co-op vs CPU ({skill})")),
+            coop_result: set.coop_result,
             created_at: set.created_at,
             updated_at: set.updated_at,
             go_at: set.go_at,
@@ -356,5 +369,51 @@ mod tests {
         let pairing = serde_json::to_value(&timeline.pairing).unwrap();
         assert_eq!(pairing["sides"][1]["partner"]["ready"]["profile_id"], 7);
         assert_eq!(pairing["sides"][1]["ready"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::to_value(&timeline.set).unwrap().get("coop"),
+            None
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_co_op_set_is_marked_with_its_cpu(pool: PgPool) {
+        // Mario leads, Peach is his partner; the CPU played at Legend and won.
+        sqlx::raw_sql(
+            r#"INSERT INTO players (display_name) VALUES ('Mario'), ('Peach');
+               INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                    coop, coop_result)
+                   VALUES ('test', 'finished', 1, 2, 'x', '{"skill": "legend"}', 'h',
+                           true, 'cpu')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let gpcm = Gpcm::new(pool.clone(), Arc::new(Tickets::default()), Arc::default());
+        let timeline = timeline(
+            &pool,
+            &gpcm,
+            &Master::default(),
+            &Activity::default(),
+            &Pairings::default(),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let set = serde_json::to_value(&timeline.set).unwrap();
+        assert_eq!(
+            (&set["coop"], &set["coop_result"], &set["winner"]),
+            (
+                &serde_json::json!("co-op vs CPU (legend)"),
+                &serde_json::json!("cpu"),
+                &serde_json::Value::Null
+            )
+        );
+        let names: Vec<_> = timeline
+            .sides
+            .iter()
+            .map(|side| side.name.as_str())
+            .collect();
+        assert_eq!(names, ["Mario", "Peach"]);
     }
 }

@@ -36,6 +36,13 @@ const SET_MATCHES = {
   challenge: ['In a friend match', 'a challenge or a rematch'],
   random: ['In a random match', 'from a search for a random opponent'],
   tournament: ['In a tournament set', "a tournament's set"],
+  coop: ['In a co-op match', 'co-op against the CPU'],
+};
+// A finished co-op set's result as the Matches table names its winner.
+const COOP_RESULTS = {
+  players: (match) => `${match.challenger} & ${match.challenged}`,
+  cpu: () => 'CPU',
+  draw: () => 'Draw',
 };
 // A login's status as STATUSES names it, a match by whom it is with (the
 // game matches with anybody only for RANKED; friends meet in a room one of
@@ -3958,8 +3965,9 @@ function renderCompetitive(data, now) {
     table(
       [
         { label: 'Made', cell: (match) => ago(match.created_at, now) },
-        { label: 'Challenger', cell: (match) => match.challenger },
-        { label: 'Challenged', cell: (match) => match.challenged },
+        // A co-op set's two players are on one side, against the CPU.
+        { label: 'Challenger', cell: (match) => (match.coop ? `${match.challenger} & ${match.challenged}` : match.challenger) },
+        { label: 'Challenged', cell: (match) => (match.coop ? h('span', { class: 'sub' }, `co-op vs CPU (${match.coop})`) : match.challenged) },
         { label: 'Rules', cell: (match) => match.rule_set },
         {
           label: 'State',
@@ -3971,6 +3979,7 @@ function renderCompetitive(data, now) {
         {
           label: 'Winner',
           cell: (match) => {
+            if (match.coop_result) return COOP_RESULTS[match.coop_result](match);
             if (match.forfeited_by) return [match.winner || '–', h('span', { class: 'sub' }, `forfeit by ${match.forfeited_by}`)];
             return match.winner || (match.state === 'finished' ? 'Draw' : h('span', { class: 'sub' }, '–'));
           },
