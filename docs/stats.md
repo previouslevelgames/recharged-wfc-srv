@@ -18,8 +18,10 @@ can tell, by playing the replay.
 
 Which games have stats follows `REPLAYS` ([install.md](install.md#replays)):
 with `ranked`, every ranked game that ended normally; with `all`, every game,
-friends and cut short too. Older Recharged builds send no replays, so their
-games have no stats. A replay kept before this table existed is read in the
+friends and cut short too. From 1.3.31 a co-op set's games keep none
+([profiles.md](profiles.md), "Co-op against the CPU"): their replays are read
+and add no rows. Older Recharged builds send no replays, so their games have
+no stats. A replay kept before this table existed is read in the
 background, a batch every 10 minutes, so the table also covers replays kept
 before the upgrade.
 

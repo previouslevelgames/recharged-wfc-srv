@@ -47,7 +47,7 @@ every list and download (target `api`), and for every key it refused.
 
 | Request | Answer |
 |---|---|
-| `GET /api/public/v1/replays?from=&to=&cursor=&limit=` | The ranked games' replays kept in [`from`, `to`), oldest first, with each game's players, captains, goals, stadium, length, size, SHA-256 and `url` |
+| `GET /api/public/v1/replays?from=&to=&cursor=&limit=` | The ranked games' replays kept in [`from`, `to`), oldest first, with each game's players, captains, goals, stadium, length, size, SHA-256 and `url`; from 1.3.31 not a co-op set's ([profiles.md](profiles.md), "Co-op against the CPU") |
 | `GET /api/public/v1/replays/<match_id>/<game>` | The replay file (`.msc`), as the list's `url` names it |
 | `GET /api/public/v1/openapi.yaml` | The description, no key needed |
 
