@@ -17,6 +17,7 @@ The game reaches the server on five ports:
 | UDP 27900 | QR2 master: the games' heartbeats |
 | TCP 28910 | Server browser: finding a match |
 | UDP 27901 | NAT negotiation: connecting two games |
+| UDP 27910-27925 | Only with `NATNEG_RELAY_PORTS`: the [NAT relay](#nat-relay)'s pair ports (the range you set) |
 
 ## Unraid setup
 
@@ -32,6 +33,7 @@ In **Docker → Add Container**, enable **Advanced View** and use these settings
 | Port (master) | Config Type **Port**: Container Port `27900`, Host Port `27900`, UDP |
 | Port (server browser) | Config Type **Port**: Container Port `28910`, Host Port `28910`, TCP |
 | Port (NAT negotiation) | Config Type **Port**: Container Port `27901`, Host Port `27901`, UDP |
+| Relay ports | Only with `NATNEG_RELAY_PORTS` ([NAT relay](#nat-relay)): add ` -p 27910-27925:27910-27925/udp` to **Extra Parameters**, the same range on both sides |
 | Path (SQL data) | Config Type **Path**: Container Path `/var/lib/postgresql`, Host Path `/mnt/user/appdata/recharged-wfc-srv/postgres`, Access Mode **Read/Write** |
 | Path (logs) | Config Type **Path**: Container Path `/var/log/recharged-wfc-srv`, Host Path `/mnt/user/appdata/recharged-wfc-srv/logs`, Access Mode **Read/Write** |
 | Path (Replays) | Only with `REPLAYS` ([Replays](#replays)): Config Type **Path**, Container Path `/var/lib/recharged-wfc-srv/replays`, Host Path `/mnt/user/appdata/recharged-wfc-srv/replays`, Access Mode **Read/Write** |
@@ -67,6 +69,7 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `NATNEG_RELAY_ADDRESS` | for the relay | The IPv4 address the players' games reach this server at, as in their `online.server` (a host name works too), e.g. `203.0.113.10`. It switches on the relay for games that cannot reach each other; see [NAT relay](#nat-relay). Unset, there is no relay. |
 | `NATNEG_RELAY` | no | Which matches the relay carries: `auto` (default) only those whose games cannot reach each other, `always` every match (to try it out), `off` none. |
 | `NATNEG_RELAY_MAX` | no | Relayed matches at once, at most. Default: `16`. Further matches try without the relay. |
+| `NATNEG_RELAY_PORTS` | no | A UDP port of its own for each relayed pair, e.g. `27910-27925` (ranges and single ports, comma-separated), so a game of three or four computers can be relayed to each of the others; at most one relayed pair per port. Map the same ports on the host and forward them on the router; see [NAT relay](#nat-relay). Unset: every relayed pair shares UDP 27901. |
 | `PUBLIC_URL` | for `/admin` and profiles | The HTTPS address browsers use for this server, without a path, e.g. `https://wfc.example.com`. See [Admin dashboard](#admin-dashboard). |
 | `GOOGLE_CLIENT_ID` | for `/admin` | Client ID of the Google OAuth client. |
 | `GOOGLE_CLIENT_SECRET` | for `/admin` | Client secret of the Google OAuth client. Set **Password Mask: Yes**. |
@@ -180,7 +183,8 @@ server = 192.168.1.42
 
 That address must reach the container on TCP 80, TCP 29900, UDP 27900, TCP
 28910 and UDP 27901; for players outside your network, forward those five ports
-on the router, or run the container on a server with its own public address.
+on the router (and the relay's pair ports, with `NATNEG_RELAY_PORTS`), or run the
+container on a server with its own public address.
 The traffic is plain HTTP and GameSpy's own protocols, so it cannot go through a
 Cloudflare Tunnel. On its first login the game registers the console and keeps
 the userid in `data/shared2/DWC_AUTHDATA`.
@@ -225,6 +229,17 @@ when the same two public addresses failed without it in the last 24 hours, so
 the second try works. It needs no other port: the games send to UDP 27901,
 which they already reach. Set the address the games use, exactly: the relay
 only recognises a game by the address its packets to that IP come from.
+
+On UDP 27901 a game can be relayed to one other game at a time: two relayed
+games would be the same address to it. Two players meet that way, but in a
+match of three or four computers (2v2 parties) a game that needs the relay
+needs it to each of the others, and a second relayed pair ends the first. With
+`NATNEG_RELAY_PORTS` (e.g. `27910-27925`) each relayed pair gets a port of its
+own from that range instead, named in its CONNECTs, and the port tells the
+relay the pair. Map the range on the host with the same numbers inside the
+container (Unraid: **Relay ports** above; Compose publishes `27910-27925`, or
+`NATNEG_RELAY_PORTS_PUBLISHED`) and forward it on the router. It carries at
+most one relayed pair per port, and `NATNEG_RELAY_MAX` at most.
 
 A relayed match costs the server its traffic twice, in and out, and the players
 the way through the server, which adds to their lag. The log has one line per

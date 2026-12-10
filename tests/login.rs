@@ -595,6 +595,7 @@ async fn the_relay_carries_the_pings_and_the_match(pool: PgPool) {
         address: "127.0.0.1".into(),
         max: 4,
         port: natneg.port(),
+        ports: Vec::new(),
     };
     tokio::spawn(async move { App::new(pool).serve_natneg(server, Some(relay)).await });
 
@@ -1130,6 +1131,7 @@ mod lag {
                 address: "127.0.0.1".into(),
                 max: 4,
                 port: addresses.2.port(),
+                ports: Vec::new(),
             };
             let router = app.router(None, None);
             tokio::spawn(async move {

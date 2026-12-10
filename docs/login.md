@@ -422,6 +422,15 @@ pings come from as each other's, so the match goes the same way. A ping from
 another port of a relayed game's IP moves that game there. A relayed match not
 heard from for 60 seconds is over.
 
+With `NATNEG_RELAY_PORTS` each relayed pair gets a port of its own instead of
+27901, so a game can be relayed to several others at once (a match of three or
+four computers): the CONNECTs name this server and that port, and every packet
+to it from one of the pair's two game sockets goes on to the other from that
+port; NAT negotiation's own packets there, apart from the pings, go nowhere. A
+game's router may give its packets to the new port another public port: a ping
+of the pair from another port of one game's IP moves that game there. A new
+negotiation of the same two games ends their old pair.
+
 ## Not served yet
 
 Matchmaking with anybody (the server browser's other filters), NAT detection

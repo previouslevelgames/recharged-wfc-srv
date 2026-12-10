@@ -52,6 +52,8 @@ const FAILED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_FAILED: usize = 4096;
 /// How often the relay looks for matches that are over.
 const RELAY_SWEEP: Duration = Duration::from_secs(10);
+/// A pair port that failed to receive waits this long before it tries again.
+const RELAY_RETRY: Duration = Duration::from_millis(10);
 
 /// The negotiations under way, by cookie.
 #[derive(Default)]
@@ -140,7 +142,13 @@ impl Natneg {
 
     pub async fn serve(self: Arc<Self>, socket: UdpSocket) -> std::io::Result<()> {
         let socket = Arc::new(socket);
-        if self.relays.is_some() {
+        if let Some(relays) = &self.relays {
+            for &port in &relays.config.ports {
+                let pair = UdpSocket::bind(("0.0.0.0", port)).await.map_err(|error| {
+                    std::io::Error::new(error.kind(), format!("relay port {port}: {error}"))
+                })?;
+                tokio::spawn(self.clone().serve_pair_port(pair, port));
+            }
             let natneg = self.clone();
             tokio::spawn(async move {
                 let mut sweep = tokio::time::interval(RELAY_SWEEP);
@@ -194,6 +202,41 @@ impl Natneg {
             Some(_) => None,
             None => relays.destination(peer, packet.len()),
         }
+    }
+
+    /// The relay's pair port `port`: passes each packet of its match on.
+    async fn serve_pair_port(self: Arc<Self>, socket: UdpSocket, port: u16) {
+        let mut packet = vec![0; 2048];
+        loop {
+            let (len, peer) = match socket.recv_from(&mut packet).await {
+                Ok(received) => received,
+                Err(error) => {
+                    debug!(target: "natneg", port, %error, "relay port failed to receive");
+                    tokio::time::sleep(RELAY_RETRY).await;
+                    continue;
+                }
+            };
+            let packet = &packet[..len];
+            if let Some(to) = self.pair_relayed_to(port, packet, peer) {
+                trace!(target: "raw::relay", port, %peer, %to, len, "relayed");
+                if let Err(error) = socket.send_to(packet, to).await {
+                    debug!(target: "natneg", port, %to, %error, "relay failed");
+                }
+            }
+        }
+    }
+
+    /// Where the relay sends a packet from `peer` to its pair port `port`:
+    /// to the other game of that port's match. Of NAT negotiation's own
+    /// packets only the games' pings go on.
+    fn pair_relayed_to(&self, port: u16, packet: &[u8], peer: SocketAddr) -> Option<SocketAddr> {
+        let relays = self.relays.as_ref()?;
+        let ping = match parse(packet) {
+            Some((_, CONNECT_PING, cookie, _)) => Some(cookie),
+            Some(_) => return None,
+            None => None,
+        };
+        relays.pair_destination(port, peer, ping, packet.len())
     }
 
     /// The replies to a packet from `peer`, and where they go.
@@ -389,14 +432,14 @@ impl Natneg {
                 self.profile(second, &mappings[1]),
             ],
         };
-        if relays.open(cookie, [first, second], taken).is_err() {
-            warn!(target: "natneg", cookie = cookie_text, max = relays.config.max, "relay full: the games try without it");
+        let Ok(port) = relays.open(cookie, [first, second], taken) else {
+            warn!(target: "natneg", cookie = cookie_text, max = relays.config.capacity(), "relay full: the games try without it");
             return None;
-        }
+        };
         if let Some(session) = self.sessions.lock().unwrap().get_mut(&cookie) {
             session.relayed = true;
         }
-        Some(SocketAddrV4::new(address, relays.config.port))
+        Some(SocketAddrV4::new(address, port))
     }
 
     /// Whether the game socket at `game`, whose own address is `local`, sends
@@ -627,15 +670,20 @@ mod tests {
     }
 
     fn natneg(mode: Option<Mode>) -> Natneg {
+        natneg_at(mode, "192.0.2.1", Vec::new())
+    }
+
+    fn natneg_at(mode: Option<Mode>, address: &str, ports: Vec<u16>) -> Natneg {
         Natneg::new(
             Arc::default(),
             Arc::default(),
             None,
             mode.map(|mode| relay::Config {
                 mode,
-                address: "192.0.2.1".into(),
+                address: address.into(),
                 max: 4,
                 port: 27901,
+                ports,
             }),
             None,
         )
@@ -727,6 +775,105 @@ mod tests {
         assert!(natneg.reported(COOKIE, Some(1)));
     }
 
+    /// Ports nothing listens on now, for pair ports.
+    fn free_ports(count: usize) -> Vec<u16> {
+        let sockets: Vec<std::net::UdpSocket> = (0..count)
+            .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
+            .collect();
+        sockets
+            .iter()
+            .map(|socket| socket.local_addr().unwrap().port())
+            .collect()
+    }
+
+    async fn receive(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
+        let mut packet = vec![0; 64];
+        let (len, from) =
+            tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut packet))
+                .await
+                .expect("a packet")
+                .unwrap();
+        packet.truncate(len);
+        (packet, from)
+    }
+
+    #[tokio::test]
+    async fn a_game_is_relayed_to_two_others_on_their_pair_ports() {
+        let ports = free_ports(2);
+        let natneg = Arc::new(natneg_at(Some(Mode::Always), "127.0.0.1", ports.clone()));
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        tokio::spawn(natneg.clone().serve(server));
+        let mut games = Vec::new();
+        for _ in 0..3 {
+            games.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        }
+        let at: Vec<String> = games
+            .iter()
+            .map(|game| game.local_addr().unwrap().to_string())
+            .collect();
+        // The first game negotiates with each of the others, as in a match of
+        // three computers.
+        negotiate(
+            &natneg,
+            COOKIE,
+            [
+                (at[0].as_str(), "127.0.0.1:1"),
+                (at[1].as_str(), "127.0.0.1:2"),
+            ],
+        );
+        negotiate(
+            &natneg,
+            COOKIE + 1,
+            [
+                (at[2].as_str(), "127.0.0.1:3"),
+                (at[0].as_str(), "127.0.0.1:4"),
+            ],
+        );
+        let first = natneg.relay_for(COOKIE).await.unwrap();
+        let second = natneg.relay_for(COOKIE + 1).await.unwrap();
+        assert_eq!(
+            [first.port(), second.port()],
+            [ports[0], ports[1]],
+            "a port each"
+        );
+        {
+            let sessions = natneg.sessions.lock().unwrap();
+            for (_, connect) in connects(&sessions[&(COOKIE + 1)], COOKIE + 1, Some(second)) {
+                assert_eq!(connect[16..18], ports[1].to_be_bytes());
+            }
+        }
+        // The server binds its pair ports as it starts.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let mut ping = header(3, CONNECT_PING, COOKIE);
+        ping.extend_from_slice(&[0; 8]);
+        games[0].send_to(&ping, first).await.unwrap();
+        assert_eq!(
+            receive(&games[1]).await,
+            (ping.clone(), SocketAddr::V4(first))
+        );
+        games[0].send_to(b"\xFE\xFEto three", second).await.unwrap();
+        assert_eq!(
+            receive(&games[2]).await,
+            (b"\xFE\xFEto three".to_vec(), SocketAddr::V4(second))
+        );
+        games[1].send_to(b"\xFE\xFEback", first).await.unwrap();
+        assert_eq!(
+            receive(&games[0]).await,
+            (b"\xFE\xFEback".to_vec(), SocketAddr::V4(first))
+        );
+        games[2].send_to(b"\xFE\xFEback", second).await.unwrap();
+        assert_eq!(
+            receive(&games[0]).await,
+            (b"\xFE\xFEback".to_vec(), SocketAddr::V4(second))
+        );
+        // NAT negotiation's own packets do not go on.
+        assert_eq!(
+            natneg.pair_relayed_to(first.port(), &init(0, 0), address(&at[0])),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn a_router_with_a_new_port_per_address_gets_the_relay() {
         let natneg = natneg(Some(Mode::Auto));
@@ -759,6 +906,7 @@ mod tests {
                 address: "192.0.2.1".into(),
                 max: 4,
                 port: 27901,
+                ports: Vec::new(),
             }),
             Some(recorder),
         );
