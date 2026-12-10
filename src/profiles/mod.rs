@@ -220,6 +220,7 @@ fn router_with(
             post(play::search_start).delete(play::search_stop),
         )
         .route("/api/v1/matches/current", get(play::current))
+        .route("/api/v1/matches/{id}", get(play::get_match))
         .route("/api/v1/matches/{id}/accept", post(play::accept))
         .route("/api/v1/matches/{id}/decline", post(play::decline))
         .route("/api/v1/matches/{id}/cancel", post(play::cancel))

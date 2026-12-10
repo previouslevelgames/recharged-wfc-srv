@@ -537,7 +537,8 @@ party, invite and local player 2, and the players make them again.
 - The leader can make the other member the leader. The leader takes the
   other member out, or a member leaves: either ends the party. So does a
   member who closes Recharged (no heartbeat for 60 seconds); one who signs
-  out leaves it.
+  out leaves it. While the party's set is open, goes or plays, its leader
+  stays and so do its players (see "Sets of a party").
 - A local player 2 comes only to a player without a partner, and takes the
   invites to and from them away. It goes when its player leaves (also
   without a party), signs out or closes Recharged.
@@ -583,13 +584,14 @@ A refusal is `{"error": "<a sentence for the player>", "code": "<code>"}`:
 | `not_friends` | 403 | An invite to a player who isn't a friend |
 | `offline` | 409 | An invite to a player without Recharged open; the accept of an invite from a player who closed it |
 | `busy` | 409 | An invite to a player whose game isn't in its menus, or who has a set that is open, goes or plays; a change of the local player 2 while the player's set is open, goes or plays |
-| `in_party` | 409 | An invite to a player whose party is full; the accept of a player whose own party is full; a one-on-one set with a party of two (see "Sets of a party") |
+| `in_party` | 409 | An invite to a player whose party is full; the accept of a player whose own party is full; a party's search for a random opponent; a challenge of the other member of a party instead of its leader (see "Sets of a party") |
 | `party_full` | 409 | An invite from a player whose party is full; the accept of an invite whose player's party is full; a local player 2 in a party of two |
 | `too_many_invites` | 409 | A sixth invite waiting |
 | `invite_gone` | 404 | The accept of an invite that ran out, was declined or taken back |
-| `not_leader` | 403 | The other member hands over, takes out, or starts a one-on-one set (see "Sets of a party") |
+| `not_leader` | 403 | The other member hands over, takes out, or does what the leader does for the party: a challenge, a search, an answer, Ready to play!, a rematch, a call-off, a report or a forfeit (see "Sets of a party") |
 | `not_member` | 404 | Handing over to, or taking out, a player who isn't the other member, or without a party |
-| `party_shape` | 409 | A one-on-one set with another number of players on each side (see "Sets of a party") |
+| `party_shape` | 409 | A challenge, accept or rematch with another number of players on each side: two against one (see "Sets of a party") |
+| `in_set` | 409 | Handing over, taking out or leaving while the party's set is open, goes or plays; leaving with a local player 2 then too (see "Sets of a party") |
 
 The lists show every player's `party` (see "Matches"): while online, their
 party is full, with a partner or a local player 2, and nobody can invite
@@ -599,15 +601,49 @@ invites either way.
 
 ### Sets of a party
 
-A party of two plays no one-on-one set. Its leader's challenge, search,
-accept or rematch is refused (`in_party`, 409: leave the party first), the
-other member's too (`not_leader`, 403), and so is one with either as the
-opponent (`in_party`, 409). A one-on-one set has as many players on both
-sides, a local player 2 on each or on neither; another challenge, accept or
-rematch is refused (`party_shape`, 409). Nobody changes their local player 2
-while their set is open, goes or plays; a challenge waiting for its answer
-doesn't keep them. A search asks only players of its player's shape (see
-"Random opponents").
+Both sides of a set have as many players: two or one. Two are a party of
+two, whose members play from their own computers, or a player with a local
+player 2 at theirs. Each computer runs its own game, so 2 to 4 games meet
+for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
+
+| Sides | Games that meet |
+|---|---|
+| A party of two against a party of two | 4 |
+| A party of two against a player with a local player 2 | 3 |
+| A player with a local player 2 against another | 2 |
+| One against one | 2 |
+
+- The leaders play the set for their sides (`home` and `away` are the
+  leaders): one challenges the other side's leader, who answers, and only
+  they press Ready to play!, call the set off, ask for a rematch, report and
+  forfeit. The other member is refused all that (`not_leader`, 403), and a
+  challenge of them instead of their leader too (`in_party`, 409).
+- Two players against one are refused: the challenge, the accept and the
+  rematch (`party_shape`, 409). A party searches no random opponent
+  (`in_party`, 409; the other member's search `not_leader`; see "Random
+  opponents").
+- The challenge keeps each side's partner as the parties stand then
+  (`matches.home_partner`, `away_partner`), so that the challenged party's
+  partner sees it too. The accept takes them again as the parties stand
+  then, and so do a rematch and its accept: a side that no longer fits is
+  refused (`party_shape`).
+- A partner sees the set from their side, in `GET /api/v1/matches/current`
+  and `GET /api/v1/matches/<id>` (see "Matches"): `side` is their leader's,
+  `opponent` the other side's leader, and `first_pick`, `winner`, `games`
+  and `forfeited_by` are as their leader sees them. `team` names the others.
+- A partner has no Ready to play! of their own: their game says it is ready
+  as the leaders' games do, for their own seat (see "Meeting in RANKED").
+  The set plays once all its games are ready.
+- While a party's set is open, goes or plays, the party stays as it is: its
+  leader neither hands over nor takes the other member out, and neither
+  member leaves (`in_set`, 409). Nobody changes their local player 2 then
+  (`busy`), nor leaves with one (`in_set`). A challenge waiting for its
+  answer keeps nobody: its accept takes the parties as they stand.
+- A partner who closes Recharged (no heartbeat for 60 seconds) ends their
+  party and their set (`dissolved`), unless a leader reported it: then the
+  reports settle it (see "Results"). A playing set with a partner's game
+  quiet for 60 seconds and no report was broken off, as with a leader's
+  game (see "Sets").
 
 ## Chat
 
@@ -898,9 +934,10 @@ profile's page (owners only):
   moves, the phrase and a token; `.../merge/confirm` with them merges): the
   WFC profiles, sets and reports, chats, friends and Mii friends and the
   sessions (their launchers stay signed in) become `into`'s, and so do the
-  accounts `from` signs in with that `into` has none of; the sets between the
-  two go, and `from` is gone. Refused while either has a set to play, and for
-  two players who both sign in with Discord.
+  accounts `from` signs in with that `into` has none of; the sets with both
+  of them go (against each other, or in one party), and `from` is gone.
+  Refused while either has a set to play, and for two players who both sign
+  in with Discord.
 
 ### Deleting a player
 
@@ -914,7 +951,8 @@ profiles have on the boards: the `scores` of every category and the
 profiles reported (both sides), the Mii friends of the profiles (the
 player's own and other players'), and the player's sign-ins, sessions (their
 launchers are signed out), friends, chats, search and sets (for their
-opponents too). A profile no player plays for loses only its own rows.
+opponents too; a set they played as a partner stays, without them). A
+profile no player plays for loses only its own rows.
 Refused while the player has a set to play or a profile an online match in
 progress, and for the CPU buddy.
 
@@ -1004,13 +1042,14 @@ by other rules" for a game left out so.
 
 | Route | |
 |---|---|
-| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name, the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
+| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's), the games of its series, and the game their game plays or last played, `null` when it doesn't say). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
 | `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). |
-| `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null`; the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
+| `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null` (a partner's too, see "Sets of a party"); the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
+| `GET /api/v1/matches/<id>` | The match `<id>` as the player sees it, one of its leaders or partners (from 1.3.30); 404 for one not theirs |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
 | `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns" |
-| `POST /api/v1/matches/<id>/cancel` | Either player, before the result |
+| `POST /api/v1/matches/<id>/cancel` | Either player (of a set of parties, either leader), before the result |
 | `POST /api/v1/matches/<id>/ready-to-play` | `{"ready": true}` or `false`: the launcher's Ready to play!, see "Sets" |
 | `POST /api/v1/matches/<id>/ready` | `{"profile_id", "rules_hash"}`: the game's, see below |
 | `POST /api/v1/matches/<id>/report` | `{"games": [...]}`, see below |
@@ -1036,6 +1075,23 @@ A match as the player sees it:
 
 `local_players` are the players at each side's computer: 2 with a local
 player 2, else 1 (see "Parties").
+
+A set with a party of two (see "Sets of a party") also has `team`, from
+1.3.30:
+
+```json
+"team": {"you": "partner", "games": 4,
+         "partner": {"id": 5, "name": "Kim", …, "wfc": […], "online": true},
+         "opponent_partner": {"id": 9, "name": "Max", …, "online": true}}
+```
+
+`you` is `leader` or `partner`, the player's place on their side. `partner`
+is the other player of their party (a partner's is their leader), and
+`opponent_partner` the other side's partner, each as `opponent` is, with
+`online`; a side with a local player 2 has none. `games` counts the games that
+meet for the set, 3 or 4. A set without a party of two has no `team`: one
+against one, or two players with a local player 2 each, which
+`local_players` shows.
 
 `opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
 and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the
@@ -1099,20 +1155,23 @@ still work:
   sets without a report of theirs end (`dissolved`), unless the other
   player's report settles them (see "Results"). So a challenger set
   lasts while both have Recharged open, and only a player with Recharged
-  open can be challenged.
+  open can be challenged. A partner's set ends the same way while no
+  leader reported it (see "Sets of a party").
 - A playing set with a game that stopped saying it is ready (below) 60
-  seconds ago, and that neither player reported, was broken off: it ends
-  without a result (`dissolved`), even while both have Recharged open. A set
-  with one report waits for the other's, 5 minutes at most, or until the
-  other player closed Recharged, or (when the report's last game broke off)
-  until the other's game has not said it is ready for 25 seconds: then the
-  one report settles it (see "Results"), or it ends without a result when
-  nothing in it counts. The 60 seconds outlast a game's call that failed
-  while its match goes on; after a report of a game that broke off, that
-  match is over. A game that closes during its set's match reports the
-  series with that game broken off, so the set is settled at once.
+  seconds ago (a partner's too), and that neither player reported, was
+  broken off: it ends without a result (`dissolved`), even while both have
+  Recharged open. A set with one report waits for the other's, 5 minutes at
+  most, or until the other player closed Recharged, or (when the report's
+  last game broke off) until the other's game has not said it is ready for
+  25 seconds: then the one report settles it (see "Results"), or it ends
+  without a result when nothing in it counts. The 60 seconds outlast a
+  game's call that failed while its match goes on; after a report of a game
+  that broke off, that match is over. A game that closes during its set's
+  match reports the series with that game broken off, so the set is settled
+  at once.
 - A game saying it is ready (below) counts as its player's Ready to play!,
-  for launchers without the button.
+  for launchers without the button; a partner's game doesn't, a partner has
+  none.
 - `rematch`: the first player to ask challenges the other with the ended
   set's rules (`rematch_of` names it); the other's **Rematch** accepts it,
   as their accept does. Only a set that was played has a rematch:
@@ -1146,22 +1205,24 @@ away without it, so with the side the first pick changes hands too.
 Once the match is accepted, the port says every 10 seconds that its game is
 ready: logged in to WFC as `profile_id`, one of the player's profiles, and
 applying the rules with `rules_hash`. Readiness lasts 30 seconds without being
-said again, so a game that went away stops being kept. The answer is
-`{"paired", "replaced"}`: `paired` once both games are ready,
-and the set's stage is then `playing`. A player has one game in a set: when
+said again, so a game that went away stops being kept. A partner's game says
+it too, for its own seat (see "Sets of a party"). The answer is `{"paired",
+"replaced"}`: `paired` once all the set's games are ready (2, 3 or 4), and
+the set's stage is then `playing`. A player has one game in a set: when
 another of their games (another WFC profile) says it is ready while the first
 still is, the newer one takes the set, and the one it replaced is answered
 `replaced` and leaves it; until it stops saying it is ready, its search lists
 nobody and nobody's lists it. The games go on saying it while they play the
 set; `matches.home_game_ready_at` and `away_game_ready_at` keep the last time
-each did, even when the answer was a 409 (such as a WFC login the server lost
-in a restart, while the match goes on).
+each did (`home_partner_game_ready_at` and `away_partner_game_ready_at` the
+partners'), even when the answer was a 409 (such as a WFC login the server
+lost in a restart, while the match goes on).
 
 While a game is ready, RANKED in WFC Central works differently for it
-([login.md](login.md), "Server browser"): its search lists only its
-opponent's game once that one is ready too (whatever region group the game
-puts it in, and whichever version it is), and nobody else's search lists
-either of them. A set's
+([login.md](login.md), "Server browser"): its search lists nobody until all
+the set's games are ready, then only the set's other games (whatever region
+group the game puts them in, and whichever version they are), and nobody
+else's search lists any of them. A set's
 games don't count on the RANKED boards ([gamestats2.md](gamestats2.md),
 "`put2.asp`").
 
@@ -1248,6 +1309,10 @@ report as `games`. When the other player closed Recharged, their game went
 quiet for 25 seconds after a report whose last game broke off, or 5 minutes
 pass without their report, the one report settles the set the same way.
 
+In a set of parties the leaders' games report for their sides; a partner's
+report is refused (`not_leader`, 403), and a partner sees the result as their
+leader does (see "Sets of a party").
+
 ### Forfeit
 
 A player who leaves the set's match on purpose gives the set up: their game
@@ -1265,3 +1330,6 @@ dispute the set. Otherwise it is a finished set the opponent won, like any
 other (recent opponents, rematch; its games stay off the RANKED boards as
 every set's do). An older server answers 404: the game then leaves the set
 as before, and it ends as a set broken off.
+
+In a set of parties a leader gives the set up for their side; a partner's
+forfeit is refused (`not_leader`, 403).

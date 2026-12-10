@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET home_partner = $2 WHERE home_partner = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6570df2fe9c1fe9ac587287374436b77a9e5b9a7ec44fe4a66f0990abba6fe2d"
+}

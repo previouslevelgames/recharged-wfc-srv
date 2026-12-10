@@ -1887,10 +1887,13 @@ async fn forget_unrecorded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profiles::{
-        matches::Game,
-        players::{self, Identity},
-        rules,
+    use crate::{
+        pairing::Seat,
+        profiles::{
+            matches::Game,
+            players::{self, Identity},
+            rules,
+        },
     };
 
     async fn player(pool: &PgPool, name: &str) -> i64 {
@@ -2011,7 +2014,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((going.id, going.stage()), (made.id, "go"));
-        matches::game_ready(pool, made.id, 0, true).await.unwrap();
+        matches::game_ready(pool, made.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         for player_id in [home, away] {
             let won = player_id == winner;
             // The same game from both sides: the home player has Mario.
@@ -2730,7 +2735,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        matches::game_ready(&pool, made.id, 0, true).await.unwrap();
+        matches::game_ready(&pool, made.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         for player_id in [p[1], p[2]] {
             matches::report(&pool, made.id, player_id, &[game(3, 0)])
                 .await
@@ -2959,7 +2966,9 @@ mod tests {
             .unwrap()
             .unwrap();
         ready(&pool, id, set.id, p[1], true).await.unwrap().unwrap();
-        matches::game_ready(&pool, made.id, 0, true).await.unwrap();
+        matches::game_ready(&pool, made.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         matches::forfeit(&pool, made.id, p[1], &[])
             .await
             .unwrap()
@@ -2995,7 +3004,9 @@ mod tests {
             .unwrap()
             .unwrap();
         ready(&pool, id, set.id, p[1], true).await.unwrap().unwrap();
-        matches::game_ready(&pool, made.id, 0, true).await.unwrap();
+        matches::game_ready(&pool, made.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         for (player_id, seen) in [(p[0], game(1, 2)), (p[1], game(2, 1))] {
             let mut seen = seen;
             if player_id == p[1] {
@@ -3050,7 +3061,9 @@ mod tests {
             .unwrap()
             .unwrap();
         ready(&pool, id, set.id, p[1], true).await.unwrap().unwrap();
-        matches::game_ready(&pool, made.id, 0, true).await.unwrap();
+        matches::game_ready(&pool, made.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         // Sam's game (Luigi, at home in it) saw it break off at 2-1 after 70
         // seconds, at the Palace.
         let mut luigi = games.report(games.sam, 300, "home", "start");
@@ -3106,7 +3119,9 @@ mod tests {
             .unwrap();
         assert_eq!(next.rules.stadium, "the_palace");
         ready(&pool, id, set.id, p[1], true).await.unwrap().unwrap();
-        matches::game_ready(&pool, next.id, 0, true).await.unwrap();
+        matches::game_ready(&pool, next.id, Seat::leader(0), true)
+            .await
+            .unwrap();
         for (player_id, mine, theirs) in [(p[0], 1, 3), (p[1], 3, 1)] {
             let mut seen = game(mine, theirs);
             if player_id == p[1] {

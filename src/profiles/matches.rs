@@ -1,13 +1,16 @@
 //! Matches between two players (docs/profiles.md, "Matches" and "Sets"): a
 //! challenge, its answer, both players' Ready to play!, the games meeting,
 //! and what both games report. Readiness for meeting in RANKED is in
-//! [`crate::pairing`].
+//! [`crate::pairing`]. A side may be a party of two (docs/profiles.md, "Sets
+//! of a party"): its leader plays the set as above, and its online partner
+//! only plays its games, with a game of their own.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use super::rules::{RuleSet, Rules};
+use crate::pairing::Seat;
 
 /// A random challenge (a search's) waits this long for its answer; then the
 /// search asks another player.
@@ -79,10 +82,20 @@ pub struct Match {
     /// player than in the set it plays again, who picks its stadium too.
     /// None for tournament sets and sets from before turns.
     pub first_pick: Option<i64>,
+    /// The online partners of the challenger and the challenged, when their
+    /// side is a party of two: each plays the set's games from their own
+    /// computer, while their leader (`home`, `away`) answers, gets ready,
+    /// reports and forfeits for the side.
+    pub partners: [Option<i64>; 2],
 }
 
+/// A player's online partner in their party of two, if any, as the parties
+/// stand ([`super::parties::Parties::partner`]).
+pub type PartnerOf<'a> = &'a (dyn Fn(i64) -> Option<i64> + Sync);
+
 impl Match {
-    /// The side of `player_id`: 0 the challenger, 1 the challenged.
+    /// The side of `player_id`: 0 the challenger, 1 the challenged. Only the
+    /// two leaders have one: a partner has no say in the set.
     pub fn side(&self, player_id: i64) -> Option<usize> {
         if player_id == self.home {
             Some(0)
@@ -91,6 +104,33 @@ impl Match {
         } else {
             None
         }
+    }
+
+    /// The side `player_id` plays on: their own as a leader, their leader's
+    /// as a partner.
+    pub fn member_side(&self, player_id: i64) -> Option<usize> {
+        self.side(player_id).or_else(|| {
+            self.partners
+                .iter()
+                .position(|&partner| partner == Some(player_id))
+        })
+    }
+
+    /// Whether `player_id` is one of the set's partners.
+    pub fn is_partner(&self, player_id: i64) -> bool {
+        self.side(player_id).is_none() && self.member_side(player_id).is_some()
+    }
+
+    /// The leader of `side`: the challenger (0) or the challenged (1).
+    pub fn leader(&self, side: usize) -> i64 {
+        if side == 0 { self.home } else { self.away }
+    }
+
+    /// The games each side plays the set with: 2 with an online partner,
+    /// else 1 (a local player 2 plays at its player's computer).
+    pub fn set_games(&self) -> [usize; 2] {
+        self.partners
+            .map(|partner| 1 + usize::from(partner.is_some()))
     }
 
     pub fn opponent(&self, player_id: i64) -> i64 {
@@ -301,6 +341,8 @@ struct Row {
     forfeited_at: Option<OffsetDateTime>,
     tournament_set_id: Option<i64>,
     first_pick: Option<i64>,
+    home_partner: Option<i64>,
+    away_partner: Option<i64>,
 }
 
 /// Ends the sets that waited too long or lost a player, and sends back the
@@ -309,9 +351,10 @@ struct Row {
 ///   stopped sets nobody is ready for after 10 minutes, accepted sets after
 ///   2 hours without a change (`expired`);
 /// - sets with a player who closed Recharged (no request for
-///   [`HEARTBEAT_TIMEOUT_SECS`]) and has not reported (`dissolved`);
+///   [`HEARTBEAT_TIMEOUT_SECS`]) and has not reported (`dissolved`), or with
+///   a partner who closed it and no report at all (`dissolved`);
 /// - playing sets without a report with a game that stopped saying it is
-///   ready [`GAME_GONE_SECS`] ago (`dissolved`);
+///   ready [`GAME_GONE_SECS`] ago, a partner's too (`dissolved`);
 /// - sets with one report and the other player gone (Recharged closed, its
 ///   game quiet for [`BROKEN_OFF_GONE_SECS`] after a report of a game that
 ///   broke off, or [`ONE_REPORT_SECS`] without their report): settled from
@@ -356,6 +399,25 @@ pub async fn sweep(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
         .fetch_all(pool)
         .await?,
     );
+    // A partner closed Recharged, which ended their party: so does its set,
+    // unless a leader reported it (the reports settle it, as below).
+    ended.extend(
+        sqlx::query_scalar!(
+            "UPDATE matches SET state = 'dissolved', updated_at = now()
+             WHERE state IN ('challenged', 'accepted')
+               AND EXISTS (
+                   SELECT 1 FROM players
+                   WHERE players.player_id IN (matches.home_partner, matches.away_partner)
+                     AND coalesce(players.heartbeat_at, matches.created_at)
+                         < now() - make_interval(secs => $1))
+               AND NOT EXISTS (
+                   SELECT 1 FROM match_reports WHERE match_reports.match_id = matches.match_id)
+             RETURNING match_id",
+            f64::from(HEARTBEAT_TIMEOUT_SECS),
+        )
+        .fetch_all(pool)
+        .await?,
+    );
     // A game went quiet with nothing to report: the players stay in
     // Recharged (their heartbeats go on), but the set was broken off.
     ended.extend(
@@ -363,7 +425,13 @@ pub async fn sweep(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
             "UPDATE matches SET state = 'dissolved', updated_at = now()
              WHERE state = 'accepted' AND playing_at IS NOT NULL
                AND (coalesce(home_game_ready_at, playing_at) < now() - make_interval(secs => $1)
-                    OR coalesce(away_game_ready_at, playing_at) < now() - make_interval(secs => $1))
+                    OR coalesce(away_game_ready_at, playing_at) < now() - make_interval(secs => $1)
+                    OR home_partner IS NOT NULL
+                       AND coalesce(home_partner_game_ready_at, playing_at)
+                           < now() - make_interval(secs => $1)
+                    OR away_partner IS NOT NULL
+                       AND coalesce(away_partner_game_ready_at, playing_at)
+                           < now() - make_interval(secs => $1))
                AND NOT EXISTS (
                    SELECT 1 FROM match_reports WHERE match_reports.match_id = matches.match_id)
              RETURNING match_id",
@@ -410,15 +478,17 @@ pub async fn sweep(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
 }
 
 /// `player_id`'s match still to be played, or else the last one that ended
-/// within the hour, for the launcher to show its outcome.
+/// within the hour, for the launcher to show its outcome: as a leader or as
+/// a partner.
 pub async fn current(pool: &PgPool, player_id: i64) -> Result<Option<Match>, sqlx::Error> {
     let row = sqlx::query_as!(
         Row,
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
-                forfeited_by, forfeited_at, tournament_set_id, first_pick
+                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
+                away_partner
          FROM matches
-         WHERE (home = $1 OR away = $1)
+         WHERE (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)
            AND (state IN ('challenged', 'accepted') OR updated_at > now() - interval '1 hour')
          ORDER BY state IN ('challenged', 'accepted') DESC, created_at DESC
          LIMIT 1",
@@ -429,7 +499,8 @@ pub async fn current(pool: &PgPool, player_id: i64) -> Result<Option<Match>, sql
     Ok(row.and_then(stored))
 }
 
-/// `player_id`'s match `match_id`.
+/// `player_id`'s match `match_id`, as one of its leaders: what they answer,
+/// get ready for, report or forfeit.
 pub async fn get(
     pool: &PgPool,
     match_id: i64,
@@ -438,6 +509,18 @@ pub async fn get(
     Ok(find(pool, match_id)
         .await?
         .filter(|found| found.side(player_id).is_some()))
+}
+
+/// `player_id`'s match `match_id`, as a leader or a partner: what they see,
+/// and their game gets ready for.
+pub async fn get_member(
+    pool: &PgPool,
+    match_id: i64,
+    player_id: i64,
+) -> Result<Option<Match>, sqlx::Error> {
+    Ok(find(pool, match_id)
+        .await?
+        .filter(|found| found.member_side(player_id).is_some()))
 }
 
 /// Match `match_id`, whoever's it is.
@@ -449,7 +532,8 @@ pub async fn find(
         Row,
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
-                forfeited_by, forfeited_at, tournament_set_id, first_pick
+                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
+                away_partner
          FROM matches WHERE match_id = $1",
         match_id,
     )
@@ -471,31 +555,62 @@ pub async fn challenge(
     rematch_of: Option<i64>,
     random: bool,
 ) -> Result<Result<Match, Refusal>, sqlx::Error> {
-    challenge_with_turn(pool, home, away, rule_set, rematch_of, random, home).await
+    challenge_with_turn(
+        pool,
+        [home, away],
+        [None, None],
+        rule_set,
+        rematch_of,
+        random,
+        home,
+    )
+    .await
 }
 
-/// [`challenge`], with the set's turn given to `first_pick`.
-async fn challenge_with_turn(
+/// [`challenge`] by `home`, who leads their side, to `away`, who leads
+/// theirs: each side's online partner, as the parties stand, is the set's
+/// (docs/profiles.md, "Sets of a party"). The accept takes them again.
+pub async fn challenge_sides(
     pool: &PgPool,
     home: i64,
     away: i64,
+    rule_set: &RuleSet,
+    partner_of: PartnerOf<'_>,
+) -> Result<Result<Match, Refusal>, sqlx::Error> {
+    let partners = [partner_of(home), partner_of(away)];
+    challenge_with_turn(pool, [home, away], partners, rule_set, None, false, home).await
+}
+
+/// [`challenge`] between the leaders `home` and `away` with their side's
+/// `partners`, with the set's turn given to `first_pick`.
+async fn challenge_with_turn(
+    pool: &PgPool,
+    [home, away]: [i64; 2],
+    partners: [Option<i64>; 2],
     rule_set: &RuleSet,
     rematch_of: Option<i64>,
     random: bool,
     first_pick: i64,
 ) -> Result<Result<Match, Refusal>, sqlx::Error> {
+    let players: Vec<i64> = [home, away]
+        .into_iter()
+        .chain(partners.into_iter().flatten())
+        .collect();
     let mut transaction = pool.begin().await?;
-    lock_players(&mut transaction, home, away).await?;
-    if busy(&mut transaction, home, away).await? {
+    lock_players(&mut transaction, &players).await?;
+    if busy(&mut transaction, &players, None).await? {
         return Ok(Err(Refusal::Busy));
     }
-    release_stopped(&mut transaction, home, None).await?;
+    // The challenger's side starts another set.
+    for player_id in [Some(home), partners[0]].into_iter().flatten() {
+        release_stopped(&mut transaction, player_id, None).await?;
+    }
     // A challenge is the challenger's Ready to play!: the accept starts the
     // set.
     let row = sqlx::query!(
         "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, rematch_of,
-                              home_ready_at, random, first_pick)
-         VALUES ('test', 'challenged', $1, $2, $3, $4, $5, $6, now(), $7, $8)
+                              home_ready_at, random, first_pick, home_partner, away_partner)
+         VALUES ('test', 'challenged', $1, $2, $3, $4, $5, $6, now(), $7, $8, $9, $10)
          RETURNING match_id, created_at, home_ready_at",
         home,
         away,
@@ -505,6 +620,8 @@ async fn challenge_with_turn(
         rematch_of,
         random,
         first_pick,
+        partners[0],
+        partners[1],
     )
     .fetch_one(&mut *transaction)
     .await?;
@@ -528,6 +645,7 @@ async fn challenge_with_turn(
         forfeited_at: None,
         tournament_set: None,
         first_pick: Some(first_pick),
+        partners,
     }))
 }
 
@@ -545,7 +663,7 @@ pub async fn tournament_set(
     ready: i64,
 ) -> Result<Result<Match, Refusal>, sqlx::Error> {
     let mut transaction = pool.begin().await?;
-    lock_players(&mut transaction, home, away).await?;
+    lock_players(&mut transaction, &[home, away]).await?;
     let open = sqlx::query_scalar!(
         "SELECT match_id FROM matches WHERE tournament_set_id = $1 AND state = 'accepted'
          ORDER BY match_id DESC LIMIT 1",
@@ -557,7 +675,7 @@ pub async fn tournament_set(
         transaction.commit().await?;
         return ready_to_play(pool, open, ready, true).await;
     }
-    if busy(&mut transaction, home, away).await? {
+    if busy(&mut transaction, &[home, away], None).await? {
         return Ok(Err(Refusal::Busy));
     }
     release_stopped(&mut transaction, home, None).await?;
@@ -648,36 +766,38 @@ async fn settle_one_report(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
 /// Two challenges at once must not both pass the busy check.
 async fn lock_players(
     transaction: &mut Transaction<'_, Postgres>,
-    first: i64,
-    second: i64,
+    players: &[i64],
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
-        "SELECT player_id FROM players WHERE player_id IN ($1, $2) ORDER BY player_id FOR UPDATE",
-        first,
-        second,
+        "SELECT player_id FROM players WHERE player_id = ANY($1) ORDER BY player_id FOR UPDATE",
+        players,
     )
     .fetch_all(&mut **transaction)
     .await?;
     Ok(())
 }
 
-/// Whether `first` or `second` has a match still to be played: a challenge
-/// waiting for its answer, or a set whose games are on their way (go) or
-/// playing. A stopped set (accepted, but a player took their Ready to play!
-/// back, left its search or the games never met) doesn't keep its players
-/// from another one: starting one calls it off ([`release_stopped`]).
+/// Whether one of `players` has a match still to be played, but `except`: a
+/// challenge waiting for its answer, or a set whose games are on their way
+/// (go) or playing, as a leader or a partner. A stopped set (accepted, but a
+/// player took their Ready to play! back, left its search or the games never
+/// met) doesn't keep its players from another one: starting one calls it off
+/// ([`release_stopped`]). Nor does a challenge a partner of a leader's: they
+/// may have left the party since, and its accept takes the partners again.
 async fn busy(
     transaction: &mut Transaction<'_, Postgres>,
-    first: i64,
-    second: i64,
+    players: &[i64],
+    except: Option<i64>,
 ) -> Result<bool, sqlx::Error> {
     let busy = sqlx::query_scalar!(
         "SELECT count(*) AS \"busy!\" FROM matches
-         WHERE (state = 'challenged'
-                OR state = 'accepted' AND (go_at IS NOT NULL OR playing_at IS NOT NULL))
-           AND (home IN ($1, $2) OR away IN ($1, $2))",
-        first,
-        second,
+         WHERE (state = 'challenged' AND (home = ANY($1) OR away = ANY($1))
+                OR state = 'accepted' AND (go_at IS NOT NULL OR playing_at IS NOT NULL)
+                   AND (home = ANY($1) OR away = ANY($1)
+                        OR home_partner = ANY($1) OR away_partner = ANY($1)))
+           AND match_id IS DISTINCT FROM $2",
+        players,
+        except,
     )
     .fetch_one(&mut **transaction)
     .await?;
@@ -686,8 +806,8 @@ async fn busy(
 
 /// `player_id` starts another set: their stopped sets (accepted, neither
 /// going nor playing), but `keep`, are called off (`cancelled`), so each
-/// player has one set at a time and the other player of such a set is free
-/// too.
+/// player has one set at a time and the other players of such a set are
+/// free too.
 async fn release_stopped(
     transaction: &mut Transaction<'_, Postgres>,
     player_id: i64,
@@ -696,7 +816,8 @@ async fn release_stopped(
     let released = sqlx::query_scalar!(
         "UPDATE matches SET state = 'cancelled', updated_at = now()
          WHERE state = 'accepted' AND go_at IS NULL AND playing_at IS NULL
-           AND (home = $1 OR away = $1) AND match_id IS DISTINCT FROM $2
+           AND (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)
+           AND match_id IS DISTINCT FROM $2
          RETURNING match_id",
         player_id,
         keep,
@@ -710,13 +831,16 @@ async fn release_stopped(
 }
 
 /// The challenged player accepts (their Ready to play!: with the
-/// challenger's, the set goes) or declines.
+/// challenger's, the set goes) or declines. The accept takes each side's
+/// online partner as the parties stand then (`partner_of`): the set's
+/// partners from then on.
 pub async fn answer(
     pool: &PgPool,
     match_id: i64,
     player_id: i64,
     accept: bool,
     stadium: Option<&str>,
+    partner_of: PartnerOf<'_>,
 ) -> Result<Result<Match, Refusal>, sqlx::Error> {
     let Some(mut found) = get(pool, match_id, player_id).await? else {
         return Ok(Err(Refusal::NotFound));
@@ -738,11 +862,35 @@ pub async fn answer(
     };
     let state = if accept { "accepted" } else { "declined" };
     if accept {
-        // The two players' stopped sets give way to this one.
+        let partners = [partner_of(found.home), partner_of(found.away)];
+        let players: Vec<i64> = [found.home, found.away]
+            .into_iter()
+            .chain(partners.into_iter().flatten())
+            .collect();
         let mut transaction = pool.begin().await?;
-        lock_players(&mut transaction, found.home, found.away).await?;
-        release_stopped(&mut transaction, found.home, Some(match_id)).await?;
-        release_stopped(&mut transaction, found.away, Some(match_id)).await?;
+        lock_players(&mut transaction, &players).await?;
+        // A partner may have joined a side since the challenge, or left and
+        // come back: none may have another set.
+        let partnered: Vec<i64> = partners.into_iter().flatten().collect();
+        if !partnered.is_empty() && busy(&mut transaction, &partnered, Some(match_id)).await? {
+            return Ok(Err(Refusal::Busy));
+        }
+        // The players' stopped sets give way to this one.
+        for player_id in &players {
+            release_stopped(&mut transaction, *player_id, Some(match_id)).await?;
+        }
+        if partners != found.partners {
+            sqlx::query!(
+                "UPDATE matches SET home_partner = $2, away_partner = $3, updated_at = now()
+                 WHERE match_id = $1 AND state = 'challenged'",
+                match_id,
+                partners[0],
+                partners[1],
+            )
+            .execute(&mut *transaction)
+            .await?;
+            found.partners = partners;
+        }
         if let Some(rules) = picked.filter(|rules| *rules != found.rules) {
             let hash = rules.hash();
             sqlx::query!(
@@ -781,10 +929,11 @@ pub async fn cancel(
 /// `player_id` presses (or takes back) Ready to play! in the launcher. Once
 /// both are ready the set goes (`go_at`); taking it back before the games
 /// met sets it back. So does taking it back after the games met, as long as
-/// no game of the set began (neither player's game reported a match since
+/// no game of the set began (no game of its players reported a match since
 /// they met, and no series was reported): a game that stopped on its way to
-/// the match (a popup during the search or the draft) lets the other game
-/// leave its search at once.
+/// the match (a popup during the search or the draft) lets the other games
+/// leave their search at once. Only the two leaders have a Ready to play!:
+/// a partner's set goes with their leader's.
 pub async fn ready_to_play(
     pool: &PgPool,
     match_id: i64,
@@ -815,7 +964,8 @@ pub async fn ready_to_play(
                    AND NOT EXISTS (
                        SELECT 1 FROM online_match_sides s
                        JOIN player_wfc_profiles bound ON bound.profile_id = s.profile_id
-                       WHERE bound.player_id IN (matches.home, matches.away)
+                       WHERE bound.player_id IN (matches.home, matches.away,
+                                                 matches.home_partner, matches.away_partner)
                          AND s.opened_at >= matches.playing_at))",
         match_id,
         player_id,
@@ -833,29 +983,40 @@ pub async fn ready_to_play(
     Ok(Ok(found))
 }
 
-/// The game of `side` said it is ready for the set, whether or not the
+/// A seat as the queries below name it: 0 and 1 the leaders' (home, away),
+/// 2 and 3 their partners'.
+fn slot(seat: Seat) -> i32 {
+    i32::try_from(seat.side + 2 * usize::from(seat.partner)).unwrap_or(-1)
+}
+
+/// The game of `seat` said it is ready for the set, whether or not the
 /// server takes it: it still plays the set ([`sweep`]).
-pub async fn game_called(pool: &PgPool, match_id: i64, side: usize) -> Result<(), sqlx::Error> {
+pub async fn game_called(pool: &PgPool, match_id: i64, seat: Seat) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "UPDATE matches SET
              home_game_ready_at = CASE WHEN $2 = 0 THEN now() ELSE home_game_ready_at END,
-             away_game_ready_at = CASE WHEN $2 = 1 THEN now() ELSE away_game_ready_at END
+             away_game_ready_at = CASE WHEN $2 = 1 THEN now() ELSE away_game_ready_at END,
+             home_partner_game_ready_at = CASE WHEN $2 = 2 THEN now()
+                                               ELSE home_partner_game_ready_at END,
+             away_partner_game_ready_at = CASE WHEN $2 = 3 THEN now()
+                                               ELSE away_partner_game_ready_at END
          WHERE match_id = $1 AND state = 'accepted'",
         match_id,
-        i32::try_from(side).unwrap_or(-1),
+        slot(seat),
     )
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// The game of `side` is online for the set and plays by its rules: that
-/// side is ready (an older launcher has no Ready to play!), and once the two
-/// games found each other (`paired`) the set is playing.
+/// The game of `seat` is online for the set and plays by its rules: a
+/// leader's side is ready (an older launcher has no Ready to play!), and
+/// once all the set's games found each other (`paired`) the set is playing.
+/// A partner's game readies nothing: their leader's does.
 pub async fn game_ready(
     pool: &PgPool,
     match_id: i64,
-    side: usize,
+    seat: Seat,
     paired: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
@@ -866,7 +1027,7 @@ pub async fn game_ready(
              playing_at = CASE WHEN $3 THEN coalesce(playing_at, now()) ELSE playing_at END
          WHERE match_id = $1 AND state = 'accepted'",
         match_id,
-        i32::try_from(side).unwrap_or(-1),
+        slot(seat),
         paired,
     )
     .execute(pool)
@@ -880,12 +1041,15 @@ pub async fn game_ready(
 /// a forfeit too, or disputed) is played again. The new set's turn
 /// ([`Match::first_pick`]) is the other player's than the ended one's, and
 /// that player picks its stadium: `stadium` when it is this one, else the
-/// ended set's stays until their accept picks one ([`answer`]).
+/// ended set's stays until their accept picks one ([`answer`]). Each side's
+/// online partner is taken as the parties stand (`partner_of`), as in
+/// [`challenge_sides`].
 pub async fn rematch(
     pool: &PgPool,
     match_id: i64,
     player_id: i64,
     stadium: Option<&str>,
+    partner_of: PartnerOf<'_>,
 ) -> Result<Result<Match, Refusal>, sqlx::Error> {
     let Some(found) = get(pool, match_id, player_id).await? else {
         return Ok(Err(Refusal::NotFound));
@@ -904,7 +1068,7 @@ pub async fn rematch(
     .fetch_optional(pool)
     .await?;
     if let Some(offered) = offered {
-        return answer(pool, offered, player_id, true, stadium).await;
+        return answer(pool, offered, player_id, true, stadium, partner_of).await;
     }
     // A set from before turns had the challenger's.
     let first_pick = if found.first_pick.unwrap_or(found.home) == found.home {
@@ -935,8 +1099,8 @@ pub async fn rematch(
     };
     challenge_with_turn(
         pool,
-        player_id,
-        opponent,
+        [player_id, opponent],
+        [partner_of(player_id), partner_of(opponent)],
         &rule_set,
         Some(match_id),
         false,
@@ -1044,7 +1208,8 @@ pub async fn forfeit(
         Row,
         "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,
                 home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,
-                forfeited_by, forfeited_at, tournament_set_id, first_pick
+                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,
+                away_partner
          FROM matches WHERE match_id = $1 FOR UPDATE",
         match_id,
     )
@@ -1262,6 +1427,7 @@ fn stored(row: Row) -> Option<Match> {
         forfeited_at: row.forfeited_at,
         tournament_set: row.tournament_set_id,
         first_pick: row.first_pick,
+        partners: [row.home_partner, row.away_partner],
     })
 }
 
@@ -1272,6 +1438,11 @@ mod tests {
         players::{self, Identity},
         rules,
     };
+
+    /// [`PartnerOf`] for players without parties.
+    fn alone(_: i64) -> Option<i64> {
+        None
+    }
 
     async fn player(pool: &PgPool, name: &str) -> i64 {
         let id = name.to_lowercase();
@@ -1335,7 +1506,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(pool, made.id, away, true, None)
+        answer(pool, made.id, away, true, None, &alone)
             .await
             .unwrap()
             .unwrap()
@@ -1488,14 +1659,18 @@ mod tests {
         // Only the challenged answers; nobody else sees the match.
         let third = player(&pool, "Luigi").await;
         assert_eq!(
-            answer(&pool, made.id, mario, true, None).await.unwrap(),
+            answer(&pool, made.id, mario, true, None, &alone)
+                .await
+                .unwrap(),
             Err(Refusal::NotYours)
         );
         assert_eq!(
-            answer(&pool, made.id, third, true, None).await.unwrap(),
+            answer(&pool, made.id, third, true, None, &alone)
+                .await
+                .unwrap(),
             Err(Refusal::NotFound)
         );
-        let accepted = answer(&pool, made.id, bowser, true, None)
+        let accepted = answer(&pool, made.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1538,7 +1713,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1579,7 +1754,7 @@ mod tests {
                 .unwrap(),
             Err(Refusal::Busy)
         );
-        let declined = answer(&pool, found.id, bowser, false, None)
+        let declined = answer(&pool, found.id, bowser, false, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1609,7 +1784,7 @@ mod tests {
             report(&pool, found.id, mario, &[game(1, 0)]).await.unwrap(),
             Err(Refusal::State("challenged".into()))
         );
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1732,7 +1907,7 @@ mod tests {
             Err(Refusal::State("invited".into()))
         );
         // The accept is the other's: the set goes.
-        let both = answer(&pool, found.id, bowser, true, None)
+        let both = answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1760,12 +1935,16 @@ mod tests {
             .unwrap()
             .unwrap();
         // The games: one waits, then both meet.
-        game_ready(&pool, found.id, 0, false).await.unwrap();
+        game_ready(&pool, found.id, Seat::leader(0), false)
+            .await
+            .unwrap();
         assert_eq!(
             get(&pool, found.id, mario).await.unwrap().unwrap().stage(),
             "go"
         );
-        game_ready(&pool, found.id, 1, true).await.unwrap();
+        game_ready(&pool, found.id, Seat::leader(1), true)
+            .await
+            .unwrap();
         assert_eq!(
             get(&pool, found.id, mario).await.unwrap().unwrap().stage(),
             "playing"
@@ -1839,7 +2018,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(again.stage(), "go");
-        game_ready(&pool, found.id, 1, true).await.unwrap();
+        game_ready(&pool, found.id, Seat::leader(1), true)
+            .await
+            .unwrap();
         assert_eq!(
             get(&pool, found.id, mario).await.unwrap().unwrap().stage(),
             "playing"
@@ -1874,11 +2055,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
-        game_ready(&pool, found.id, 1, false).await.unwrap();
+        game_ready(&pool, found.id, Seat::leader(1), false)
+            .await
+            .unwrap();
         let open = ready_to_play(&pool, found.id, mario, true)
             .await
             .unwrap()
@@ -1894,7 +2077,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -1942,13 +2125,17 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(pool, found.id, bowser, true, None)
+        answer(pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
         for (side, paired) in [(0, false), (1, true)] {
-            game_called(pool, found.id, side).await.unwrap();
-            game_ready(pool, found.id, side, paired).await.unwrap();
+            game_called(pool, found.id, Seat::leader(side))
+                .await
+                .unwrap();
+            game_ready(pool, found.id, Seat::leader(side), paired)
+                .await
+                .unwrap();
         }
         seen(pool, 5, &[mario, bowser]).await;
         let found = get(pool, found.id, mario).await.unwrap().unwrap();
@@ -1985,7 +2172,9 @@ mod tests {
     /// Whether `first` or `second` has a set to play.
     async fn busy_now(pool: &PgPool, first: i64, second: i64) -> bool {
         let mut transaction = pool.begin().await.unwrap();
-        busy(&mut transaction, first, second).await.unwrap()
+        busy(&mut transaction, &[first, second], None)
+            .await
+            .unwrap()
     }
 
     #[sqlx::test]
@@ -2126,11 +2315,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
-        game_ready(&pool, found.id, 0, false).await.unwrap();
+        game_ready(&pool, found.id, Seat::leader(0), false)
+            .await
+            .unwrap();
         seen(&pool, 5, &[mario, bowser]).await;
         games_said_ready(&pool, found.id, [61, 61]).await;
         // The games never met: the go timeout handles it, not this rule.
@@ -2149,7 +2340,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2185,10 +2376,12 @@ mod tests {
             .unwrap();
         // Not before the set ended.
         assert_eq!(
-            rematch(&pool, found.id, bowser, None).await.unwrap(),
+            rematch(&pool, found.id, bowser, None, &alone)
+                .await
+                .unwrap(),
             Err(Refusal::State("invited".into()))
         );
-        answer(&pool, found.id, bowser, true, None)
+        answer(&pool, found.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2201,7 +2394,7 @@ mod tests {
             .unwrap()
             .unwrap();
         // Bowser asks first: a challenge to Mario by the same rules.
-        let offered = rematch(&pool, found.id, bowser, None)
+        let offered = rematch(&pool, found.id, bowser, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2211,7 +2404,7 @@ mod tests {
         );
         assert_eq!(offered.rules_hash, found.rules_hash);
         // Mario's Rematch takes it, and the set goes (both asked).
-        let next = rematch(&pool, found.id, mario, None)
+        let next = rematch(&pool, found.id, mario, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2240,7 +2433,7 @@ mod tests {
         assert_eq!(first.first_pick, Some(mario));
         played(&pool, &first, mario).await;
         // Bowser's turn: his rematch picks the stadium.
-        let second = rematch(&pool, first.id, bowser, Some("the_palace"))
+        let second = rematch(&pool, first.id, bowser, Some("the_palace"), &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2254,19 +2447,19 @@ mod tests {
         );
         assert_eq!(second.rules_hash, second.rules.hash());
         assert_ne!(second.rules_hash, first.rules_hash);
-        answer(&pool, second.id, mario, true, None)
+        answer(&pool, second.id, mario, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
         played(&pool, &second, bowser).await;
         // Mario's turn again, whoever asks: Bowser can't pick it...
         assert_eq!(
-            rematch(&pool, second.id, bowser, Some("crater_field"))
+            rematch(&pool, second.id, bowser, Some("crater_field"), &alone)
                 .await
                 .unwrap(),
             Err(Refusal::NotYourPick)
         );
-        let third = rematch(&pool, second.id, bowser, None)
+        let third = rematch(&pool, second.id, bowser, None, &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2276,7 +2469,7 @@ mod tests {
         );
         // ...Mario's accept does (his Rematch, as the launcher's Accept).
         assert_eq!(
-            rematch(&pool, second.id, mario, Some("nowhere"))
+            rematch(&pool, second.id, mario, Some("nowhere"), &alone)
                 .await
                 .unwrap(),
             Err(Refusal::BadStadium(format!(
@@ -2284,7 +2477,7 @@ mod tests {
                 rules::STADIUMS.join(", ")
             )))
         );
-        let going = rematch(&pool, second.id, mario, Some("random"))
+        let going = rematch(&pool, second.id, mario, Some("random"), &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2311,27 +2504,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            answer(&pool, made.id, bowser, true, Some("the_palace"))
+            answer(&pool, made.id, bowser, true, Some("the_palace"), &alone)
                 .await
                 .unwrap(),
             Err(Refusal::NotYourPick)
         );
-        answer(&pool, made.id, bowser, true, None)
+        answer(&pool, made.id, bowser, true, None, &alone)
             .await
             .unwrap()
             .unwrap();
         played(&pool, &made, bowser).await;
         // Mario asks, Bowser has the turn: his accept picks it, his decline
         // can't. Without a pick (older games) the stadium stays.
-        let offered = rematch(&pool, made.id, mario, None).await.unwrap().unwrap();
+        let offered = rematch(&pool, made.id, mario, None, &alone)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(offered.first_pick, Some(bowser));
         assert_eq!(
-            answer(&pool, offered.id, bowser, false, Some("the_palace"))
+            answer(&pool, offered.id, bowser, false, Some("the_palace"), &alone)
                 .await
                 .unwrap(),
             Err(Refusal::NotYourPick)
         );
-        let accepted = answer(&pool, offered.id, bowser, true, Some("the_palace"))
+        let accepted = answer(&pool, offered.id, bowser, true, Some("the_palace"), &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2353,7 +2549,9 @@ mod tests {
         let called_off = accepted(&pool, mario, bowser, &rules).await;
         cancel(&pool, called_off.id, bowser).await.unwrap().unwrap();
         assert_eq!(
-            rematch(&pool, called_off.id, mario, None).await.unwrap(),
+            rematch(&pool, called_off.id, mario, None, &alone)
+                .await
+                .unwrap(),
             Err(Refusal::State("dissolved".into()))
         );
         // A forfeit is a result: the one who gave up may want another.
@@ -2369,7 +2567,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let again = rematch(&pool, given_up.id, bowser, Some("the_palace"))
+        let again = rematch(&pool, given_up.id, bowser, Some("the_palace"), &alone)
             .await
             .unwrap()
             .unwrap();
@@ -2377,5 +2575,175 @@ mod tests {
             (again.first_pick, again.rules.stadium.as_str()),
             (Some(bowser), "the_palace")
         );
+    }
+
+    /// Mario and Peach's party against Bowser and Wario's, playing: the four
+    /// games said they are ready and met in RANKED; all four have Recharged
+    /// open.
+    async fn playing_party_set(pool: &PgPool) -> (Match, [i64; 4]) {
+        let mut players = [0; 4];
+        for (player_id, name) in players
+            .iter_mut()
+            .zip(["Mario", "Peach", "Bowser", "Wario"])
+        {
+            *player_id = player(pool, name).await;
+        }
+        let [mario, peach, bowser, wario] = players;
+        let partner_of = |player_id: i64| {
+            if player_id == mario {
+                Some(peach)
+            } else if player_id == bowser {
+                Some(wario)
+            } else {
+                None
+            }
+        };
+        let rules = competitive(pool).await;
+        let found = challenge_sides(pool, mario, bowser, &rules, &partner_of)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.partners, [Some(peach), Some(wario)]);
+        answer(pool, found.id, bowser, true, None, &partner_of)
+            .await
+            .unwrap()
+            .unwrap();
+        let seats = [
+            Seat::leader(0),
+            Seat::partner(0),
+            Seat::leader(1),
+            Seat::partner(1),
+        ];
+        for (index, seat) in seats.into_iter().enumerate() {
+            game_called(pool, found.id, seat).await.unwrap();
+            game_ready(pool, found.id, seat, index == 3).await.unwrap();
+        }
+        seen(pool, 5, &players).await;
+        let found = get(pool, found.id, mario).await.unwrap().unwrap();
+        assert_eq!((found.stage(), found.set_games()), ("playing", [2, 2]));
+        (found, players)
+    }
+
+    #[sqlx::test]
+    async fn a_set_of_parties_ends_once_a_partner_is_gone(pool: PgPool) {
+        let (found, [mario, peach, _, wario]) = playing_party_set(&pool).await;
+        // The partners are in the set too.
+        assert!(busy_now(&pool, peach, wario).await);
+        assert_eq!(found.member_side(peach), Some(0));
+        assert_eq!((found.side(peach), found.is_partner(peach)), (None, true));
+        assert!(sweep(&pool).await.unwrap().is_empty());
+        // Peach closed Recharged: nothing was reported, the set ends.
+        seen(&pool, 61, &[peach]).await;
+        assert_eq!(sweep(&pool).await.unwrap(), [found.id]);
+        let ended = get(&pool, found.id, mario).await.unwrap().unwrap();
+        assert_eq!((ended.state.as_str(), ended.winner), ("dissolved", None));
+        assert!(!busy_now(&pool, peach, wario).await);
+    }
+
+    #[sqlx::test]
+    async fn the_leaders_reports_settle_a_set_of_parties(pool: PgPool) {
+        // Mario reported; then Peach closed Recharged: Bowser's report still
+        // settles the set.
+        let (found, [mario, peach, bowser, _]) = playing_party_set(&pool).await;
+        report(&pool, found.id, mario, &[game(1, 0)])
+            .await
+            .unwrap()
+            .unwrap();
+        seen(&pool, 61, &[peach]).await;
+        assert!(sweep(&pool).await.unwrap().is_empty());
+        let settled = report(&pool, found.id, bowser, &[game(1, 0).mirrored()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (settled.state.as_str(), settled.winner),
+            ("finished", Some(mario))
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_partner_s_quiet_game_breaks_off_a_set_of_parties(pool: PgPool) {
+        let (found, _) = playing_party_set(&pool).await;
+        // Wario's game went quiet, the others' still call.
+        sqlx::query!(
+            "UPDATE matches SET away_partner_game_ready_at = now() - interval '50 seconds'
+             WHERE match_id = $1",
+            found.id,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(sweep(&pool).await.unwrap().is_empty());
+        sqlx::query!(
+            "UPDATE matches SET away_partner_game_ready_at = now() - interval '61 seconds'
+             WHERE match_id = $1",
+            found.id,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sweep(&pool).await.unwrap(), [found.id]);
+    }
+
+    #[sqlx::test]
+    async fn the_accept_takes_the_partners_as_the_parties_stand(pool: PgPool) {
+        let mut players = [0; 6];
+        for (player_id, name) in players
+            .iter_mut()
+            .zip(["Mario", "Peach", "Bowser", "Wario", "Luigi", "Daisy"])
+        {
+            *player_id = player(&pool, name).await;
+        }
+        let [mario, peach, bowser, wario, luigi, daisy] = players;
+        let rules = competitive(&pool).await;
+        let at_the_challenge = |player_id: i64| {
+            if player_id == mario {
+                Some(peach)
+            } else if player_id == bowser {
+                Some(wario)
+            } else {
+                None
+            }
+        };
+        let found = challenge_sides(&pool, mario, bowser, &rules, &at_the_challenge)
+            .await
+            .unwrap()
+            .unwrap();
+        // Wario left Bowser's party since: the challenge keeps him from
+        // nothing.
+        assert!(!busy_now(&pool, wario, daisy).await);
+        // Luigi took his place, with a challenge of his own: refused.
+        let luigis = challenge(&pool, luigi, daisy, &rules, None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        let at_the_accept = |player_id: i64| {
+            if player_id == mario {
+                Some(peach)
+            } else if player_id == bowser {
+                Some(luigi)
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            answer(&pool, found.id, bowser, true, None, &at_the_accept)
+                .await
+                .unwrap(),
+            Err(Refusal::Busy)
+        );
+        // His is called off: the set is the two parties' as they stand.
+        cancel(&pool, luigis.id, luigi).await.unwrap().unwrap();
+        let accepted = answer(&pool, found.id, bowser, true, None, &at_the_accept)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (accepted.partners, accepted.set_games()),
+            ([Some(peach), Some(luigi)], [2, 2])
+        );
+        let stored = get_member(&pool, found.id, luigi).await.unwrap().unwrap();
+        assert_eq!(stored.partners, [Some(peach), Some(luigi)]);
+        assert_eq!(get_member(&pool, found.id, wario).await.unwrap(), None);
     }
 }

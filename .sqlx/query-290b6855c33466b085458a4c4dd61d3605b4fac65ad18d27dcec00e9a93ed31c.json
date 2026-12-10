@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET away_partner_game_ready_at = now() - interval '61 seconds'\n             WHERE match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "290b6855c33466b085458a4c4dd61d3605b4fac65ad18d27dcec00e9a93ed31c"
+}

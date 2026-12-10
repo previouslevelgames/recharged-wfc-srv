@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick\n         FROM matches WHERE match_id = $1",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner\n         FROM matches WHERE match_id = $1",
   "describe": {
     "columns": [
       {
@@ -211,6 +211,28 @@
             "name": "first_pick"
           }
         }
+      },
+      {
+        "ordinal": 19,
+        "name": "home_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "away_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner"
+          }
+        }
       }
     ],
     "parameters": {
@@ -237,8 +259,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "099660035365d87b93faa325ee4d60536fa802867879db40f41a2a5cb004a6fa"
+  "hash": "aeaff1b9cd97408fe92e5544084b8add8235f8357dddd4ea86f88e6c8f7ab5bf"
 }

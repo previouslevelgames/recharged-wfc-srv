@@ -329,8 +329,8 @@ fn cover(own: &mut Tally, others: &mut [Tally]) -> Tally {
 }
 
 /// Whether `pid`'s game plays a Recharged set: kept for one in RANKED, or its
-/// player's set is playing or ended less than [`SET_ENDED_SECS`] ago (the
-/// result's put comes right after the match).
+/// player's set (as a leader or a partner) is playing or ended less than
+/// [`SET_ENDED_SECS`] ago (the result's put comes right after the match).
 async fn in_a_set(state: &GamestatsState, pid: i32) -> Result<bool, sqlx::Error> {
     if state.pairings.kept(pid) {
         return Ok(true);
@@ -338,7 +338,7 @@ async fn in_a_set(state: &GamestatsState, pid: i32) -> Result<bool, sqlx::Error>
     sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM player_wfc_profiles p
-               JOIN matches m ON p.player_id IN (m.home, m.away)
+               JOIN matches m ON p.player_id IN (m.home, m.away, m.home_partner, m.away_partner)
                WHERE p.profile_id = $1 AND m.playing_at IS NOT NULL
                  AND (m.state = 'accepted'
                       OR m.updated_at > now() - make_interval(secs => $2))
@@ -1600,7 +1600,7 @@ mod tests {
         put(&state, mario, &put_body(1, 120, 0xbb)).await.unwrap();
         assert_eq!(score().await, Some(10));
         // A game kept for a set (ready for it in RANKED) is the set's too.
-        state.pairings.ready(99, 0, mario, "R4QE");
+        state.pairings.ready_one_on_one(99, 0, mario, "R4QE");
         put(&state, mario, &put_body(1, 200, 0xcc)).await.unwrap();
         assert_eq!(score().await, Some(10));
         let outcomes: Vec<String> =

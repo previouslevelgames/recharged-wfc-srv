@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET home_partner = $2, away_partner = $3, updated_at = now()\n                 WHERE match_id = $1 AND state = 'challenged'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f50e84e5d0d8a597e6118f54742d3a014ae173c1655295a6e3429c61e5f8a412"
+}

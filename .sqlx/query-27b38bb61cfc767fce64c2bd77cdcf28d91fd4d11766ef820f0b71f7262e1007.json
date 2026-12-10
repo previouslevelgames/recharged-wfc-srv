@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT players.player_id FROM players\n             WHERE players.player_id <> $1 AND NOT (players.player_id = ANY($2))\n               AND players.heartbeat_at > now() - make_interval(secs => $3)\n               AND coalesce(players.activity, '') <> 'match'\n               AND (players.available\n                    OR EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id))\n               AND NOT EXISTS (SELECT 1 FROM matches\n                               WHERE matches.state IN ('challenged', 'accepted')\n                                 AND players.player_id IN (matches.home, matches.away,\n                                                           matches.home_partner, matches.away_partner))\n               AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles\n                               WHERE player_wfc_profiles.player_id = players.player_id\n                                 AND player_wfc_profiles.profile_id = ANY($4))\n               -- Of the searcher's shape.\n               AND NOT (players.player_id = ANY($5))\n               AND (players.player_id = ANY($6)) = $7\n             ORDER BY random() LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "player_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "player_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array",
+        "Float8",
+        "Int4Array",
+        "Int8Array",
+        "Int8Array",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "27b38bb61cfc767fce64c2bd77cdcf28d91fd4d11766ef820f0b71f7262e1007"
+}

@@ -6,8 +6,8 @@
 //! messages through the server browser, which the master server passes on
 //! (docs/login.md). Other requests are read and not answered.
 //!
-//! Games kept for a Recharged match ([`crate::pairing`]) change what a ranked
-//! search lists: a kept game's search lists only its opponent's game, and
+//! Games kept for a Recharged set ([`crate::pairing`]) change what a ranked
+//! search lists: a kept game's search lists only the set's other games, and
 //! nobody else's lists a kept game (docs/profiles.md, "Meeting in RANKED").
 //! Where RANKED needs Discord ([`DiscordGate`]), any other ranked search lists
 //! only Discord players' games. Any other ranked search lists only the games
@@ -310,13 +310,15 @@ enum Steering {
     /// A ranked search by a game in no match whose Discord player has no
     /// mariostrikers.gg profile, where RANKED needs it: nothing.
     NoSiteProfile,
-    /// A search by a kept game whose opponent is ready: that game alone,
-    /// which may be in another region group (`CO`) of the release.
+    /// A search by a kept game whose set's other games are all ready: those
+    /// games alone, by profile, which may be in another region group (`CO`)
+    /// of the release.
     Only {
-        opponent: i32,
+        others: Vec<i32>,
         region: Option<String>,
     },
-    /// A search by a kept game whose opponent is not ready: nothing.
+    /// A search by a kept game while another game of its set is not ready:
+    /// nothing.
     Nothing,
 }
 
@@ -327,8 +329,8 @@ impl Steering {
         sessions: &[(SocketAddr, Session)],
     ) -> Self {
         match searcher.map(|profile_id| pairings.visible_to(profile_id)) {
-            Some(Visible::Only(opponent)) => Self::Only {
-                opponent,
+            Some(Visible::Only(others)) => Self::Only {
+                others,
                 // The searcher's own region group, from its heartbeat.
                 region: sessions
                     .iter()
@@ -593,10 +595,11 @@ struct Selection<'a> {
 enum Skip<'f> {
     /// The server does not understand the filter: it lists nothing.
     NotUnderstood,
-    /// The searching game is kept for a set whose other game is not ready.
+    /// The searching game is kept for a set while another of its games is
+    /// not ready.
     Waiting,
-    /// The searching game is kept for a set against this profile's game.
-    KeptFor(i32),
+    /// The searching game is kept for a set this game is not one of.
+    KeptFor,
     /// This game is kept for a set.
     Kept,
     /// The searching game's player has no Discord, which RANKED needs.
@@ -620,12 +623,23 @@ impl Skip<'_> {
         match self {
             Self::NotUnderstood => "the server does not understand the filter".to_owned(),
             Self::Waiting => {
-                "the searching game is kept for a set whose other game is not ready".to_owned()
+                "the searching game is kept for a set whose other games are not all ready"
+                    .to_owned()
             }
-            Self::KeptFor(opponent) => {
-                format!("the searching game is kept for a set against {opponent}")
-            }
-            Self::Kept => "kept for a set: only its opponent's search lists it".to_owned(),
+            Self::KeptFor => match steering {
+                Steering::Only { others, .. } if others.len() == 1 => {
+                    format!("the searching game is kept for a set against {}", others[0])
+                }
+                Steering::Only { others, .. } => {
+                    let others: Vec<String> = others.iter().map(i32::to_string).collect();
+                    format!(
+                        "the searching game is kept for a set with {}",
+                        others.join(", ")
+                    )
+                }
+                _ => "the searching game is kept for a set".to_owned(),
+            },
+            Self::Kept => "kept for a set: only the searches of its set's games list it".to_owned(),
             Self::NoDiscord => {
                 "the searching game's player has no Discord, which RANKED needs".to_owned()
             }
@@ -666,8 +680,10 @@ fn skip<'f>(
     };
     match steering {
         Steering::Nothing => return Some(Skip::Waiting),
-        Steering::Only { opponent, .. } if profile(session) != Some(*opponent) => {
-            return Some(Skip::KeptFor(*opponent));
+        Steering::Only { others, .. }
+            if !profile(session).is_some_and(|profile_id| others.contains(&profile_id)) =>
+        {
+            return Some(Skip::KeptFor);
         }
         Steering::NoDiscord => return Some(Skip::NoDiscord),
         Steering::NoSiteProfile => return Some(Skip::NoSiteProfile),
@@ -698,7 +714,7 @@ fn skip<'f>(
 }
 
 /// A session's fields as a search sees them: a kept game's search takes its
-/// opponent's game as in its own region group (`CO`).
+/// set's other games as in its own region group (`CO`).
 fn seen<'s>(steering: &'s Steering, session: &'s Session) -> impl Fn(&str) -> Option<&'s str> {
     move |name| match (name, steering) {
         (
@@ -790,6 +806,7 @@ fn server(address: SocketAddr, session: &Session, fields: &[&str]) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pairing::Seat;
 
     /// The port's request for its host's session, as the server received it.
     const LOOKUP: &[u8] = b"\x00\x8d\x00\x01\x03\x00\x00\x00\x00mschargedwii\x00mschargedwii\x00Y];98goldwc_pid = 1000000000\x00\\numplayers\\maxplayers\\dwc_pid\\dwc_mtype\\dwc_mresv\\dwc_mver\\dwc_eval\x00\x00\x00\x00\x80\x06\x00\x00\x00";
@@ -950,19 +967,115 @@ mod tests {
 
         // Player 2 is ready for a match whose other game is not: nobody
         // finds it, and it finds nobody.
-        pairings.ready(7, 0, 1000000001, "R4QE");
+        pairings.ready_one_on_one(7, 0, 1000000001, "R4QE");
         assert!(found(1000000002, &pairings).is_empty());
         assert!(found(1000000001, &pairings).is_empty());
 
         // Player 1, its opponent, is ready too: they find each other across
         // the region groups, and player 3 still finds neither.
-        pairings.ready(7, 1, 1000000000, "R4QE");
+        pairings.ready_one_on_one(7, 1, 1000000000, "R4QE");
         assert_eq!(found(1000000000, &pairings), [player_2]);
         assert_eq!(found(1000000001, &pairings), [player_1]);
         assert!(found(1000000002, &pairings).is_empty());
 
         pairings.end(7);
         assert_eq!(found(1000000002, &pairings), [player_2]);
+    }
+
+    /// A set between two parties of two has four games: once all are ready,
+    /// each one's search lists the three others, whatever region group each
+    /// is in, as long as DWC's own filter takes them (a match of as many
+    /// games, with a place left); nobody else's lists them.
+    #[test]
+    fn the_games_of_a_party_set_see_all_the_others() {
+        let master = Master::default();
+        // Searching for a match of four: three others wanted.
+        let four = replace(SEARCHING, b"maxplayers\x001", b"maxplayers\x003");
+        let games: [(&[u8], &str); 5] = [
+            (b"1000000000", "0"),
+            (b"1000000001", "1"),
+            (b"1000000002", "2"),
+            (b"1000000003", "0"),
+            (b"1000000004", "0"),
+        ];
+        let mut addresses = Vec::new();
+        for (at, (profile_id, region)) in games.iter().enumerate() {
+            let heartbeat = replace(
+                &replace(&four, b"1000000001", profile_id),
+                b"CO\x000",
+                format!("CO\x00{region}").as_bytes(),
+            );
+            let address: SocketAddr = format!("192.168.1.{}:53103", 130 + at).parse().unwrap();
+            master.answer(&heartbeat, address);
+            addresses.push(address);
+        }
+        let found = |at: usize, pairings: &Pairings| -> Vec<SocketAddr> {
+            let sessions = master.sessions();
+            let profile_id: i32 = 1000000000 + at as i32;
+            let request = ListRequest {
+                filter: RANKED
+                    .replace("1000000000", &profile_id.to_string())
+                    .replace(
+                        "maxplayers = 1 and numplayers < 1",
+                        "maxplayers = 3 and numplayers < 3",
+                    )
+                    .replace("CO = 0", &format!("CO = {}", games[at].1)),
+                ..ListRequest::parse(LOOKUP).unwrap()
+            };
+            let steering = Steering::search(pairings, Some(profile_id), &sessions);
+            let mut found: Vec<SocketAddr> = request
+                .matches(&sessions, &steering)
+                .into_iter()
+                .map(|(address, _)| address)
+                .collect();
+            found.sort();
+            found
+        };
+
+        // Without sets, the region groups keep them apart.
+        let pairings = Pairings::default();
+        assert_eq!(found(0, &pairings), [addresses[3], addresses[4]]);
+        assert!(found(1, &pairings).is_empty());
+
+        // Three of the set's four games are ready: they find nobody, and
+        // nobody finds them.
+        let seats = [
+            Seat::leader(0),
+            Seat::leader(1),
+            Seat::partner(0),
+            Seat::partner(1),
+        ];
+        for (profile_id, &seat) in (1000000000..).zip(&seats[..3]) {
+            pairings.ready(7, seat, [2, 2], profile_id, "R4QE");
+        }
+        assert!(found(0, &pairings).is_empty());
+        assert!(found(2, &pairings).is_empty());
+        assert_eq!(found(4, &pairings), [addresses[3]]);
+
+        // The fourth is ready: each finds the three others, across the
+        // region groups; the game outside the set finds none of them.
+        pairings.ready(7, seats[3], [2, 2], 1000000003, "R4QE");
+        for at in 0..4 {
+            let others: Vec<SocketAddr> = (0..4)
+                .filter(|&other| other != at)
+                .map(|other| addresses[other])
+                .collect();
+            assert_eq!(found(at, &pairings), others, "game {at}");
+        }
+        assert!(found(4, &pairings).is_empty());
+
+        // DWC's own filter still applies: a game with no place left is not
+        // listed.
+        let full = replace(
+            &replace(&four, b"1000000001", b"1000000003"),
+            b"numplayers\x000",
+            b"numplayers\x003",
+        );
+        master.answer(&full, addresses[3]);
+        assert_eq!(found(0, &pairings), [addresses[1], addresses[2]]);
+
+        pairings.end(7);
+        assert_eq!(found(4, &pairings), [addresses[0]]);
     }
 
     #[test]
@@ -1029,8 +1142,8 @@ mod tests {
         );
 
         // Games kept for a match meet whoever their players are.
-        pairings.ready(7, 0, 1000000001, "R4QE");
-        pairings.ready(7, 1, 1000000002, "R4QE");
+        pairings.ready_one_on_one(7, 0, 1000000001, "R4QE");
+        pairings.ready_one_on_one(7, 1, 1000000002, "R4QE");
         assert_eq!(listed(&pairings, &[]).profiles, [1000000001]);
     }
 
@@ -1075,12 +1188,12 @@ mod tests {
         });
         assert_eq!(
             kept.missed[0].why,
-            "kept for a set: only its opponent's search lists it"
+            "kept for a set: only the searches of its set's games list it"
         );
         let waiting = listed(&Steering::Nothing);
         assert_eq!(
             waiting.missed[0].why,
-            "the searching game is kept for a set whose other game is not ready"
+            "the searching game is kept for a set whose other games are not all ready"
         );
 
         // A lookup of one host says nothing about the others.
@@ -1146,8 +1259,8 @@ mod tests {
         assert!(found(Some("1")).profiles.is_empty());
 
         // Games kept for a match meet whatever their rules.
-        pairings.ready(7, 0, 1000000000, "R4QE");
-        pairings.ready(7, 1, 1000000002, "R4QE");
+        pairings.ready_one_on_one(7, 0, 1000000000, "R4QE");
+        pairings.ready_one_on_one(7, 1, 1000000002, "R4QE");
         assert_eq!(found(None).profiles, [1000000002]);
     }
 

@@ -40,12 +40,13 @@ const SET_MATCHES = {
 // A login's status as STATUSES names it, a match by whom it is with (the
 // game matches with anybody only for RANKED; friends meet in a room one of
 // them hosts; a Recharged set's games search as for RANKED, but the server
-// lets each find only its opponent), and a hosted room with who is in it.
+// lets each find only the set's other games), and a hosted room with who is
+// in it.
 function statusOf(online) {
   const [name, tone, about] = STATUSES[online.status] || ['Logged in', 'good', 'Logged in to WFC'];
   if (online.matchmaking === 'set' && online.set) {
     const id = online.set.match_id;
-    if (online.status === 3) return ['Finding its set opponent', tone, `Set ${id}: in the game's RANKED search, which finds only the set's opponent`];
+    if (online.status === 3) return ['Finding its set opponent', tone, `Set ${id}: in the game's RANKED search, which finds only the set's other games`];
     if (online.status === 2) {
       const [setName, kind] = SET_MATCHES[online.set.kind] || ['In a set', 'a Recharged set'];
       return [setName, tone, `Playing set ${id}, ${kind}: unranked`];
@@ -1134,8 +1135,8 @@ function connectionCard(profile, technical, now) {
       technical.sees === 'everyone'
         ? 'No set keeps its game'
         : technical.sees === 'only'
-          ? `Kept for a set: lists only profile ${technical.opponent}`
-          : 'Kept for a set: lists nobody until the opponent’s game is ready',
+          ? `Kept for a set: lists only ${technical.others.length === 1 ? 'profile' : 'profiles'} ${technical.others.join(', ')}`
+          : 'Kept for a set: lists nobody until all the set’s games are ready',
     ],
   ];
   const sessions = table(

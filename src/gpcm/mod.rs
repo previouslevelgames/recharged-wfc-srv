@@ -1199,7 +1199,7 @@ mod tests {
 
         // Kept for set 7 before it searches: the search and the match are
         // the set's.
-        pairings.ready(7, 0, kept, "R4QE");
+        pairings.ready_one_on_one(7, 0, kept, "R4QE");
         gpcm.fake_status(kept, 3);
         assert_eq!(matchmaking(kept), Some(Matchmaking::Set(7)));
         gpcm.fake_status(kept, 2);

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE matches SET state = 'cancelled', updated_at = now()\n         WHERE state = 'accepted' AND go_at IS NULL AND playing_at IS NULL\n           AND (home = $1 OR away = $1) AND match_id IS DISTINCT FROM $2\n         RETURNING match_id",
+  "query": "UPDATE matches SET state = 'cancelled', updated_at = now()\n         WHERE state = 'accepted' AND go_at IS NULL AND playing_at IS NULL\n           AND (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)\n           AND match_id IS DISTINCT FROM $2\n         RETURNING match_id",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "cb52947345a0364c0fa48d0ec2e79014003a346d188225067b44296d0146c7f5"
+  "hash": "4969f831be36a9de5a99f6d95a2819135d199f6cc4568f876db6d773649f2fac"
 }

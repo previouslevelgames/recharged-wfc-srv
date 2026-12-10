@@ -27,7 +27,8 @@ pub struct Deletion {
     pub past_scores: i64,
     /// The online matches they reported (docs/reports.md): both sides go.
     pub online_matches: i64,
-    /// The player's sets, which go for their opponents too.
+    /// The player's sets, which go for their opponents too. A set they
+    /// played as a leader's partner stays, without them.
     pub sets: i64,
     /// The player's friends, both ways.
     pub friends: i64,
@@ -112,7 +113,7 @@ async fn plan_in(
     // The launchers and games of a set count on it until it is over.
     let open = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM matches WHERE state IN ('challenged', 'accepted')
-                          AND (home = $1 OR away = $1)) AS "open!""#,
+                          AND $1 IN (home, away, home_partner, away_partner)) AS "open!""#,
         player_id,
     )
     .fetch_one(&mut *conn)

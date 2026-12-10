@@ -62,11 +62,12 @@ struct Profile {
 pub struct Live {
     /// Its games' master-server sessions, the freshest first.
     sessions: Vec<GameSession>,
-    /// Whom its ranked search may list: `everyone`, `only` its set's
-    /// opponent's game, or `nobody` (a set keeps it and the opponent's game
-    /// is not ready).
+    /// Whom its ranked search may list: `everyone`, `only` its set's other
+    /// games, or `nobody` (a set keeps it and another of the set's games is
+    /// not ready).
     sees: &'static str,
-    opponent: Option<i32>,
+    /// With `only`: the profiles of the set's other games.
+    others: Vec<i32>,
     /// Whether a set keeps its game out of everyone else's searches.
     kept: bool,
 }
@@ -237,10 +238,10 @@ pub async fn names(
 pub fn live(sessions: &[(SocketAddr, Session)], pairings: &Pairings, profile_id: i32) -> Live {
     let mut games: Vec<&(SocketAddr, Session)> = sessions_of(sessions, profile_id).collect();
     games.sort_by_key(|(_, session)| session.quiet_for());
-    let (sees, opponent) = match pairings.visible_to(profile_id) {
-        Visible::Everyone => ("everyone", None),
-        Visible::Only(opponent) => ("only", Some(opponent)),
-        Visible::Nobody => ("nobody", None),
+    let (sees, others) = match pairings.visible_to(profile_id) {
+        Visible::Everyone => ("everyone", Vec::new()),
+        Visible::Only(others) => ("only", others),
+        Visible::Nobody => ("nobody", Vec::new()),
     };
     Live {
         sessions: games
@@ -257,7 +258,7 @@ pub fn live(sessions: &[(SocketAddr, Session)], pairings: &Pairings, profile_id:
             })
             .collect(),
         sees,
-        opponent,
+        others,
         kept: pairings.kept(profile_id),
     }
 }

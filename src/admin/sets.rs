@@ -25,7 +25,8 @@ pub struct Timeline {
     set: Set,
     /// How the server keeps the set's games for RANKED (in memory).
     pairing: View,
-    /// The challenger's side, then the challenged's.
+    /// The challenger, the challenged, then in a set of parties their online
+    /// partners (docs/profiles.md, "Sets of a party").
     sides: Vec<Side>,
     reports: Vec<Report>,
     /// The matchmaking events of the players' WFC profiles since the set
@@ -63,6 +64,10 @@ struct Set {
 struct Side {
     player_id: i64,
     name: String,
+    /// The leader whose online partner the player is; they press no Ready to
+    /// play!.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partner_of: Option<i64>,
     /// The player's launcher's or game's last request.
     #[serde(with = "time::serde::rfc3339::option")]
     heartbeat_at: Option<OffsetDateTime>,
@@ -123,7 +128,8 @@ pub async fn timeline(
     let Some(set) = sqlx::query!(
         "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,
                 created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,
-                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at
+                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at,
+                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at
          FROM matches WHERE match_id = $1",
         id,
     )
@@ -132,9 +138,33 @@ pub async fn timeline(
     else {
         return Ok(None);
     };
+    // Each player: the leaders, then the partners.
+    let seats = [
+        (set.home, None, set.home_ready_at, set.home_game_ready_at),
+        (set.away, None, set.away_ready_at, set.away_game_ready_at),
+    ]
+    .into_iter()
+    .chain(set.home_partner.map(|partner| {
+        (
+            partner,
+            Some(set.home),
+            None,
+            set.home_partner_game_ready_at,
+        )
+    }))
+    .chain(set.away_partner.map(|partner| {
+        (
+            partner,
+            Some(set.away),
+            None,
+            set.away_partner_game_ready_at,
+        )
+    }))
+    .collect::<Vec<_>>();
+    let player_ids: Vec<i64> = seats.iter().map(|seat| seat.0).collect();
     let players: HashMap<i64, (String, Option<OffsetDateTime>)> = sqlx::query!(
         "SELECT player_id, display_name, heartbeat_at FROM players WHERE player_id = ANY($1)",
-        &[set.home, set.away],
+        &player_ids,
     )
     .fetch_all(pool)
     .await?
@@ -147,7 +177,7 @@ pub async fn timeline(
          FROM player_wfc_profiles JOIN profiles USING (profile_id)
          WHERE player_wfc_profiles.player_id = ANY($1)
          ORDER BY player_wfc_profiles.bound_at DESC",
-        &[set.home, set.away],
+        &player_ids,
     )
     .fetch_all(pool)
     .await?;
@@ -177,10 +207,7 @@ pub async fn timeline(
     };
     let mut addresses: HashMap<String, i32> = HashMap::new();
     let mut sides = Vec::new();
-    for (player_id, ready_at, game_called_at) in [
-        (set.home, set.home_ready_at, set.home_game_ready_at),
-        (set.away, set.away_ready_at, set.away_game_ready_at),
-    ] {
+    for (player_id, partner_of, ready_at, game_called_at) in seats {
         let (name, heartbeat_at) = players.get(&player_id).cloned().unwrap_or_default();
         let profiles = bound
             .iter()
@@ -218,6 +245,7 @@ pub async fn timeline(
         sides.push(Side {
             player_id,
             name,
+            partner_of,
             heartbeat_at,
             ready_at,
             game_called_at,
@@ -269,4 +297,64 @@ pub async fn timeline(
         events,
         now: OffsetDateTime::now_utc(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{nas::Tickets, pairing::Seat};
+
+    #[sqlx::test]
+    async fn a_set_of_parties_shows_its_partners(pool: PgPool) {
+        // Mario (1) and Peach (2) against Bowser (3) and Wario (4); Wario's
+        // game called first.
+        sqlx::raw_sql(
+            "INSERT INTO players (display_name) VALUES ('Mario'), ('Peach'), ('Bowser'), ('Wario');
+             INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                  home_partner, away_partner, away_partner_game_ready_at)
+                 VALUES ('test', 'accepted', 1, 3, 'x', '{}', 'h', 2, 4, now())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let gpcm = Gpcm::new(pool.clone(), Arc::new(Tickets::default()), Arc::default());
+        let pairings = Pairings::default();
+        pairings.ready(1, Seat::partner(1), [2, 2], 7, "R4QE");
+        let timeline = timeline(
+            &pool,
+            &gpcm,
+            &Master::default(),
+            &Activity::default(),
+            &pairings,
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let sides: Vec<_> = timeline
+            .sides
+            .iter()
+            .map(|side| {
+                (
+                    side.name.as_str(),
+                    side.partner_of,
+                    side.game_called_at.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                ("Mario", None, false),
+                ("Bowser", None, false),
+                ("Peach", Some(1), false),
+                ("Wario", Some(3), true),
+            ]
+        );
+        let pairing = serde_json::to_value(&timeline.pairing).unwrap();
+        assert_eq!(pairing["sides"][1]["partner"]["ready"]["profile_id"], 7);
+        assert_eq!(pairing["sides"][1]["ready"], serde_json::Value::Null);
+    }
 }

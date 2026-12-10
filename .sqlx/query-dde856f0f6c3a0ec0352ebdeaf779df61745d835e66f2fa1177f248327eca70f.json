@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,\n                created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,\n                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at\n         FROM matches WHERE match_id = $1",
+  "query": "SELECT match_id, state, home, away, rule_set, random, rematch_of, winner,\n                created_at, updated_at, go_at, playing_at, forfeited_by, forfeited_at,\n                home_ready_at, away_ready_at, home_game_ready_at, away_game_ready_at,\n                home_partner, away_partner, home_partner_game_ready_at, away_partner_game_ready_at\n         FROM matches WHERE match_id = $1",
   "describe": {
     "columns": [
       {
@@ -200,6 +200,50 @@
             "name": "away_game_ready_at"
           }
         }
+      },
+      {
+        "ordinal": 18,
+        "name": "home_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "away_partner",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "home_partner_game_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner_game_ready_at"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "away_partner_game_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner_game_ready_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -225,8 +269,12 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "bf5715d134685d7463541d82c01fa412aff19626dc22cf01b5d76b8e40813272"
+  "hash": "dde856f0f6c3a0ec0352ebdeaf779df61745d835e66f2fa1177f248327eca70f"
 }

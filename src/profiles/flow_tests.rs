@@ -500,7 +500,7 @@ async fn a_test_match_from_challenge_to_result(pool: PgPool) {
     assert_eq!(answer["paired"], true);
     assert_eq!(
         world.pairings.visible_to(mario_pid),
-        Visible::Only(bowser_pid)
+        Visible::Only(vec![bowser_pid])
     );
 
     // Bowser's game can't be ready as a profile of somebody else's.
@@ -871,8 +871,8 @@ async fn a_set_pairs_players_of_two_versions(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["paired"], true);
-    assert_eq!(world.pairings.visible_to(mine), Visible::Only(his));
-    assert_eq!(world.pairings.visible_to(his), Visible::Only(mine));
+    assert_eq!(world.pairings.visible_to(mine), Visible::Only(vec![his]));
+    assert_eq!(world.pairings.visible_to(his), Visible::Only(vec![mine]));
 }
 
 #[sqlx::test]
@@ -2245,7 +2245,10 @@ async fn a_player_who_forfeits_the_set_loses_it(pool: PgPool) {
             .send("POST", &format!("/api/v1/matches/{id}/ready"), token, body)
             .await;
     }
-    assert_eq!(world.pairings.visible_to(pids[0]), Visible::Only(pids[1]));
+    assert_eq!(
+        world.pairings.visible_to(pids[0]),
+        Visible::Only(vec![pids[1]])
+    );
 
     // Mario won game 1 and leaves game 2 on purpose: Bowser wins the set.
     let (status, gave_up) = forfeit(&mario, one_game.clone()).await;
@@ -4012,8 +4015,9 @@ async fn a_set_has_as_many_players_on_both_sides(pool: PgPool) {
     );
 }
 
-/// A party of two plays no one-on-one set: its leader leaves the party
-/// first, its other member starts none, and nobody plays one with them.
+/// A party of two plays no one-on-one set (docs/profiles.md, "Sets of a
+/// party"): its leader plays only another full side, its other member
+/// starts and answers none, and nobody alone plays one with them.
 #[sqlx::test]
 async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
     let world = World::new(pool);
@@ -4048,13 +4052,23 @@ async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
     let warios = id(world.challenge(&wario, peach_id).await);
     world.party_up(&mario, &peach).await;
 
-    // The leader and the other member start nothing.
+    // The leader plays nobody alone, and the other member starts nothing;
+    // neither searches.
+    assert_refused(
+        &world.challenge(&mario, bowser_id).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    assert_refused(
+        &world.challenge(&peach, bowser_id).await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
     let search = json!({"rule_set": 1, "game": "R4QE"});
     for (token, status, code) in [
         (&mario, StatusCode::CONFLICT, "in_party"),
         (&peach, StatusCode::FORBIDDEN, "not_leader"),
     ] {
-        assert_refused(&world.challenge(token, bowser_id).await, status, code);
         assert_refused(
             &world
                 .game("POST", "/api/v1/search", token, search.clone())
@@ -4066,7 +4080,7 @@ async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
     assert_refused(
         &post(&mario, format!("/api/v1/matches/{bowsers}/accept")).await,
         StatusCode::CONFLICT,
-        "in_party",
+        "party_shape",
     );
     assert_refused(
         &post(&peach, format!("/api/v1/matches/{warios}/accept")).await,
@@ -4076,21 +4090,25 @@ async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
     assert_refused(
         &post(&mario, format!("/api/v1/matches/{earlier}/rematch")).await,
         StatusCode::CONFLICT,
-        "in_party",
+        "party_shape",
     );
 
-    // Nobody plays one with them either.
-    for member in [mario_id, peach_id] {
-        assert_refused(
-            &world.challenge(&toad, member).await,
-            StatusCode::CONFLICT,
-            "in_party",
-        );
-    }
+    // Nobody alone plays one with them either; Peach is challenged through
+    // her leader.
+    assert_refused(
+        &world.challenge(&toad, mario_id).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    assert_refused(
+        &world.challenge(&toad, peach_id).await,
+        StatusCode::CONFLICT,
+        "in_party",
+    );
     assert_refused(
         &post(&bowser, format!("/api/v1/matches/{earlier}/rematch")).await,
         StatusCode::CONFLICT,
-        "in_party",
+        "party_shape",
     );
 
     // Mario leaves the party: he takes Bowser's challenge.
@@ -4099,6 +4117,390 @@ async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
         .await;
     let (status, go) = post(&mario, format!("/api/v1/matches/{bowsers}/accept")).await;
     assert_eq!((status, &go["stage"]), (StatusCode::OK, &json!("go")));
+}
+
+/// Players with their games' WFC logins proven, one console each: their
+/// profile ids.
+async fn proven(world: &World, players: &[&str]) -> Vec<i32> {
+    let mut pids = Vec::new();
+    for (user, token) in (1..).zip(players) {
+        let pid = world.wfc_login(user, &format!("R4QE{user:07}")).await;
+        assert_eq!(world.prove(token, pid).await.0, StatusCode::OK);
+        pids.push(pid);
+    }
+    pids
+}
+
+/// Two parties of two play a set (docs/profiles.md, "Sets of a party"): the
+/// leaders challenge and answer, the partners see it from their side, and
+/// the four games, one per computer, meet in RANKED once all are ready. Only
+/// the leaders report.
+#[sqlx::test]
+async fn two_parties_play_a_set_of_four_games(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    let toad = world.sign_in("Toad").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&mario, &bowser).await;
+    let pids = proven(&world, &[&mario, &peach, &bowser, &wario]).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&bowser, &wario).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let wario_id = world.in_menus(&wario).await;
+    let post =
+        async |token: &str, path: String| world.game("POST", &path, token, Value::Null).await;
+    let team = |set: &Value| {
+        let team = &set["team"];
+        (
+            team["you"].clone(),
+            team["partner"]["name"].clone(),
+            team["opponent_partner"]["name"].clone(),
+            team["games"].clone(),
+        )
+    };
+
+    // Only a leader challenges, and only the other side's leader.
+    assert_refused(
+        &world.challenge(&peach, bowser_id).await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+    assert_refused(
+        &world.challenge(&mario, wario_id).await,
+        StatusCode::CONFLICT,
+        "in_party",
+    );
+    let (status, challenge) = world.challenge(&mario, bowser_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{challenge}");
+    let id = challenge["id"].as_i64().unwrap();
+    assert_eq!(
+        team(&challenge),
+        (json!("leader"), json!("Peach"), json!("Wario"), json!(4))
+    );
+    assert_eq!(
+        challenge["team"]["partner"]["wfc"][0]["profile_id"],
+        pids[1]
+    );
+    assert_eq!(challenge["team"]["partner"]["online"], true);
+
+    // The partners see it from their side: Peach from Mario's, Wario from
+    // Bowser's; nobody else does.
+    let seen = world.current(&peach).await["match"].clone();
+    assert_eq!(
+        (&seen["id"], &seen["stage"], &seen["side"]),
+        (&json!(id), &json!("invited"), &json!("challenger"))
+    );
+    assert_eq!(
+        (&seen["opponent"]["name"], &seen["first_pick"]),
+        (&json!("Bowser"), &json!("you"))
+    );
+    assert_eq!(
+        team(&seen),
+        (json!("partner"), json!("Mario"), json!("Wario"), json!(4))
+    );
+    let (status, seen) = world
+        .game("GET", &format!("/api/v1/matches/{id}"), &wario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seen}");
+    assert_eq!(
+        (
+            &seen["side"],
+            &seen["opponent"]["name"],
+            &seen["first_pick"]
+        ),
+        (&json!("challenged"), &json!("Mario"), &json!("opponent"))
+    );
+    assert_eq!(seen["local_players"], json!({"you": 1, "opponent": 1}));
+    assert_eq!(
+        team(&seen),
+        (json!("partner"), json!("Bowser"), json!("Peach"), json!(4))
+    );
+    let (status, _) = world
+        .game("GET", &format!("/api/v1/matches/{id}"), &toad, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The partners have no say in it.
+    for (token, action) in [(&wario, "accept"), (&wario, "decline"), (&peach, "cancel")] {
+        assert_refused(
+            &post(token, format!("/api/v1/matches/{id}/{action}")).await,
+            StatusCode::FORBIDDEN,
+            "not_leader",
+        );
+    }
+    let (status, accepted) = post(&bowser, format!("/api/v1/matches/{id}/accept")).await;
+    assert_eq!((status, &accepted["stage"]), (StatusCode::OK, &json!("go")));
+    assert_refused(
+        &world
+            .game(
+                "POST",
+                &format!("/api/v1/matches/{id}/ready-to-play"),
+                &peach,
+                json!({"ready": false}),
+            )
+            .await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+
+    // Each game says it is ready; the set is paired once all four are, and
+    // a game's ranked search then lists the three others.
+    let ready = |pid: i32| json!({"profile_id": pid, "rules_hash": challenge["rules_hash"]});
+    for (index, token) in [&peach, &mario, &bowser, &wario].into_iter().enumerate() {
+        let pid = pids[[1, 0, 2, 3][index]];
+        let (status, answer) = world
+            .send(
+                "POST",
+                &format!("/api/v1/matches/{id}/ready"),
+                token,
+                ready(pid),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({"paired": index == 3, "replaced": false}),
+            "{index}"
+        );
+        if index < 3 {
+            assert_eq!(world.pairings.visible_to(pid), Visible::Nobody);
+        }
+    }
+    for &pid in &pids {
+        let mut others: Vec<i32> = pids.iter().copied().filter(|&other| other != pid).collect();
+        others.sort_unstable();
+        assert_eq!(world.pairings.visible_to(pid), Visible::Only(others));
+    }
+    let playing = world.current(&wario).await["match"].clone();
+    assert_eq!(
+        (&playing["stage"], &playing["paired"], &playing["you_ready"]),
+        (&json!("playing"), &json!(true), &json!(true))
+    );
+
+    // A partner neither reports nor forfeits; the leaders' reports settle
+    // the set, and each partner sees its outcome from their side.
+    let report = games([3, 1], [2, 0]);
+    let uri = |action: &str| format!("/api/v1/matches/{id}/{action}");
+    assert_refused(
+        &world
+            .send("POST", &uri("report"), &peach, report.clone())
+            .await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+    assert_refused(
+        &world
+            .send("POST", &uri("forfeit"), &wario, json!({"games": []}))
+            .await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+    let (status, _) = world
+        .send("POST", &uri("report"), &mario, report.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, settled) = world
+        .send("POST", &uri("report"), &bowser, mirrored(&report))
+        .await;
+    assert_eq!(
+        (status, &settled["state"]),
+        (StatusCode::OK, &json!("finished"))
+    );
+    for (token, winner, my_score) in [(&peach, "you", 3), (&wario, "opponent", 1)] {
+        let ended = world.current(token).await["match"].clone();
+        assert_eq!(
+            (
+                &ended["stage"],
+                &ended["winner"],
+                &ended["games"][0]["my_score"]
+            ),
+            (&json!("finished"), &json!(winner), &json!(my_score))
+        );
+    }
+    assert_eq!(world.pairings.visible_to(pids[1]), Visible::Everyone);
+    assert_refused(
+        &post(&peach, uri("rematch")).await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+}
+
+/// A party plays a player with a local player 2 (docs/profiles.md, "Sets of
+/// a party"): three games, the party's two and the pair's one.
+#[sqlx::test]
+async fn a_party_plays_a_local_pair_in_three_games(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&mario, &bowser).await;
+    let pids = proven(&world, &[&mario, &peach, &bowser]).await;
+    world.party_up(&mario, &peach).await;
+    let mario_id = world.in_menus(&mario).await;
+    assert_eq!(world.guest(&bowser, true).await.0, StatusCode::OK);
+
+    let (status, challenge) = world.challenge(&bowser, mario_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{challenge}");
+    let id = challenge["id"].as_i64().unwrap();
+    assert_eq!(challenge["local_players"], json!({"you": 2, "opponent": 1}));
+    assert_eq!(
+        (
+            &challenge["team"]["you"],
+            &challenge["team"]["opponent_partner"]["name"],
+            &challenge["team"]["games"]
+        ),
+        (&json!("leader"), &json!("Peach"), &json!(3))
+    );
+    assert!(challenge["team"].get("partner").is_none(), "{challenge}");
+    let seen = world.current(&peach).await["match"].clone();
+    assert_eq!(
+        (
+            &seen["team"]["you"],
+            &seen["team"]["partner"]["name"],
+            &seen["team"]["games"]
+        ),
+        (&json!("partner"), &json!("Mario"), &json!(3))
+    );
+    assert!(seen["team"].get("opponent_partner").is_none(), "{seen}");
+    assert_eq!(seen["local_players"], json!({"you": 1, "opponent": 2}));
+
+    let (status, accepted) = world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/accept"),
+            &mario,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let ready = |pid: i32| json!({"profile_id": pid, "rules_hash": challenge["rules_hash"]});
+    for (index, (token, pid)) in [(&bowser, pids[2]), (&mario, pids[0]), (&peach, pids[1])]
+        .into_iter()
+        .enumerate()
+    {
+        let (status, answer) = world
+            .send(
+                "POST",
+                &format!("/api/v1/matches/{id}/ready"),
+                token,
+                ready(pid),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["paired"], index == 2, "{index}");
+    }
+    let mut others = vec![pids[0], pids[1]];
+    others.sort_unstable();
+    assert_eq!(world.pairings.visible_to(pids[2]), Visible::Only(others));
+}
+
+/// A party stays as it was while its set goes on (docs/profiles.md, "Sets
+/// of a party"): before the accept it may change, and the accept takes it
+/// as it stands; then neither member leaves, the leader takes nobody out
+/// nor hands over, and a partner who closes Recharged ends the set.
+#[sqlx::test]
+async fn a_party_stays_together_while_its_set_goes_on(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&mario, &bowser).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&bowser, &wario).await;
+    let peach_id = world.in_menus(&peach).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let wario_id = world.in_menus(&wario).await;
+    let (status, challenge) = world.challenge(&mario, bowser_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{challenge}");
+    let id = challenge["id"].as_i64().unwrap();
+    let accept = async || {
+        world
+            .game(
+                "POST",
+                &format!("/api/v1/matches/{id}/accept"),
+                &bowser,
+                Value::Null,
+            )
+            .await
+    };
+
+    // Wario leaves before Bowser accepts: Bowser alone can't; back, he can.
+    let (status, _) = world
+        .game("DELETE", "/api/v1/party", &wario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_refused(&accept().await, StatusCode::CONFLICT, "party_shape");
+    world.party_up(&bowser, &wario).await;
+    let (status, accepted) = accept().await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["team"]["partner"]["name"], "Wario");
+
+    // Now nobody leaves, takes out or hands over.
+    for token in [&peach, &mario, &wario] {
+        assert_refused(
+            &world
+                .game("DELETE", "/api/v1/party", token, Value::Null)
+                .await,
+            StatusCode::CONFLICT,
+            "in_set",
+        );
+    }
+    assert_refused(
+        &world
+            .game(
+                "DELETE",
+                &format!("/api/v1/party/members/{wario_id}"),
+                &bowser,
+                Value::Null,
+            )
+            .await,
+        StatusCode::CONFLICT,
+        "in_set",
+    );
+    assert_refused(
+        &world
+            .game(
+                "PUT",
+                "/api/v1/party/leader",
+                &mario,
+                json!({ "player_id": peach_id }),
+            )
+            .await,
+        StatusCode::CONFLICT,
+        "in_set",
+    );
+
+    // Peach closes Recharged: her party ends, and so does the set.
+    world.closed(peach_id).await;
+    let current = world.current(&mario).await;
+    assert_eq!(
+        (&current["match"]["id"], &current["match"]["stage"]),
+        (&json!(id), &json!("dissolved"))
+    );
+    assert_eq!(
+        (
+            &current["party"]["ended"]["by"]["id"],
+            &current["party"]["ended"]["why"]
+        ),
+        (&json!(peach_id), &json!("offline"))
+    );
+    // The other party is still one, and may change again.
+    assert_eq!(
+        ids(&world.party(&bowser).await["members"]),
+        [bowser_id, wario_id]
+    );
+    let (status, _) = world
+        .game("DELETE", "/api/v1/party", &wario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /// A search asks only players of its player's shape: nobody in a party of

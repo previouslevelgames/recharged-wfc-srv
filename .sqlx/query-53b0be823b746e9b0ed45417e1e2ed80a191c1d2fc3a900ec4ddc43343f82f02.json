@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET state = 'dissolved', updated_at = now()\n             WHERE state = 'accepted' AND playing_at IS NOT NULL\n               AND (coalesce(home_game_ready_at, playing_at) < now() - make_interval(secs => $1)\n                    OR coalesce(away_game_ready_at, playing_at) < now() - make_interval(secs => $1)\n                    OR home_partner IS NOT NULL\n                       AND coalesce(home_partner_game_ready_at, playing_at)\n                           < now() - make_interval(secs => $1)\n                    OR away_partner IS NOT NULL\n                       AND coalesce(away_partner_game_ready_at, playing_at)\n                           < now() - make_interval(secs => $1))\n               AND NOT EXISTS (\n                   SELECT 1 FROM match_reports WHERE match_reports.match_id = matches.match_id)\n             RETURNING match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "53b0be823b746e9b0ed45417e1e2ed80a191c1d2fc3a900ec4ddc43343f82f02"
+}
