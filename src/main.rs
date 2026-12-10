@@ -129,14 +129,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     match &relay {
         Some(config) => info!(
-            "NAT negotiation relay at {}:{} ({}, at most {} matches at once)",
+            "NAT negotiation relay at {}, {} ({}, at most {} matches at once)",
             config.address,
-            config.port,
+            match config.ports[..] {
+                [] => format!("port {} shared", config.port),
+                [port] => format!("port {port} per pair"),
+                ref ports => format!("{} ports per pair from {}", ports.len(), ports[0]),
+            },
             match config.mode {
                 recharged_wfc_srv::relay::Mode::Auto => "for games that cannot reach each other",
                 recharged_wfc_srv::relay::Mode::Always => "for every match",
             },
-            config.max
+            config.capacity()
         ),
         None => info!("NAT negotiation relay off: set NATNEG_RELAY_ADDRESS to enable it"),
     }
