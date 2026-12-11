@@ -657,7 +657,9 @@ game's CPU at the rules' `skill` (`training` too):
   (`party_shape`, 409), and a leader whose partner doesn't have Recharged
   open (`partner_offline`, 409). 409 while either has a challenge waiting or
   a set that goes or plays; their stopped sets are called off.
-- It needs no answer: 201, `stage` `go`, both ready. `home` is the leader,
+- It needs no answer: 201, `stage` `go`, both ready (from 1.3.33 with
+  `"ready_check": true` it waits for the partner's READY instead, see "Ready
+  checks"). `home` is the leader,
   `away` the partner (`matches.coop`); no partners, turn (`first_pick` is
   `null`) or tournament. Each sees the other as `opponent`, the leader as
   `challenger`; `local_players` is 1 and 1, and there is no `team`.
@@ -685,6 +687,55 @@ game's CPU at the rules' `skill` (`training` too):
   the game stats ([stats.md](stats.md)) or the public API, and neither does
   an online match of either player's profiles while it went on after its
   games met. The lists show it as the players' `set`, with `coop`.
+
+### Ready checks
+
+From 1.3.33 a game starts a set with `"ready_check": true`: a challenge, a
+co-op set (`POST /api/v1/matches`) or a rematch (`…/rematch`). Then every
+computer of the set says it is ready before it goes, so nobody is pulled into
+a set without seeing it first:
+
+- The set waits in `stage` `invited` (`state` `challenged`) for every
+  computer's READY: the leaders', and each online partner's (in a co-op set
+  the partner's). A local player 2 plays at their player's computer, which
+  answers for both. The one who started it is ready by starting it.
+- `POST /api/v1/matches/<id>/ready-check` with `{"ready": true}` (READY) or
+  `false` (NOT NOW) answers for the player's computer, a leader's or a
+  partner's. The challenged leader's accept and decline answer the same way;
+  their READY is their accept, and a rematch whose turn is theirs may pick
+  its stadium with it (`{"ready": true, "stadium": …}`, see "Turns").
+- The last READY makes the set go at once (`go`, all ready). One NOT NOW
+  ends it for everybody (`declined`), and so does a call-off (`…/cancel`,
+  `cancelled`); `ended_by` says who.
+- Unanswered for 60 seconds it expires (`expired`). It also ends
+  (`cancelled`, nobody's) when its parties change before it goes: a partner
+  leaves or is taken out, or a side's players are no longer as many as the
+  other's. A READY then is refused (`party_shape`, 409); a co-op set's
+  partner without Recharged open too (`partner_offline`).
+- 409 for an answer to a set without a ready check, or to one that no longer
+  waits; 403 for a stadium from anybody but the challenged leader whose turn
+  the rematch is.
+
+The set shows its ready check to everybody in it, `null` for a set without
+one:
+
+```json
+"ready_check": {"started_by": 12, "expires_at": 1765300060, "expires_in": 41,
+                "computers": [{"player_id": 12, "team": "yours", "players": 1, "answer": "ready"},
+                              {"player_id": 8, "team": "theirs", "players": 2, "answer": "waiting"},
+                              {"player_id": 5, "team": "yours", "players": 1, "answer": "waiting"}],
+                "ended_by": null}
+```
+
+`started_by` is the player who started it, `expires_at` its end in Unix
+seconds and `expires_in` the seconds it still waits (0 once it no longer
+does). `computers` are the leaders' first, the one who started it first,
+then the partners'; `team` is `yours` for the player's side (a co-op set's
+two both), `theirs` for the other, `players` the players at that computer
+(2 with a local player 2) and `answer` `ready`, `waiting` or `not_now`. Once
+the set went, every computer is `ready`; after it expired or its parties
+changed, the ones that never answered stay `waiting`. `ended_by` is the
+player whose NOT NOW or call-off ended it, else `null`.
 
 ## Chat
 
@@ -1085,17 +1136,18 @@ by other rules" for a game left out so.
 |---|---|
 | `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side; no co-op set), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game", "coop"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's; in a co-op set the other player of the party), the games of its series, the game their game plays or last played, `null` when it doesn't say, and from 1.3.31 whether it is a co-op set, see "Co-op against the CPU"). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
-| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
+| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null` (a partner's too, see "Sets of a party"); the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
 | `GET /api/v1/matches/<id>` | The match `<id>` as the player sees it, one of its leaders or partners (from 1.3.30); 404 for one not theirs |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
 | `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns" |
 | `POST /api/v1/matches/<id>/cancel` | Either player (of a set of parties, either leader), before the result |
+| `POST /api/v1/matches/<id>/ready-check` | `{"ready": true}` or `false`: the player's computer answers the set's ready check, from 1.3.33; see "Ready checks" |
 | `POST /api/v1/matches/<id>/ready-to-play` | `{"ready": true}` or `false`: the launcher's Ready to play!, see "Sets" |
 | `POST /api/v1/matches/<id>/ready` | `{"profile_id", "rules_hash"}`: the game's, see below |
 | `POST /api/v1/matches/<id>/report` | `{"games": [...]}`, see below |
 | `POST /api/v1/matches/<id>/forfeit` | `{"games": [...]}`: the player gives the playing set up, see "Forfeit"; 409 for a co-op set |
-| `POST /api/v1/matches/<id>/rematch` | After a set that was played (finished, a forfeit too, or disputed): the same opponent and rules again, `{"stadium": "<stadium>"}` from the player whose turn it is; see "Sets" and "Turns". A co-op set's leader plays it again at once (see "Co-op against the CPU") |
+| `POST /api/v1/matches/<id>/rematch` | After a set that was played (finished, a forfeit too, or disputed): the same opponent and rules again, `{"stadium": "<stadium>"}` from the player whose turn it is; see "Sets" and "Turns". A co-op set's leader plays it again at once (see "Co-op against the CPU"). `"ready_check": true` asks every computer again, from 1.3.33 (see "Ready checks") |
 
 A match as the player sees it:
 
@@ -1112,7 +1164,7 @@ A match as the player sees it:
  "opponent_online": true, "go_at": null, "playing_at": null, "rematch_of": null,
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
  "tournament": null, "local_players": {"you": 1, "opponent": 1},
- "coop": false, "coop_result": null}
+ "coop": false, "coop_result": null, "ready_check": null}
 ```
 
 `local_players` are the players at each side's computer: 2 with a local
@@ -1120,6 +1172,9 @@ player 2, else 1 (see "Parties").
 
 `coop` marks a co-op set, from 1.3.31, and `coop_result` is a finished one's
 `players`, `cpu` or `draw`, else `null` (see "Co-op against the CPU").
+
+`ready_check` is the set's ready check, from 1.3.33, `null` for a set
+without one (see "Ready checks").
 
 A set with a party of two (see "Sets of a party") also has `team`, from
 1.3.30:
@@ -1156,8 +1211,9 @@ tournament's set ([tournaments.md](tournaments.md)), `null` otherwise.
 
 `random` marks a challenge a search sent (see "Random opponents"). `state` is
 `challenged`, `accepted`, `declined`, `cancelled`, `expired` (a challenge
-unanswered for 10 minutes, a random one for 30 seconds, a stopped set nobody
-is ready for after 10 minutes, or an accepted match unchanged for 2 hours),
+unanswered for 10 minutes, a random one for 30 seconds, a ready check for
+60 seconds, a stopped set nobody is ready for after 10 minutes, or an
+accepted match unchanged for 2 hours),
 `dissolved` (a player closed Recharged, or the set was broken off, see
 "Sets"), `finished` or `disputed`. Each player has one match to play at a
 time: a challenge waiting for its answer, or a set that goes or plays. A
