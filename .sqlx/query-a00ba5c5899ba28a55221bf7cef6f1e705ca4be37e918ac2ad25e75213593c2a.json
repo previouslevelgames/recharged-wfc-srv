@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO players (display_name, country) VALUES ('Birnen', 'CH'), ('Sam', NULL), ('Kiki', 'AT'),\n                                                                ('Toad', 'IT')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a00ba5c5899ba28a55221bf7cef6f1e705ca4be37e918ac2ad25e75213593c2a"
+}

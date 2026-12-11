@@ -526,8 +526,13 @@ shows it). It asks, with the same ticket,
 `name` is the Recharged player the side's profile is bound to, else its Mii;
 `country` the player's flag as the menus show it (none for a profile of no
 player, or a player who shows none); `games` the games that count so far, with
-their goals. `401`/`403` as the stream, `404` for a match there is not. Servers
-before 1.3.7 answer `404` for every match: Recharged then shows nothing.
+their goals. In a set between parties ([profiles.md](profiles.md), "Sets of a
+party") a side whose leader has an online partner has `partner` too, its
+`name` and `country` as the side's: `"partner": {"name": "Kiki", "country":
+"AT"}`; a side of one player, or of one with a local player 2, has none.
+Servers before 1.3.34 send no `partner`. `401`/`403` as the stream, `404` for a
+match there is not. Servers before 1.3.7 answer `404` for every match:
+Recharged then shows nothing.
 
 A game whose replay the server keeps can be watched after the match too. The
 match's page lists those games (`replays` in `GET /admin/api/matches/<match>`:
