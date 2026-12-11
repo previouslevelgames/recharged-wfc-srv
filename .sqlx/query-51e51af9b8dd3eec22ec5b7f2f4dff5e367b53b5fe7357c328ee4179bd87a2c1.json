@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result\n         FROM matches WHERE match_id = $1",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result, ready_check, home_partner_ready_at,\n                away_partner_ready_at, ended_by\n         FROM matches WHERE match_id = $1",
   "describe": {
     "columns": [
       {
@@ -255,6 +255,50 @@
             "name": "coop_result"
           }
         }
+      },
+      {
+        "ordinal": 23,
+        "name": "ready_check",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "ready_check"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "home_partner_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner_ready_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "away_partner_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner_ready_at"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "ended_by",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "ended_by"
+          }
+        }
       }
     ],
     "parameters": {
@@ -285,8 +329,12 @@
       true,
       true,
       false,
+      true,
+      false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "bf69860365ce25fe3276cb6bc58d03da0c6a6894f8b39bde50edea332acf856b"
+  "hash": "51e51af9b8dd3eec22ec5b7f2f4dff5e367b53b5fe7357c328ee4179bd87a2c1"
 }

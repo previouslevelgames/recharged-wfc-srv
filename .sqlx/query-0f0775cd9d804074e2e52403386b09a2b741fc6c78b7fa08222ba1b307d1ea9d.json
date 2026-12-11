@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, rematch_of,\n                              home_ready_at, away_ready_at, go_at, coop, ready_check)\n         VALUES ('test', CASE WHEN $7 THEN 'challenged' ELSE 'accepted' END,\n                 $1, $2, $3, $4, $5, $6, now(), CASE WHEN NOT $7 THEN now() END,\n                 CASE WHEN NOT $7 THEN now() END, true, $7)\n         RETURNING match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0f0775cd9d804074e2e52403386b09a2b741fc6c78b7fa08222ba1b307d1ea9d"
+}

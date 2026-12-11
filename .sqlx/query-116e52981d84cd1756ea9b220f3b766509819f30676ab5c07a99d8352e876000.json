@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET state = $2, ended_by = $4, updated_at = now()\n         WHERE match_id = $1 AND state = ANY($3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "116e52981d84cd1756ea9b220f3b766509819f30676ab5c07a99d8352e876000"
+}

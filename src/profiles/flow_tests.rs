@@ -5064,3 +5064,409 @@ async fn a_co_op_rematch_needs_the_same_party(pool: PgPool) {
     );
     assert_eq!(again["opponent"]["name"], "Mario");
 }
+
+/// The computers of a set's ready check as `set` shows them
+/// (docs/profiles.md, "Ready checks"): each one's player, team, players and
+/// answer.
+fn computers(set: &Value) -> Vec<(i64, String, i64, String)> {
+    set["ready_check"]["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|computer| {
+            (
+                computer["player_id"].as_i64().unwrap(),
+                computer["team"].as_str().unwrap().to_owned(),
+                computer["players"].as_i64().unwrap(),
+                computer["answer"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A computer of a ready check: `(player, team, players, answer)`.
+fn computer(player: i64, team: &str, players: i64, answer: &str) -> (i64, String, i64, String) {
+    (player, team.into(), players, answer.into())
+}
+
+/// The set `id`'s ready check started `seconds` ago.
+async fn started_ago(world: &World, id: i64, seconds: i64) {
+    sqlx::query(
+        "UPDATE matches SET created_at = now() - make_interval(secs => $2) WHERE match_id = $1",
+    )
+    .bind(id)
+    .bind(seconds as f64)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+}
+
+/// A co-op set with a ready check (docs/profiles.md, "Ready checks"): it
+/// waits for the partner's READY, ends with a NOT NOW or the leader's
+/// call-off, after 60 seconds, or when the party ends, and a rematch asks
+/// again.
+#[sqlx::test]
+async fn a_co_op_ready_check_waits_for_the_partner(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    world.befriend(&mario, &peach).await;
+    let mario_id = world.in_menus(&mario).await;
+    let peach_id = world.in_menus(&peach).await;
+    world.party_up(&mario, &peach).await;
+    let coop = json!({"coop": true, "rule_set": 1, "ready_check": true});
+    let start = async || {
+        let (status, made) = world
+            .game("POST", "/api/v1/matches", &mario, coop.clone())
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        made
+    };
+    let answer = async |token: &str, id: i64, body: Value| {
+        let path = format!("/api/v1/matches/{id}/ready-check");
+        world.game("POST", &path, token, body).await
+    };
+
+    // It waits for Peach, whom Mario's start doesn't make ready.
+    let made = start().await;
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(
+        (&made["state"], &made["stage"], &made["coop"]),
+        (&json!("challenged"), &json!("invited"), &json!(true))
+    );
+    let check = &made["ready_check"];
+    assert_eq!(
+        (&check["started_by"], &check["ended_by"]),
+        (&json!(mario_id), &Value::Null)
+    );
+    about(&check["expires_in"], 60);
+    assert_eq!(
+        computers(&made),
+        [
+            computer(mario_id, "yours", 1, "ready"),
+            computer(peach_id, "yours", 1, "waiting"),
+        ]
+    );
+    let seen = world.current(&peach).await;
+    assert_eq!(seen["match"]["stage"], "invited");
+    assert_eq!(seen["poll_interval"], 2);
+    assert_eq!(computers(&seen["match"]), computers(&made));
+    // Nobody starts another meanwhile; only Mario's turn picks a stadium,
+    // and a rematch's at that.
+    let (status, _) = world
+        .game("POST", "/api/v1/matches", &mario, coop.clone())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = answer(&peach, id, json!({"ready": true, "stadium": "the_palace"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Peach's READY makes it go at once.
+    let (status, went) = answer(&peach, id, json!({"ready": true})).await;
+    assert_eq!(status, StatusCode::OK, "{went}");
+    assert_eq!(
+        (
+            &went["state"],
+            &went["stage"],
+            &went["ready_check"]["expires_in"]
+        ),
+        (&json!("accepted"), &json!("go"), &json!(0))
+    );
+    assert_eq!(
+        computers(&went),
+        [
+            computer(mario_id, "yours", 1, "ready"),
+            computer(peach_id, "yours", 1, "ready"),
+        ]
+    );
+    let (status, _) = answer(&peach, id, json!({"ready": true})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A rematch asks again.
+    world.finished(id).await;
+    let path = format!("/api/v1/matches/{id}/rematch");
+    let (status, again) = world
+        .game("POST", &path, &mario, json!({"ready_check": true}))
+        .await;
+    assert_eq!(
+        (status, &again["stage"]),
+        (StatusCode::OK, &json!("invited"))
+    );
+    let again_id = again["id"].as_i64().unwrap();
+
+    // Peach's NOT NOW ends it for both, and says who.
+    let (status, declined) = answer(&peach, again_id, json!({"ready": false})).await;
+    assert_eq!(status, StatusCode::OK, "{declined}");
+    let seen = world.current(&mario).await["match"].clone();
+    assert_eq!(
+        (
+            &seen["state"],
+            &seen["stage"],
+            &seen["ready_check"]["ended_by"]
+        ),
+        (&json!("declined"), &json!("dissolved"), &json!(peach_id))
+    );
+    assert_eq!(
+        computers(&seen),
+        [
+            computer(mario_id, "yours", 1, "ready"),
+            computer(peach_id, "yours", 1, "not_now"),
+        ]
+    );
+
+    // Mario calls the next one off.
+    let id = start().await["id"].as_i64().unwrap();
+    let (status, off) = world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/cancel"),
+            &mario,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(
+        (&off["state"], &off["ready_check"]["ended_by"]),
+        (&json!("cancelled"), &json!(mario_id))
+    );
+    assert_eq!(computers(&off)[0].3, "not_now");
+
+    // Unanswered for 60 seconds, it expires.
+    let id = start().await["id"].as_i64().unwrap();
+    started_ago(&world, id, 59).await;
+    assert_eq!(world.current(&peach).await["match"]["stage"], "invited");
+    started_ago(&world, id, 61).await;
+    world.current(&peach).await;
+    let (_, seen) = world
+        .game("GET", &format!("/api/v1/matches/{id}"), &peach, Value::Null)
+        .await;
+    assert_eq!(
+        (
+            &seen["state"],
+            &seen["reason"],
+            &seen["ready_check"]["ended_by"]
+        ),
+        (&json!("expired"), &json!("expired"), &Value::Null)
+    );
+    assert_eq!(computers(&seen)[1].3, "waiting");
+    let (status, _) = answer(&peach, id, json!({"ready": true})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Peach leaves the party: its ready check ends.
+    let id = start().await["id"].as_i64().unwrap();
+    let (status, _) = world
+        .game("DELETE", "/api/v1/party", &peach, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = world.current(&mario).await["match"].clone();
+    assert_eq!(
+        (
+            &seen["id"],
+            &seen["state"],
+            &seen["ready_check"]["ended_by"]
+        ),
+        (&json!(id), &json!("cancelled"), &Value::Null)
+    );
+
+    // A set without a ready check takes no answer to one.
+    world.party_up(&mario, &peach).await;
+    let (status, plain) = world
+        .game(
+            "POST",
+            "/api/v1/matches",
+            &mario,
+            json!({"coop": true, "rule_set": 1}),
+        )
+        .await;
+    assert_eq!(
+        (status, &plain["stage"]),
+        (StatusCode::CREATED, &json!("go"))
+    );
+    assert_eq!(plain["ready_check"], Value::Null);
+    let (status, _) = answer(
+        &peach,
+        plain["id"].as_i64().unwrap(),
+        json!({"ready": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// A set of two parties with a ready check (docs/profiles.md, "Ready
+/// checks"): all four computers answer, the challenged leader's accept
+/// among them, and the last READY makes it go; a partner's NOT NOW ends it.
+/// A pair at one computer answers once.
+#[sqlx::test]
+async fn a_ready_check_asks_every_computer_of_a_set(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&mario, &bowser).await;
+    let mario_id = world.in_menus(&mario).await;
+    let peach_id = world.in_menus(&peach).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let wario_id = world.in_menus(&wario).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&bowser, &wario).await;
+    let challenge = async || {
+        let body = json!({"opponent_id": bowser_id, "rule_set": 1, "ready_check": true});
+        let (status, made) = world.game("POST", "/api/v1/matches", &mario, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        made["id"].as_i64().unwrap()
+    };
+    let answer = async |token: &str, id: i64, ready: bool| {
+        let path = format!("/api/v1/matches/{id}/ready-check");
+        let (status, set) = world
+            .game("POST", &path, token, json!({ "ready": ready }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{set}");
+        set
+    };
+
+    let id = challenge().await;
+    // Wario sees all four computers, his side's as his.
+    let seen = world.current(&wario).await["match"].clone();
+    assert_eq!(
+        computers(&seen),
+        [
+            computer(mario_id, "theirs", 1, "ready"),
+            computer(bowser_id, "yours", 1, "waiting"),
+            computer(peach_id, "theirs", 1, "waiting"),
+            computer(wario_id, "yours", 1, "waiting"),
+        ]
+    );
+    // Bowser's accept is his READY: it waits for the partners.
+    let (status, accepted) = world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/accept"),
+            &bowser,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(
+        (&accepted["state"], &accepted["stage"]),
+        (&json!("challenged"), &json!("invited"))
+    );
+    assert_eq!(answer(&wario, id, true).await["stage"], "invited");
+    let went = answer(&peach, id, true).await;
+    assert_eq!(
+        (
+            &went["state"],
+            &went["stage"],
+            &went["you_ready"],
+            &went["opponent_ready"]
+        ),
+        (&json!("accepted"), &json!("go"), &json!(true), &json!(true))
+    );
+    assert!(
+        computers(&went)
+            .iter()
+            .all(|computer| computer.3 == "ready")
+    );
+    assert_eq!(world.current(&bowser).await["match"]["stage"], "go");
+
+    // Wario's NOT NOW ends the next one for all four.
+    world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/cancel"),
+            &mario,
+            Value::Null,
+        )
+        .await;
+    let id = challenge().await;
+    answer(&peach, id, true).await;
+    let declined = answer(&wario, id, false).await;
+    assert_eq!(
+        (&declined["state"], &declined["ready_check"]["ended_by"]),
+        (&json!("declined"), &json!(wario_id))
+    );
+    let seen = world.current(&mario).await["match"].clone();
+    assert_eq!(
+        computers(&seen),
+        [
+            computer(mario_id, "yours", 1, "ready"),
+            computer(bowser_id, "theirs", 1, "waiting"),
+            computer(peach_id, "yours", 1, "ready"),
+            computer(wario_id, "theirs", 1, "not_now"),
+        ]
+    );
+
+    // Bowser with a local player 2 instead: three computers, his for both.
+    world
+        .game("DELETE", "/api/v1/party", &wario, Value::Null)
+        .await;
+    assert_eq!(world.guest(&bowser, true).await.0, StatusCode::OK);
+    let id = challenge().await;
+    let seen = world.current(&bowser).await["match"].clone();
+    assert_eq!(
+        computers(&seen),
+        [
+            computer(mario_id, "theirs", 1, "ready"),
+            computer(bowser_id, "yours", 2, "waiting"),
+            computer(peach_id, "theirs", 1, "waiting"),
+        ]
+    );
+    answer(&bowser, id, true).await;
+    assert_eq!(answer(&peach, id, true).await["stage"], "go");
+}
+
+/// One against one, a ready check is the challenge and its accept, as
+/// without one, but waits only 60 seconds (docs/profiles.md, "Ready
+/// checks").
+#[sqlx::test]
+async fn a_one_on_one_ready_check_goes_with_the_accept(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let luigi = world.sign_in("Luigi").await;
+    world.befriend(&mario, &luigi).await;
+    world.in_menus(&mario).await;
+    let luigi_id = world.in_menus(&luigi).await;
+    let body = json!({"opponent_id": luigi_id, "rule_set": 1, "ready_check": true});
+    let (status, made) = world.game("POST", "/api/v1/matches", &mario, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(computers(&made).len(), 2);
+    let (status, went) = world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/accept"),
+            &luigi,
+            Value::Null,
+        )
+        .await;
+    assert_eq!((status, &went["stage"]), (StatusCode::OK, &json!("go")));
+
+    // Unanswered, the next one expires after a minute, not ten.
+    world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/cancel"),
+            &mario,
+            Value::Null,
+        )
+        .await;
+    let body = json!({"opponent_id": luigi_id, "rule_set": 1, "ready_check": true});
+    let (_, made) = world.game("POST", "/api/v1/matches", &mario, body).await;
+    let id = made["id"].as_i64().unwrap();
+    started_ago(&world, id, 61).await;
+    world.current(&luigi).await;
+    let (_, seen) = world
+        .game("GET", &format!("/api/v1/matches/{id}"), &luigi, Value::Null)
+        .await;
+    assert_eq!(seen["state"], "expired");
+    let (status, _) = world
+        .game(
+            "POST",
+            &format!("/api/v1/matches/{id}/decline"),
+            &luigi,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
