@@ -2796,7 +2796,10 @@ mod tests {
         let match_id = server.report(ANOSCH_HOME, &home).await.1["match_id"]
             .as_i64()
             .unwrap();
-        assert_eq!(server.report(SAM_HOME, &as_sam(sam)).await.0, StatusCode::OK);
+        assert_eq!(
+            server.report(SAM_HOME, &as_sam(sam)).await.0,
+            StatusCode::OK
+        );
 
         let streams = server.streams.clone().unwrap();
         let ticket = streams.ticket(match_id, streams::now());
@@ -2817,7 +2820,10 @@ mod tests {
             .unwrap();
         streams.forget_shared();
         let info = server.watch_info(match_id, Some(&ticket)).await.1;
-        assert_eq!(info["away"]["partner"], json!({"name": "Toad", "country": "IT"}));
+        assert_eq!(
+            info["away"]["partner"],
+            json!({"name": "Toad", "country": "IT"})
+        );
     }
 
     #[sqlx::test]
