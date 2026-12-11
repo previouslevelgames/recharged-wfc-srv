@@ -230,6 +230,7 @@ fn router_with(
             post(play::ready_to_play),
         )
         .route("/api/v1/matches/{id}/rematch", post(play::rematch))
+        .route("/api/v1/matches/{id}/ready-check", post(play::ready_check))
         .route(
             "/api/v1/party",
             get(parties::routes::get).delete(parties::routes::leave),

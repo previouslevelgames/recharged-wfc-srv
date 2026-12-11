@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result\n         FROM matches\n         WHERE (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)\n           AND (state IN ('challenged', 'accepted') OR updated_at > now() - interval '1 hour')\n         ORDER BY state IN ('challenged', 'accepted') DESC, created_at DESC\n         LIMIT 1",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result, ready_check, home_partner_ready_at,\n                away_partner_ready_at, ended_by\n         FROM matches WHERE ready_check AND state = 'challenged'",
   "describe": {
     "columns": [
       {
@@ -255,12 +255,54 @@
             "name": "coop_result"
           }
         }
+      },
+      {
+        "ordinal": 23,
+        "name": "ready_check",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "ready_check"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "home_partner_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "home_partner_ready_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "away_partner_ready_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "away_partner_ready_at"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "ended_by",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "ended_by"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -285,8 +327,12 @@
       true,
       true,
       false,
+      true,
+      false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "269a0f7cf79039941a4102330c26a5f8c78dcbe2931faa0b722afd1e3bf7ec6d"
+  "hash": "7fde38f36086b5635938be7f8f8d33162922903f789d566c76d6d7e7cd34f49a"
 }

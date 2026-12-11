@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET state = 'accepted', go_at = now(), updated_at = now()\n         WHERE match_id = $1 AND state = 'challenged'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1dca92dac68a860962c8d058381a934486339c3097721ba914f80fd6aaeaf55e"
+}

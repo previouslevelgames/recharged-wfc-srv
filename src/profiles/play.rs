@@ -120,6 +120,10 @@ pub(super) struct Challenge {
     /// CPU, without an opponent (docs/profiles.md, "Co-op against the CPU").
     #[serde(default)]
     coop: bool,
+    /// Every computer of the set answers READY before it goes
+    /// (docs/profiles.md, "Ready checks").
+    #[serde(default)]
+    ready_check: bool,
 }
 
 /// A challenge's or a search's rules: one of the server's rule sets, or rules
@@ -344,11 +348,12 @@ pub(super) async fn challenge(
         opponent,
         &rule_set,
         &state.partner_of(),
+        request.ready_check,
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, rule_set = found.rule_set, "challenge");
+            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, rule_set = found.rule_set, ready_check = found.ready_check, "challenge");
             state.respond(StatusCode::CREATED, &found, &player).await
         }
         Ok(Err(refusal)) => refused(refusal),
@@ -358,7 +363,7 @@ pub(super) async fn challenge(
 
 /// A co-op set of the player's party (docs/profiles.md, "Co-op against the
 /// CPU"): its leader and their online partner against the game's CPU, at
-/// once at its stage `go`.
+/// once at its stage `go`, or once the partner is ready in a ready check.
 async fn coop(state: &ProfilesState, player: &Player, request: Challenge) -> Response {
     if request.opponent.is_some() || request.opponent_id.is_some() {
         return json_error(
@@ -379,9 +384,18 @@ async fn coop(state: &ProfilesState, player: &Player, request: Challenge) -> Res
         Ok(rule_set) => rule_set,
         Err(response) => return response,
     };
-    match matches::coop(&state.pool, player.id, partner, &rule_set, None).await {
+    match matches::coop(
+        &state.pool,
+        player.id,
+        partner,
+        &rule_set,
+        None,
+        request.ready_check,
+    )
+    .await
+    {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, home = player.id, away = partner, rule_set = found.rule_set, skill = found.rules.skill, "co-op set");
+            info!(target: "profiles", match_id = found.id, home = player.id, away = partner, rule_set = found.rule_set, skill = found.rules.skill, ready_check = found.ready_check, "co-op set");
             state.respond(StatusCode::CREATED, &found, player).await
         }
         Ok(Err(refusal)) => refused(refusal),
@@ -905,11 +919,14 @@ pub(super) async fn send_chat(
 
 /// What the accept of a rematch, or a rematch, may say: the stadium picked by
 /// the player whose turn the new set is (docs/profiles.md, "Sets"). No body,
-/// `null`, `{}` or no `stadium`: none picked.
+/// `null`, `{}` or no `stadium`: none picked. A rematch may also ask for a
+/// ready check (docs/profiles.md, "Ready checks").
 #[derive(Default, Deserialize)]
 pub(super) struct Pick {
     #[serde(default)]
     stadium: Option<String>,
+    #[serde(default)]
+    ready_check: bool,
 }
 
 impl Pick {
@@ -1005,6 +1022,64 @@ pub(super) async fn cancel(
 }
 
 #[derive(Deserialize)]
+pub(super) struct ReadyCheckAnswer {
+    ready: bool,
+    /// The challenged leader's pick of a rematch's stadium, as with their
+    /// accept (docs/profiles.md, "Turns").
+    #[serde(default)]
+    stadium: Option<String>,
+}
+
+/// `POST /api/v1/matches/<id>/ready-check`: a computer of the set answers its
+/// ready check (docs/profiles.md, "Ready checks"), READY or NOT NOW: a
+/// leader, a partner, or a co-op set's partner.
+pub(super) async fn ready_check(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(request): Json<ReadyCheckAnswer>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    if request.ready {
+        match matches::get_member(&state.pool, id, player.id).await {
+            Ok(Some(found)) if found.ready_check && found.state == "challenged" => {
+                if let Err(refusal) = state.ready_check_fits(&found).await {
+                    return refusal;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => return database_error(error),
+        }
+    }
+    match matches::answer_ready_check(
+        &state.pool,
+        id,
+        player.id,
+        request.ready,
+        request.stadium.as_deref(),
+        &state.partner_of(),
+    )
+    .await
+    {
+        Ok(Ok(found)) => {
+            info!(target: "profiles", match_id = id, player_id = player.id, ready = request.ready, state = found.state, stage = found.stage(), "ready check");
+            if !found.is_open() {
+                state.pairings.end(id);
+            }
+            state.respond(StatusCode::OK, &found, &player).await
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct ReadyToPlay {
     ready: bool,
 }
@@ -1081,6 +1156,7 @@ pub(super) async fn rematch(
         player.id,
         pick.stadium.as_deref(),
         &state.partner_of(),
+        pick.ready_check,
     )
     .await
     {
@@ -1258,13 +1334,73 @@ impl ProfilesState {
             .await
             .map_err(database_error)?;
         // Players who closed Recharged leave their parties, before the
-        // searches pair players by them.
+        // searches pair players by them, and the ready checks of parties
+        // that changed end.
         self.sweep_parties().await?;
+        self.sweep_ready_checks().await?;
         // Searches ask their next player.
         search::advance(&self.pool, &self.busy_profiles(), &self.parties.shapes())
             .await
             .map_err(database_error)?;
         Ok(())
+    }
+
+    /// Calls off the ready checks whose parties changed since they started
+    /// (docs/profiles.md, "Ready checks"): a partner left or was taken out,
+    /// or a side's players are no longer as many as the other's.
+    async fn sweep_ready_checks(&self) -> Result<(), Response> {
+        let waiting = matches::waiting_ready_checks(&self.pool)
+            .await
+            .map_err(database_error)?;
+        for found in waiting {
+            if self.ready_check_parties_fit(&found) {
+                continue;
+            }
+            if matches::call_off_ready_check(&self.pool, found.id)
+                .await
+                .map_err(database_error)?
+            {
+                info!(target: "profiles", match_id = found.id, "ready check called off: the parties changed");
+                self.pairings.end(found.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the parties are still those of `found`'s ready check: a
+    /// co-op set's leader and partner one party, each side's partner as it
+    /// was, and as many players on both sides.
+    fn ready_check_parties_fit(&self, found: &Match) -> bool {
+        if found.coop {
+            return self.parties.partner(found.home) == Some(found.away);
+        }
+        [
+            self.parties.partner(found.home),
+            self.parties.partner(found.away),
+        ] == found.partners
+            && self.parties.team_size(found.home) == self.parties.team_size(found.away)
+    }
+
+    /// The refusal of a READY in `found`'s ready check, if the parties no
+    /// longer fit it (the sweep calls it off), or a co-op set's partner
+    /// closed Recharged.
+    async fn ready_check_fits(&self, found: &Match) -> Result<(), Response> {
+        if found.coop {
+            return match self.coop_partner(found.home).await {
+                Ok(partner) if partner == found.away => Ok(()),
+                Ok(_) => Err(coop_party_shape()),
+                Err(refusal) => Err(refusal),
+            };
+        }
+        if self.ready_check_parties_fit(found) {
+            Ok(())
+        } else {
+            Err(coded_error(
+                StatusCode::CONFLICT,
+                "party_shape",
+                "The parties changed: start it again.",
+            ))
+        }
     }
 
     /// The answer that refuses `player_id` a search for a random opponent:
@@ -1482,11 +1618,65 @@ impl ProfilesState {
             "local_players": local_players,
             "coop": found.coop,
             "coop_result": found.coop_result,
+            "ready_check": found.ready_check.then(|| self.ready_check_view(found, side)),
         });
         if let Some(team) = self.team(found, player.id, side).await? {
             view["team"] = team;
         }
         Ok(view)
+    }
+
+    /// `found`'s ready check (docs/profiles.md, "Ready checks") as a player
+    /// on `side` sees it: who started it, how long it still waits, and each
+    /// computer's answer.
+    fn ready_check_view(&self, found: &Match, side: usize) -> Value {
+        let waiting = found.state == "challenged";
+        let expires_at =
+            found.created_at + time::Duration::seconds(i64::from(matches::READY_CHECK_SECS));
+        let left = (expires_at - OffsetDateTime::now_utc())
+            .as_seconds_f64()
+            .ceil();
+        // Left without NOT NOW: it went (accepted, then played), expired, or
+        // ended another way.
+        let went = !matches!(
+            found.state.as_str(),
+            "challenged" | "declined" | "cancelled" | "expired" | "dissolved"
+        );
+        let computers: Vec<Value> = found
+            .computers()
+            .into_iter()
+            .map(|(player_id, computer_side, ready_at)| {
+                let answer = if found.ended_by == Some(player_id)
+                    && matches!(found.state.as_str(), "declined" | "cancelled")
+                {
+                    "not_now"
+                } else if went || ready_at.is_some() {
+                    "ready"
+                } else {
+                    "waiting"
+                };
+                // A partner plays alone at their computer; a leader may have
+                // a local player 2 at theirs.
+                let players = if found.coop || found.is_partner(player_id) {
+                    1
+                } else {
+                    self.parties.local_players(player_id)
+                };
+                json!({
+                    "player_id": player_id,
+                    "team": if found.coop || computer_side == side { "yours" } else { "theirs" },
+                    "players": players,
+                    "answer": answer,
+                })
+            })
+            .collect();
+        json!({
+            "started_by": found.home,
+            "expires_at": expires_at.unix_timestamp(),
+            "expires_in": if waiting { left.max(0.0) as i64 } else { 0 },
+            "computers": computers,
+            "ended_by": found.ended_by,
+        })
     }
 
     /// The other players of a set with a party of two (docs/profiles.md,
@@ -1589,6 +1779,10 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::Coop => json_error(
             StatusCode::CONFLICT,
             "a co-op set has no forfeit: cancel it instead",
+        ),
+        Refusal::NoReadyCheck => json_error(
+            StatusCode::CONFLICT,
+            "this set has no ready check: its challenged leader accepts or declines it",
         ),
     }
 }

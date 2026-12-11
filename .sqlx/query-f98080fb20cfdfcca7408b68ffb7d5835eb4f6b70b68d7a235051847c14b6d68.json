@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET\n             away_ready_at = CASE WHEN away = $2 THEN coalesce(away_ready_at, now())\n                                  ELSE away_ready_at END,\n             home_partner_ready_at = CASE WHEN home_partner = $2\n                                          THEN coalesce(home_partner_ready_at, now())\n                                          ELSE home_partner_ready_at END,\n             away_partner_ready_at = CASE WHEN away_partner = $2\n                                          THEN coalesce(away_partner_ready_at, now())\n                                          ELSE away_partner_ready_at END,\n             rules = coalesce($3, rules),\n             rules_hash = coalesce($4, rules_hash),\n             updated_at = now()\n         WHERE match_id = $1 AND state = 'challenged'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f98080fb20cfdfcca7408b68ffb7d5835eb4f6b70b68d7a235051847c14b6d68"
+}
