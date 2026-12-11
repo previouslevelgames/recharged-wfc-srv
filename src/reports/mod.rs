@@ -2758,6 +2758,75 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_spectator_sees_a_partys_partner(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::All, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        // Birnen (Anosch's profile) leads a party with Kiki from Austria;
+        // Sam (player 2) plays with a local player 2, no partner. An older
+        // set, over before the match, had Toad as Birnen's partner.
+        sqlx::query!(
+            "INSERT INTO players (display_name, country) VALUES ('Birnen', 'CH'), ('Sam', NULL), ('Kiki', 'AT'),
+                                                                ('Toad', 'IT')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO player_wfc_profiles (profile_id, player_id) VALUES ($1, 1), ($2, 2)",
+            anosch,
+            sam,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, home_partner,
+                                  playing_at, updated_at) VALUES
+                 ('test', 'finished', 1, 2, 'x', '{}', 'h', 4, now() - interval '2 hours',
+                  now() - interval '1 hour'),
+                 ('test', 'accepted', 1, 2, 'x', '{}', 'h', 3, now() - interval '1 minute', now())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        let match_id = server.report(ANOSCH_HOME, &home).await.1["match_id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            server.report(SAM_HOME, &as_sam(sam)).await.0,
+            StatusCode::OK
+        );
+
+        let streams = server.streams.clone().unwrap();
+        let ticket = streams.ticket(match_id, streams::now());
+        let info = server.watch_info(match_id, Some(&ticket)).await.1;
+        assert_eq!(
+            (&info["home"], &info["away"]),
+            (
+                &json!({"name": "Birnen", "mii": "Anosch", "country": "CH",
+                        "partner": {"name": "Kiki", "country": "AT"}}),
+                &json!({"name": "Sam", "mii": "Sam", "country": null}),
+            )
+        );
+
+        // Sam leads a party too, with Toad.
+        sqlx::query!("UPDATE matches SET away_partner = 4 WHERE state = 'accepted'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        streams.forget_shared();
+        let info = server.watch_info(match_id, Some(&ticket)).await.1;
+        assert_eq!(
+            info["away"]["partner"],
+            json!({"name": "Toad", "country": "IT"})
+        );
+    }
+
+    #[sqlx::test]
     async fn a_server_without_replays_asks_for_none_and_takes_none(pool: PgPool) {
         let server = Server::new(pool.clone());
         let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;

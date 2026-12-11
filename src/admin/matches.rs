@@ -269,6 +269,18 @@ struct SpectatedSide {
     /// The player's flag (two capital letters, as the menus show it); none
     /// for a profile bound to no player, or one who shows no flag.
     country: Option<String>,
+    /// In a set between parties, the side's online partner; left out for a
+    /// side of one player, or of one with a local player 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partner: Option<SpectatedPartner>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct SpectatedPartner {
+    /// The Recharged player.
+    name: String,
+    /// Their flag, as the side's.
+    country: Option<String>,
 }
 
 /// The match `match_id` as a spectator sees it, if there is one.
@@ -283,21 +295,60 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
         .flatten()
         .collect();
     let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    // A set between parties: each side's partner, from the set the sides'
+    // players led when the match was played (found as coop_online_match
+    // finds a co-op set).
+    let mut partners: std::collections::HashMap<String, SpectatedPartner> = sqlx::query!(
+        r#"SELECT side.side, partner.display_name,
+                  CASE partner.country_choice WHEN 'auto' THEN partner.country WHEN 'none' THEN NULL
+                       ELSE partner.country_choice END AS country
+           FROM online_matches m
+           JOIN online_match_sides side ON side.match_id = m.match_id
+           JOIN online_match_sides other ON other.match_id = m.match_id AND other.side <> side.side
+           JOIN player_wfc_profiles bound ON bound.profile_id = side.profile_id
+           JOIN player_wfc_profiles other_bound ON other_bound.profile_id = other.profile_id
+           JOIN LATERAL (
+               SELECT CASE WHEN s.home = bound.player_id THEN s.home_partner ELSE s.away_partner END AS partner
+               FROM matches s
+               WHERE ((s.home = bound.player_id AND s.away = other_bound.player_id)
+                      OR (s.away = bound.player_id AND s.home = other_bound.player_id))
+                 AND NOT s.coop
+                 AND s.playing_at IS NOT NULL
+                 AND s.playing_at <= coalesce(m.ended_at, now())
+                 AND (s.state = 'accepted' OR s.updated_at >= m.started_at)
+               ORDER BY s.playing_at DESC
+               LIMIT 1) played ON true
+           JOIN players partner ON partner.player_id = played.partner
+           WHERE m.match_id = $1"#,
+        match_id,
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let partner = SpectatedPartner {
+            name: row.display_name,
+            country: row.country,
+        };
+        (row.side, partner)
+    })
+    .collect();
     tx.commit().await?;
-    let side = |team: Team| SpectatedSide {
+    let mut side = |team: Team, which: &str| SpectatedSide {
         name: team.player.unwrap_or_else(|| team.mii.clone()),
         country: team
             .profile_id
             .and_then(|profile| countries.get(&profile).cloned()),
         mii: team.mii,
+        partner: partners.remove(which),
     };
     Ok(Some(Spectated {
         id: summary.id,
         mode: summary.mode,
         best_of: summary.best_of,
         state: summary.state,
-        home: side(summary.home),
-        away: side(summary.away),
+        home: side(summary.home, "home"),
+        away: side(summary.away, "away"),
         games: summary.games,
     }))
 }

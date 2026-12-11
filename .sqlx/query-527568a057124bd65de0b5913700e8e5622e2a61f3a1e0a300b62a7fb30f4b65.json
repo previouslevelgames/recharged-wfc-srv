@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE matches SET away_partner = 4 WHERE state = 'accepted'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "527568a057124bd65de0b5913700e8e5622e2a61f3a1e0a300b62a7fb30f4b65"
+}

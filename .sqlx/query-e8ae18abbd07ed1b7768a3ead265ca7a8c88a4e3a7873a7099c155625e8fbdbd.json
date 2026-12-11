@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO player_wfc_profiles (profile_id, player_id) VALUES ($1, 1), ($2, 2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e8ae18abbd07ed1b7768a3ead265ca7a8c88a4e3a7873a7099c155625e8fbdbd"
+}
