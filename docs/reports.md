@@ -444,18 +444,23 @@ on the same port, a chunked body of the game's replay stream (the bytes of the
 replay file's stream, `src/platform/match_replay_stream.h` in Recharged) from
 byte `offset` on, as the steps become final; the body ends when the game's
 recording does. Only from the profile's login address, like replays. Both sides
-send: the two streams are the same but for one byte of the setup (which machine
-was local), so the server keeps one per game and takes each byte from whichever
-side sends it first. The game sends from a thread of its own, at the lowest
-priority, and gives up rather than let the match wait; its replay still comes
-after the game.
+send the same steps, so the server keeps one stream per game and takes each byte
+from whichever side sends it first. The game sends from a thread of its own, at
+the lowest priority, and gives up rather than let the match wait; its replay
+still comes after the game.
+
+The stream's start, before the steps, is a version and the setup's size (u32 LE
+each) and the setup. The sides differ in it: in which machine was local, and
+between two versions of Recharged maybe in its size. The server takes the first
+start that comes whole and puts each side's steps behind it. `offset` and `have`
+count in the side's own stream.
 
 | Status | Body | |
 |---|---|---|
 | 200 | `{"match_id": 12, "bytes": 81234}` | the game's stream is complete |
 | 400 | | the body broke off: what came stays, the game may go on from `have` |
 | 403 | `{"error": "profile not logged in from this address"}` | |
-| 409 | `{"error": "...", "have": 4096}` | `offset` is past what the server has: send from `have` |
+| 409 | `{"error": "...", "have": 4096}` | `offset` is past what the server has: send from `have` (0: it has not this side's start) |
 | 413 | `{"error": "the stream is too big"}` | over 8 MiB, or the server holds 256 MiB of streams |
 | 422 | `{"error": "the server takes no stream of this series"}` | |
 

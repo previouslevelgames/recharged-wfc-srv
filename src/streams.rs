@@ -1,13 +1,16 @@
 //! Live streams of online games (docs/reports.md, "Live streams"). While a
 //! game the server keeps replays of is played ([`crate::replays`]), the
 //! Recharged games send it their steps as each becomes final: the same bytes
-//! as the game's replay stream, from its start. Both sides send; the two are
-//! the same but for one byte of the setup (which machine was local), so the
-//! server keeps one buffer per game and takes each byte from whichever side
-//! sends it first. Admins watch from the Matches page: its Watch button hands
-//! Recharged a ticket, and Recharged plays the match from the stream, about
-//! half a second behind the players. A tournament set's Watch follows the
-//! set's games instead, each a match of its own ([`Streams::watch_set`]).
+//! as the game's replay stream, from its start. Both sides send; their steps
+//! are the same, so the server keeps one buffer per game and takes each byte
+//! from whichever side sends it first. The setups before the steps differ in
+//! which machine was local, and two versions of Recharged may write them in
+//! different sizes: the first that comes whole is the game's, and a side's
+//! steps are counted from the end of its own ([`Streams::send`]). Admins watch
+//! from the Matches page: its Watch button hands Recharged a ticket, and
+//! Recharged plays the match from the stream, about half a second behind the
+//! players. A tournament set's Watch follows the set's games instead, each a
+//! match of its own ([`Streams::watch_set`]).
 //!
 //! Nothing here touches the match: the games send from a thread of their own,
 //! at the lowest priority, and the server only keeps the bytes for a while and
@@ -25,7 +28,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -63,6 +66,9 @@ use shared::Shared;
 
 /// A game's stream at most: an hour of a match of four machines fits.
 pub const MAX_GAME_BYTES: usize = 8 * 1024 * 1024;
+/// A stream starts with its version and its setup's size (u32 LE each), then
+/// comes the setup, of this many bytes at most (a live one has 246).
+const MAX_SETUP: usize = 4096;
 /// All the games' streams kept at once, at most.
 const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 /// A game's stream stays this long after its last bytes, for a spectator
@@ -159,6 +165,10 @@ struct GameState {
     pages: Vec<Bytes>,
     /// The page being filled.
     open: Vec<u8>,
+    /// The size of the stream's start (its setup and what is before it), and
+    /// of the one each side sent, by its profile.
+    start: Option<usize>,
+    starts: HashMap<i32, usize>,
     complete: bool,
     touched: Instant,
     /// The parts of cutscenes skipped, in the order the sides said so: each
@@ -171,6 +181,8 @@ impl GameState {
         Self {
             pages: Vec::new(),
             open: Vec::new(),
+            start: None,
+            starts: HashMap::new(),
             complete: false,
             touched: Instant::now(),
             skips: Vec::new(),
@@ -223,10 +235,63 @@ impl GameState {
     }
 }
 
+/// One side sending a game's stream, in one request.
+pub(crate) struct Sender {
+    profile_id: i32,
+    /// Where the next bytes to take are in the side's own stream.
+    at: usize,
+    /// The side's start so far, while it is not whole.
+    coming: Option<Vec<u8>>,
+}
+
+impl Sender {
+    /// `profile_id`, sending its stream from `offset` on.
+    pub fn new(profile_id: i32, offset: usize) -> Self {
+        Self {
+            profile_id,
+            at: offset,
+            coming: (offset == 0).then(Vec::new),
+        }
+    }
+
+    /// How far it is in its own stream.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+}
+
+/// What a stream's first bytes say of its start.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    /// It did not come whole yet.
+    Coming,
+    /// Its size.
+    Whole(usize),
+    /// The bytes do not begin as a stream does.
+    Unknown,
+}
+
+impl Start {
+    fn of(bytes: &[u8]) -> Self {
+        let Some(setup) = bytes.get(4..8) else {
+            return Self::Coming;
+        };
+        let setup = u32::from_le_bytes(setup.try_into().unwrap()) as usize;
+        if !(1..=MAX_SETUP).contains(&setup) {
+            Self::Unknown
+        } else if bytes.len() < 8 + setup {
+            Self::Coming
+        } else {
+            Self::Whole(8 + setup)
+        }
+    }
+}
+
 /// Why bytes a game sent were not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// They start past what the server has: it has this many.
+    /// They start past what the server has: it has this many (as the side
+    /// that sent them counts).
     Gap(usize),
     /// The game's stream, or all of them together, would be too big.
     TooBig,
@@ -250,9 +315,76 @@ impl Default for Streams {
 }
 
 impl Streams {
-    /// Takes `data`, the bytes of game `game` of `match_id` from `offset` on
-    /// as one side sent them: what the server has already stays, the rest is
-    /// added.
+    /// Takes `data`, the next bytes of game `game` of `match_id` from the side
+    /// `sender`: what the server has already stays, the rest is added. A
+    /// side's start counts once it is whole, so the game's is one side's; a
+    /// side whose start has another size has its steps moved by that much.
+    pub fn send(
+        &self,
+        match_id: i64,
+        game: i32,
+        sender: &mut Sender,
+        data: &[u8],
+    ) -> Result<(), Refused> {
+        let Some(mut coming) = sender.coming.take() else {
+            return self.take(match_id, game, sender, None, data);
+        };
+        coming.extend_from_slice(data);
+        match Start::of(&coming) {
+            Start::Coming => {
+                sender.coming = Some(coming);
+                Ok(())
+            }
+            Start::Whole(size) => self.take(match_id, game, sender, Some(size), &coming),
+            Start::Unknown => self.take(match_id, game, sender, None, &coming),
+        }
+    }
+
+    /// [`Self::send`] of `data`, which begins with the side's whole start of
+    /// `whole` bytes if that is told.
+    fn take(
+        &self,
+        match_id: i64,
+        game: i32,
+        sender: &mut Sender,
+        whole: Option<usize>,
+        data: &[u8],
+    ) -> Result<(), Refused> {
+        let live = self.game_or_start(match_id, game);
+        let mut state = live.state.lock().unwrap();
+        if let Some(own) = whole {
+            state.starts.insert(sender.profile_id, own);
+            if state.len() == 0 {
+                state.start = Some(own);
+            }
+        }
+        let offset = sender.at;
+        sender.at += data.len();
+        let Some(start) = state.start else {
+            return self.add(&live, state, offset, data);
+        };
+        // A side the server has no start of sends its stream again.
+        let Some(&own) = state.starts.get(&sender.profile_id) else {
+            return Err(Refused::Gap(0));
+        };
+        if own == start {
+            return self.add(&live, state, offset, data);
+        }
+        let setup = own.saturating_sub(offset).min(data.len());
+        let steps = &data[setup..];
+        if steps.is_empty() {
+            return Ok(());
+        }
+        self.add(&live, state, offset + setup - own + start, steps)
+            .map_err(|refused| match refused {
+                Refused::Gap(have) => Refused::Gap(have - start + own),
+                Refused::TooBig => Refused::TooBig,
+            })
+    }
+
+    /// The bytes of game `game` of `match_id` from `offset` on, whoever sent
+    /// them.
+    #[cfg(test)]
     pub fn feed(
         &self,
         match_id: i64,
@@ -261,7 +393,18 @@ impl Streams {
         data: &[u8],
     ) -> Result<(), Refused> {
         let live = self.game_or_start(match_id, game);
-        let mut state = live.state.lock().unwrap();
+        let state = live.state.lock().unwrap();
+        self.add(&live, state, offset, data)
+    }
+
+    /// Adds to `live` what it has not of `data`, its bytes from `offset` on.
+    fn add(
+        &self,
+        live: &LiveGame,
+        mut state: MutexGuard<'_, GameState>,
+        offset: usize,
+        data: &[u8],
+    ) -> Result<(), Refused> {
         let have = state.len();
         if offset > have {
             return Err(Refused::Gap(have));
@@ -1207,6 +1350,79 @@ mod tests {
             Err(Refused::TooBig)
         );
         assert!(streams.live(1) && !streams.live(2));
+    }
+
+    /// A side's stream as its game writes it: a start whose setup has `size`
+    /// bytes of `mark`, then the steps.
+    fn stream(mark: u8, size: usize, steps: &[u8]) -> Vec<u8> {
+        let mut bytes = 1u32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&(size as u32).to_le_bytes());
+        bytes.resize(8 + size, mark);
+        bytes.extend_from_slice(steps);
+        bytes
+    }
+
+    /// What the server has of game 1 of match 1.
+    fn held(streams: &Streams) -> Vec<u8> {
+        let live = streams.game(1, 1).unwrap();
+        let state = live.state.lock().unwrap();
+        state.bytes()
+    }
+
+    #[test]
+    fn sides_whose_starts_have_other_sizes_feed_one_stream() {
+        let steps: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+        // Two versions of Recharged: one writes a byte more than the other.
+        for (first, second) in [(246, 247), (247, 246), (246, 246)] {
+            let streams = Streams::default();
+            let home = stream(b'h', first, &steps);
+            let away = stream(b'a', second, &steps);
+            let (mut a, mut b) = (Sender::new(1, 0), Sender::new(2, 0));
+            // Turn by turn, each some bytes further than the other.
+            for from in (0..home.len().max(away.len())).step_by(200) {
+                for (sender, bytes) in [(&mut a, &home), (&mut b, &away)] {
+                    for at in [from, from + 100] {
+                        let part = at.min(bytes.len())..(at + 100).min(bytes.len());
+                        streams.send(1, 1, sender, &bytes[part]).unwrap();
+                    }
+                }
+            }
+            assert_eq!((a.at(), b.at()), (home.len(), away.len()));
+            assert_eq!(held(&streams), home, "{first} and {second}");
+        }
+    }
+
+    #[test]
+    fn a_side_goes_on_where_the_server_is_in_its_own_stream() {
+        let steps = [5u8; 600];
+        let home = stream(b'h', 246, &steps);
+        let away = stream(b'a', 250, &steps);
+        let streams = Streams::default();
+        // The away side's start comes first, but not whole: the home side's is
+        // the game's.
+        let mut b = Sender::new(2, 0);
+        streams.send(1, 1, &mut b, &away[..90]).unwrap();
+        assert!(!streams.live(1));
+        let mut a = Sender::new(1, 0);
+        streams.send(1, 1, &mut a, &home[..300]).unwrap();
+        streams.send(1, 1, &mut b, &away[90..280]).unwrap();
+        assert_eq!(held(&streams), home[..300]);
+        // Its connection broke and it goes on too far: it is told where, 4
+        // bytes later than for the other.
+        let mut b = Sender::new(2, 400);
+        assert_eq!(
+            streams.send(1, 1, &mut b, &away[400..500]),
+            Err(Refused::Gap(304))
+        );
+        let mut b = Sender::new(2, 304);
+        streams.send(1, 1, &mut b, &away[304..]).unwrap();
+        assert_eq!(held(&streams), home);
+        // One whose start never came is asked for all of its stream.
+        let mut c = Sender::new(3, 280);
+        assert_eq!(
+            streams.send(1, 1, &mut c, &away[280..]),
+            Err(Refused::Gap(0))
+        );
     }
 
     #[test]

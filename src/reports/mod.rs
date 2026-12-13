@@ -41,7 +41,7 @@ use crate::{
     gpcm::Gpcm,
     profiles::ClientAddress,
     replays::{self, Header, KeepError, Kept, Replays},
-    streams::{self, Holder, NoSeat, Refused, Seat, Streams, Watched},
+    streams::{self, Holder, NoSeat, Refused, Seat, Sender, Streams, Watched},
 };
 use report::{Event, Report};
 pub(crate) use store::{join_split, left, settle_idle, sides};
@@ -469,16 +469,16 @@ async fn receive_stream(
         Err(refused) => return refused,
     };
     debug!(target: "streams", match_id, game, profile_id, offset, "stream begins");
-    let mut at = offset as usize;
+    let mut sender = Sender::new(profile_id, offset as usize);
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = futures_util::StreamExt::next(&mut chunks).await {
         let Ok(chunk) = chunk else {
             // The game left without ending its stream: what came stays.
-            debug!(target: "streams", match_id, game, profile_id, bytes = at, "stream broke off");
+            debug!(target: "streams", match_id, game, profile_id, bytes = sender.at(), "stream broke off");
             return StatusCode::BAD_REQUEST.into_response();
         };
-        match streams.feed(match_id, game, at, &chunk) {
-            Ok(()) => at += chunk.len(),
+        match streams.send(match_id, game, &mut sender, &chunk) {
+            Ok(()) => {}
             Err(Refused::Gap(have)) => {
                 return (
                     StatusCode::CONFLICT,
@@ -493,8 +493,9 @@ async fn receive_stream(
         }
     }
     streams.end(match_id, game);
-    info!(target: "streams", match_id, game, profile_id, bytes = at, "stream complete");
-    Json(json!({ "match_id": match_id, "bytes": at })).into_response()
+    let bytes = sender.at();
+    info!(target: "streams", match_id, game, profile_id, bytes, "stream complete");
+    Json(json!({ "match_id": match_id, "bytes": bytes })).into_response()
 }
 
 /// The match of a game a side streams, from what it says (`profile_id`,
