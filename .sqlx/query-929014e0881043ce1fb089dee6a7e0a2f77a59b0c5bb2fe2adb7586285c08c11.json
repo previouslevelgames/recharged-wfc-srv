@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE relay_sessions s SET ended_at = now(), ended_why = 'restart'\n         WHERE s.ended_at IS NULL\n           AND (s.run_id IS NULL AND s.server = $1\n                OR EXISTS (SELECT 1 FROM server_runs r\n                           WHERE r.run_id = s.run_id AND r.run_id IS DISTINCT FROM $2\n                             AND (r.server = $1 OR r.heartbeat_at < now() - interval '1 hour')))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "929014e0881043ce1fb089dee6a7e0a2f77a59b0c5bb2fe2adb7586285c08c11"
+}

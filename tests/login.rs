@@ -339,6 +339,192 @@ async fn a_game_that_leaves_wfc_in_a_match_is_noted(pool: PgPool) {
     }
 }
 
+/// How the match side of `profile_id` is noted to have left, once it is
+/// `expected`, or after a second.
+async fn left_how(pool: &PgPool, profile_id: &str, expected: Option<&str>) -> Option<String> {
+    let mut noted = None;
+    for _ in 0..50 {
+        noted = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT left_how FROM online_match_sides WHERE profile_id = $1",
+        )
+        .bind(profile_id.parse::<i32>().unwrap())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if noted.as_deref() == expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    noted
+}
+
+/// An update: the server stops and another starts in its place. The games in
+/// a match go on reporting it, and come back to their logins.
+#[sqlx::test]
+async fn games_go_on_across_a_restart(pool: PgPool) {
+    let before = Start::new(&pool).await;
+    let mut alice = Player::log_in(&before.server, 42).await;
+    let mut bob = Player::log_in(&before.server, 43).await;
+    alice.add(&bob.profile_id).await;
+    bob.add(&alice.profile_id).await;
+    for player in [&mut alice, &mut bob] {
+        assert_eq!(player.client.receive().await["bm"], "4");
+    }
+    alice.status(2, "QQ**").await;
+    assert_eq!(
+        bob.client.receive().await["msg"],
+        "|s|2|ss||ls|QQ**|ip|0|p|0|qm|0"
+    );
+    assert_eq!(before.server.report(&alice.start_report()).await.0, 200);
+    let (token, challenge) = before.server.nas_login(44).await;
+    before.stop().await;
+    assert!(alice.client.closed().await);
+
+    let after = Start::new(&pool).await;
+    // Before the game is back on GPCM: its reports do not wait for that.
+    let (status, body) = after.server.report(&alice.start_report()).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(bob.resume(&after.server).await);
+    // Alice, not back yet, is still playing for her friend.
+    assert_eq!(bob.client.receive().await["bm"], "4");
+    let status = bob.client.receive().await;
+    assert_eq!(status["f"], alice.profile_id);
+    assert_eq!(status["msg"], "|s|2|ss||ls|QQ**|ip|0|p|0|qm|0");
+    assert!(alice.resume(&after.server).await);
+    assert_eq!(alice.client.receive().await["f"], bob.profile_id);
+    assert_eq!(bob.client.receive().await["bm"], "100");
+
+    // The login is the one it was: messages pass, and only from the friends.
+    let reservation = "GPCM3vMAT\u{1}2048/0/1/0/0/3";
+    alice
+        .client
+        .send(&format!(
+            r"\bm\1\sesskey\{}\t\{}\msg\{reservation}\final\",
+            alice.sesskey, bob.profile_id
+        ))
+        .await;
+    assert_eq!(bob.client.receive().await["msg"], reservation);
+    assert_eq!(left_how(&pool, &alice.profile_id, None).await, None);
+
+    // A login under way: NAS answered before the restart.
+    Client::connect(after.server.gpcm)
+        .await
+        .log_in(&token, &challenge)
+        .await;
+    after.stop().await;
+}
+
+/// The server is killed: it stored every login as it changed.
+#[sqlx::test]
+async fn games_come_back_to_a_server_that_was_killed(pool: PgPool) {
+    let before = Start::new(&pool).await;
+    let mut player = Player::log_in(&before.server, 42).await;
+    player.status(1, "QQ**").await;
+    assert_eq!(
+        player.client.get_profile(&player.profile_id).await["loc"],
+        "QQ**"
+    );
+    // The write follows the change; here it must be done before the kill.
+    before.app.stop().await.unwrap();
+    sqlx::query("UPDATE server_runs SET stopped_at = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(before);
+
+    let after = Start::new(&pool).await;
+    assert!(player.resume(&after.server).await);
+    assert_eq!(
+        player.client.get_profile(&player.profile_id).await["loc"],
+        "QQ**"
+    );
+    after.stop().await;
+}
+
+#[sqlx::test]
+async fn a_game_whose_connection_broke_off_comes_back(pool: PgPool) {
+    let start = Start::new(&pool).await;
+    let server = &start.server;
+    let mut player = Player::log_in(server, 42).await;
+    assert_eq!(server.report(&player.start_report()).await.0, 200);
+
+    player.client = Client::connect(server.gpcm).await;
+    assert_eq!(
+        left_how(&pool, &player.profile_id, Some("closed"))
+            .await
+            .as_deref(),
+        Some("closed")
+    );
+    assert!(player.resume(server).await);
+    assert_eq!(left_how(&pool, &player.profile_id, None).await, None);
+    assert_eq!(server.report(&player.start_report()).await.0, 200);
+
+    // The game noticed first: its old connection is still there. It ends
+    // without an error, and the match does not note that the game left.
+    let mut old = std::mem::replace(&mut player.client, Client::connect(server.gpcm).await);
+    let ticket = player.login_ticket.clone();
+    assert!(player.client.resume(&player.profile_id, &ticket).await);
+    assert!(old.closed().await);
+    player.client.send(r"\ka\\final\").await;
+    assert!(player.client.receive().await.contains_key("ka"));
+    assert_eq!(
+        left_how(&pool, &player.profile_id, Some("closed")).await,
+        None
+    );
+    start.stop().await;
+}
+
+#[sqlx::test]
+async fn only_the_login_s_own_game_comes_back(pool: PgPool) {
+    let start = Start::new(&pool).await;
+    let server = &start.server;
+    let mut player = Player::log_in(server, 42).await;
+    let ticket = player.login_ticket.clone();
+    for (profile_id, lt) in [
+        (player.profile_id.as_str(), "wrong"),
+        (player.profile_id.as_str(), ""),
+        ("1999999999", &ticket),
+        ("x", &ticket),
+    ] {
+        let mut other = Client::connect(server.gpcm).await;
+        assert!(!other.resume(profile_id, lt).await, "{profile_id} {lt}");
+    }
+
+    // Logged in anew elsewhere: the login before is over.
+    let mut newer = Player::log_in(server, 42).await;
+    assert_eq!(player.client.receive().await["err"], "6");
+    assert!(!player.resume(server).await);
+
+    // Logged out: over as well.
+    newer.client.send(r"\logout\\final\").await;
+    assert!(newer.client.closed().await);
+    assert!(!newer.resume(server).await);
+    start.stop().await;
+
+    // A server on its own keeps no logins.
+    let alone = Server::start(pool).await;
+    let mut player = Player::log_in(&alone, 42).await;
+    assert!(!player.resume(&alone).await);
+}
+
+#[sqlx::test]
+async fn a_banned_console_does_not_come_back(pool: PgPool) {
+    let before = Start::new(&pool).await;
+    let mut player = Player::log_in(&before.server, 42).await;
+    before.stop().await;
+    sqlx::raw_sql(
+        "INSERT INTO bans (name, banned_by) VALUES ('Cheater', 'admin@example.com');
+         INSERT INTO banned_accounts (user_id, ban_id) SELECT 42, ban_id FROM bans;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after = Start::new(&pool).await;
+    assert!(!player.resume(&after.server).await);
+    after.stop().await;
+}
+
 #[sqlx::test]
 async fn a_login_needs_the_token_and_its_proof(pool: PgPool) {
     let server = Server::start(pool).await;
@@ -599,79 +785,33 @@ async fn the_relay_carries_the_pings_and_the_match(pool: PgPool) {
     };
     tokio::spawn(async move { App::new(pool).serve_natneg(server, Some(relay)).await });
 
-    let packet = |kind: u8, body: &[u8]| {
-        let mut packet = b"\xFD\xFC\x1E\x66\x6A\xB2\x03".to_vec();
-        packet.push(kind);
-        packet.extend_from_slice(&0xC0FF_EE01u32.to_be_bytes());
-        packet.extend_from_slice(body);
-        packet
-    };
-    async fn recv(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
-        let mut packet = [0; 2048];
-        let (len, from) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            socket.recv_from(&mut packet),
-        )
-        .await
-        .expect("a packet")
-        .unwrap();
-        (packet[..len].to_vec(), from)
-    }
-
-    let mut games = Vec::new();
-    for index in 0..2u8 {
-        let game = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let negotiate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        for port_type in 0..4u8 {
-            let socket = if port_type == 0 { &game } else { &negotiate };
-            let init = packet(0, &[port_type, index, 1, 127, 0, 0, 1, 0, 0, b'm', 0]);
-            socket.send_to(&init, natneg).await.unwrap();
-        }
-        games.push((game, negotiate));
-    }
-
-    // Each CONNECT names the relay: this server's NAT negotiation port.
-    for (index, (game, negotiate)) in games.iter().enumerate() {
-        assert_eq!(recv(game).await.0[7], 1);
-        loop {
-            let (connect, _) = recv(negotiate).await;
-            if connect[7] == 5 {
-                assert_eq!(connect[12..16], [127, 0, 0, 1]);
-                assert_eq!(connect[16..18], natneg.port().to_be_bytes());
-                break;
-            }
-        }
-        negotiate
-            .send_to(&packet(6, &[0, index as u8]), natneg)
-            .await
-            .unwrap();
-    }
+    let games = negotiate(natneg).await;
 
     // The pings, as natneg.c sends them, reach the other game from the relay.
     let (first, second) = (&games[0].0, &games[1].0);
-    let ping = packet(7, &[127, 0, 0, 1, 0, 0, 0, 0]);
+    let ping = natneg_packet(7, &[127, 0, 0, 1, 0, 0, 0, 0]);
     first.send_to(&ping, natneg).await.unwrap();
-    assert_eq!(recv(second).await, (ping.clone(), natneg));
+    assert_eq!(natneg_recv(second).await, (ping.clone(), natneg));
     second.send_to(&ping, natneg).await.unwrap();
-    assert_eq!(recv(first).await, (ping, natneg));
+    assert_eq!(natneg_recv(first).await, (ping, natneg));
 
     // Then the match: GT2 packets, either way.
     let mut match_packet = b"\xFE\xFE".to_vec();
     match_packet.resize(1400, 0x5A);
     first.send_to(&match_packet, natneg).await.unwrap();
-    assert_eq!(recv(second).await, (match_packet.clone(), natneg));
+    assert_eq!(natneg_recv(second).await, (match_packet.clone(), natneg));
     second.send_to(b"\xFE\xFE\x01", natneg).await.unwrap();
-    assert_eq!(recv(first).await.0, b"\xFE\xFE\x01");
+    assert_eq!(natneg_recv(first).await.0, b"\xFE\xFE\x01");
 
     // A negotiation socket is no relayed game: its report is answered.
     let mut report = vec![1, 0, 1, 2, 0, 0, 0, 1, 0, 0, 0];
     report.extend_from_slice(&[0; 50]);
     let negotiate = &games[0].1;
     negotiate
-        .send_to(&packet(0x0D, &report), natneg)
+        .send_to(&natneg_packet(0x0D, &report), natneg)
         .await
         .unwrap();
-    assert_eq!(recv(negotiate).await.0[7], 0x0E);
+    assert_eq!(natneg_recv(negotiate).await.0[7], 0x0E);
 
     // The relayed match is in the database, for /admin.
     let mut stored = None;
@@ -694,6 +834,143 @@ async fn the_relay_carries_the_pings_and_the_match(pool: PgPool) {
         first.local_addr().unwrap().to_string()
     );
     assert!(stored.ended_at.is_none(), "still relayed");
+}
+
+/// The relay goes on with the match after a restart: the games only send on.
+#[sqlx::test]
+async fn the_relay_goes_on_with_a_match_after_a_restart(pool: PgPool) {
+    use recharged_wfc_srv::relay::{Config, Mode};
+    use tokio::net::UdpSocket;
+
+    let free = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let natneg = free.local_addr().unwrap();
+    drop(free);
+    let serve = async |start: &Start| {
+        let app = start.app.clone();
+        let relay = Config {
+            mode: Mode::Always,
+            address: "127.0.0.1".into(),
+            max: 4,
+            port: natneg.port(),
+            ports: Vec::new(),
+        };
+        let (bound, is_bound) = tokio::sync::oneshot::channel();
+        start.runtime.as_ref().unwrap().spawn(async move {
+            // The start before may still hold the port.
+            let socket = loop {
+                match UdpSocket::bind(natneg).await {
+                    Ok(socket) => break socket,
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                }
+            };
+            bound.send(()).unwrap();
+            app.serve_natneg(socket, Some(relay)).await
+        });
+        is_bound.await.unwrap();
+    };
+    /// Sends from one game until the other has a packet: the server may not
+    /// have taken the match over yet.
+    async fn passes(from: &UdpSocket, to: &UdpSocket, natneg: SocketAddr) -> bool {
+        let mut packet = [0; 64];
+        for _ in 0..100 {
+            from.send_to(b"\xFE\xFE\x01", natneg).await.unwrap();
+            let received = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                to.recv_from(&mut packet),
+            );
+            if let Ok(Ok((len, server))) = received.await {
+                return server == natneg && packet[..len] == *b"\xFE\xFE\x01";
+            }
+        }
+        false
+    }
+
+    let before = Start::new(&pool).await;
+    serve(&before).await;
+    let games = negotiate(natneg).await;
+    let (first, second) = (&games[0].0, &games[1].0);
+    assert!(passes(first, second, natneg).await);
+    // Its row, by which the next start knows it.
+    for _ in 0..100 {
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM relay_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if stored == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    before.stop().await;
+
+    let after = Start::new(&pool).await;
+    serve(&after).await;
+    assert!(passes(first, second, natneg).await);
+    assert!(passes(second, first, natneg).await);
+    let stored: Vec<(String, bool)> =
+        sqlx::query_as("SELECT cookie, ended_at IS NULL FROM relay_sessions")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, [("c0ffee01".to_owned(), true)]);
+    after.stop().await;
+}
+
+/// A NAT negotiation packet of the session `c0ffee01`.
+fn natneg_packet(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut packet = b"\xFD\xFC\x1E\x66\x6A\xB2\x03".to_vec();
+    packet.push(kind);
+    packet.extend_from_slice(&0xC0FF_EE01u32.to_be_bytes());
+    packet.extend_from_slice(body);
+    packet
+}
+
+async fn natneg_recv(socket: &tokio::net::UdpSocket) -> (Vec<u8>, SocketAddr) {
+    let mut packet = [0; 2048];
+    let (len, from) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        socket.recv_from(&mut packet),
+    )
+    .await
+    .expect("a packet")
+    .unwrap();
+    (packet[..len].to_vec(), from)
+}
+
+/// Two games negotiate at `natneg`, whose relay takes every match: each gets
+/// a CONNECT that names it. Their game sockets and their negotiation sockets.
+async fn negotiate(natneg: SocketAddr) -> Vec<(tokio::net::UdpSocket, tokio::net::UdpSocket)> {
+    use tokio::net::UdpSocket;
+
+    let mut games = Vec::new();
+    for index in 0..2u8 {
+        let game = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let negotiate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for port_type in 0..4u8 {
+            let socket = if port_type == 0 { &game } else { &negotiate };
+            let init = natneg_packet(0, &[port_type, index, 1, 127, 0, 0, 1, 0, 0, b'm', 0]);
+            socket.send_to(&init, natneg).await.unwrap();
+        }
+        games.push((game, negotiate));
+    }
+
+    // Each CONNECT names the relay: this server's NAT negotiation port.
+    for (index, (game, negotiate)) in games.iter().enumerate() {
+        assert_eq!(natneg_recv(game).await.0[7], 1);
+        loop {
+            let (connect, _) = natneg_recv(negotiate).await;
+            if connect[7] == 5 {
+                assert_eq!(connect[12..16], [127, 0, 0, 1]);
+                assert_eq!(connect[16..18], natneg.port().to_be_bytes());
+                break;
+            }
+        }
+        negotiate
+            .send_to(&natneg_packet(6, &[0, index as u8]), natneg)
+            .await
+            .unwrap();
+    }
+    games
 }
 
 /// The master server on a local UDP port with its server browser on a TCP
@@ -754,7 +1031,10 @@ struct Server {
 
 impl Server {
     async fn start(pool: PgPool) -> Self {
-        let app = App::new(pool);
+        Self::of(App::new(pool)).await
+    }
+
+    async fn of(app: App) -> Self {
         let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gpcm = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = Self {
@@ -861,6 +1141,63 @@ impl Server {
     }
 }
 
+/// One start of the server as its container runs it, on a runtime of its own:
+/// when it is over, nothing of it is left but what it stored.
+struct Start {
+    runtime: Option<tokio::runtime::Runtime>,
+    app: App,
+    server: Server,
+}
+
+impl Start {
+    async fn new(pool: &PgPool) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let database = (*pool.connect_options()).clone();
+        let (app, server) = runtime
+            .spawn(async move {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(4)
+                    .connect_with(database)
+                    .await
+                    .unwrap();
+                let app = App::start(pool).await.unwrap();
+                (app.clone(), Server::of(app).await)
+            })
+            .await
+            .unwrap();
+        Self {
+            runtime: Some(runtime),
+            app,
+            server,
+        }
+    }
+
+    /// Stops as at an update: what the next start goes on with is stored.
+    async fn stop(mut self) {
+        let app = self.app.clone();
+        let runtime = self.runtime.take().unwrap();
+        runtime
+            .spawn(async move { app.stop().await })
+            .await
+            .unwrap()
+            .unwrap();
+        runtime.shutdown_background();
+    }
+}
+
+/// The server is killed.
+impl Drop for Start {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 fn nas_base64(value: &[u8]) -> String {
     STANDARD
         .encode(value)
@@ -881,6 +1218,7 @@ struct Player {
     client: Client,
     profile_id: String,
     sesskey: String,
+    login_ticket: String,
 }
 
 impl Player {
@@ -892,7 +1230,28 @@ impl Player {
             client,
             profile_id: login["profileid"].clone(),
             sesskey: login["sesskey"].clone(),
+            login_ticket: login["lt"].clone(),
         }
+    }
+
+    /// Comes back to the login on a new connection to `server`, as the port
+    /// does when the one it has breaks off. Whether the server has it.
+    async fn resume(&mut self, server: &Server) -> bool {
+        self.client = Client::connect(server.gpcm).await;
+        self.client
+            .resume(&self.profile_id, &self.login_ticket)
+            .await
+    }
+
+    /// A report of the first match's start, from this player's game.
+    fn start_report(&self) -> String {
+        serde_json::json!({
+            "profile_id": self.profile_id.parse::<i32>().unwrap(), "release": "R4QE",
+            "event": "start", "series": 1_792_000_000_i64, "mode": "friends", "best_of": 1,
+            "side": "home", "mii": "Mario", "opponent_mii": "Luigi",
+            "captains": {"home": "mario", "away": "luigi"},
+        })
+        .to_string()
     }
 
     async fn status(&mut self, status: u8, locstring: &str) {
@@ -995,6 +1354,25 @@ impl Client {
         );
         assert_eq!(reply["proof"], proof);
         reply
+    }
+
+    /// Whether the server lets this connection, of no login yet, go on with
+    /// the login that got `login_ticket`.
+    async fn resume(&mut self, profile_id: &str, login_ticket: &str) -> bool {
+        self.send(&format!(
+            r"\resume\\profileid\{profile_id}\lt\{login_ticket}\id\1\final\"
+        ))
+        .await;
+        let reply = self.receive().await;
+        assert_eq!(reply["id"], "1", "{reply:?}");
+        match reply["resume"].as_str() {
+            "1" => true,
+            "0" => {
+                assert!(self.closed().await);
+                false
+            }
+            _ => panic!("{reply:?}"),
+        }
     }
 
     async fn get_profile(&mut self, profile_id: &str) -> HashMap<String, String> {

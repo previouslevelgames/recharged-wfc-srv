@@ -46,7 +46,10 @@ mod social;
 mod stats;
 pub(crate) mod tournaments;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Form, Json, Router,
@@ -123,16 +126,38 @@ struct ProfilesState {
     ranked_tickets: ranked_ticket::TicketKey,
     /// The parties of two and local players 2, in memory.
     parties: Arc<parties::Parties>,
+    /// Until then no set ends because a player was not heard from: nobody was
+    /// while the server was gone ([`SWEEP_AFTER_START`]).
+    unheard_until: Option<Instant>,
 }
 
+/// How long after a restart the players' requests may take to come again
+/// (docs/install.md, "Updates and restarts"): Recharged's every 20 seconds,
+/// and those of a game whose try just failed later still.
+const SWEEP_AFTER_START: Duration = Duration::from_secs(2 * 60);
+
+/// `ranked_key` signs the RANKED tickets unless the configuration has a key.
+/// `restarted`: the server may have been gone just now, not new.
 pub(crate) fn router(
     pool: PgPool,
     gpcm: Arc<Gpcm>,
     pairings: Arc<Pairings>,
     countries: Arc<countries::Countries>,
-    config: Config,
+    mut config: Config,
+    ranked_key: [u8; 32],
+    restarted: bool,
 ) -> Router {
-    router_with(pool, gpcm, pairings, countries, config, Arc::default())
+    config.ranked_ticket_key.get_or_insert(ranked_key);
+    let unheard_until = restarted.then(|| Instant::now() + SWEEP_AFTER_START);
+    router_with(
+        pool,
+        gpcm,
+        pairings,
+        countries,
+        config,
+        Arc::default(),
+        unheard_until,
+    )
 }
 
 /// [`router`] with `parties`, which the tests keep a hand on.
@@ -143,6 +168,7 @@ fn router_with(
     countries: Arc<countries::Countries>,
     config: Config,
     parties: Arc<parties::Parties>,
+    unheard_until: Option<Instant>,
 ) -> Router {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -155,10 +181,7 @@ fn router_with(
     let page = label_page(PAGE, config.label.as_deref());
     let ranked_tickets = match &config.ranked_ticket_key {
         Some(seed) => ranked_ticket::TicketKey::from_seed(seed),
-        None => {
-            warn!(target: "profiles", "RANKED_TICKET_KEY is not set: RANKED tickets are signed by a key of this run, which a restart changes");
-            ranked_ticket::TicketKey::for_this_run()
-        }
+        None => ranked_ticket::TicketKey::for_this_run(),
     };
     info!(target: "profiles", public_key = %ranked_ticket::hex(&ranked_tickets.public_key()), "RANKED tickets signed");
     let state = Arc::new(ProfilesState {
@@ -176,6 +199,7 @@ fn router_with(
         page,
         ranked_tickets,
         parties,
+        unheard_until,
     });
     let mut router = Router::new()
         .route("/api/v1/server", get(server))

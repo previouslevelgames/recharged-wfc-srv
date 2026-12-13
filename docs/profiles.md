@@ -1317,7 +1317,8 @@ nobody and nobody's lists it. The games go on saying it while they play the
 set; `matches.home_game_ready_at` and `away_game_ready_at` keep the last time
 each did (`home_partner_game_ready_at` and `away_partner_game_ready_at` the
 partners'), even when the answer was a 409 (such as a WFC login the server
-lost in a restart, while the match goes on).
+lost while the match goes on). For two minutes after a start of the server no
+set ends because someone was not heard from: nobody was while it was gone.
 
 While a game is ready, RANKED in WFC Central works differently for it
 ([login.md](login.md), "Server browser"): its search lists nobody until all
@@ -1367,9 +1368,8 @@ missing: the answer has no ticket then, and the game asks again. When the site
 fails before it answered, the ELO counts as none until it answers, so that
 RANKED goes on while the site is down. A player without Discord has no ELO: a
 ticket with -1. `RANKED_TICKET_KEY` holds the
-key's seed; the log says its public key at start. Without it each run makes
-its own key, and the tickets signed before a restart stop agreeing with the
-ones after it until the games ask again.
+key's seed; the log says its public key at start. Without it the server makes a
+key once and keeps it in the database.
 
 ### Results
 

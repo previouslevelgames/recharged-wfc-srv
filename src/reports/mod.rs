@@ -44,7 +44,7 @@ use crate::{
     streams::{self, Holder, NoSeat, Refused, Seat, Sender, Streams, Watched},
 };
 use report::{Event, Report};
-pub(crate) use store::{join_split, left, settle_idle, sides};
+pub(crate) use store::{back, join_split, keep_settled, left, settle_idle, sides};
 
 /// A report is a few hundred bytes.
 const MAX_BODY: usize = 16 * 1024;

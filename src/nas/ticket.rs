@@ -38,13 +38,14 @@ pub struct Ticket {
 
 #[derive(Debug, PartialEq)]
 pub enum TicketError {
-    /// Not a token of this server process: forged, garbled, or from before a
-    /// restart.
+    /// Not a token of this server's key: forged or garbled.
     Invalid,
     Expired,
 }
 
-/// Issues and checks tokens with a key of this process.
+/// Issues and checks tokens with the server's key ([`crate::runs::key`]), so
+/// that a login under way goes on across a restart; a server started without
+/// one, as in tests, makes its own.
 pub struct Tickets {
     key: [u8; 32],
 }
@@ -58,6 +59,10 @@ impl Default for Tickets {
 }
 
 impl Tickets {
+    pub fn with_key(key: [u8; 32]) -> Self {
+        Self { key }
+    }
+
     pub fn issue(&self, ticket: &Ticket) -> String {
         self.issue_at(ticket, OffsetDateTime::now_utc().unix_timestamp())
     }
@@ -103,7 +108,7 @@ impl Tickets {
             .verify_truncated_left(tag)
             .map_err(|_| TicketError::Invalid)?;
 
-        // Signed by this process, so well-formed.
+        // Signed with the server's key, so well-formed.
         let issued = i64::from_le_bytes(payload[0..8].try_into().unwrap());
         let user_id = i64::from_le_bytes(payload[8..16].try_into().unwrap());
         let mut rest = &payload[16..];
@@ -200,14 +205,21 @@ mod tests {
     }
 
     #[test]
+    fn a_token_outlives_a_restart_with_the_server_s_key() {
+        let key = rand::random();
+        let token = Tickets::with_key(key).issue_at(&ticket(), NOW);
+        assert_eq!(Tickets::with_key(key).redeem_at(&token, NOW), Ok(ticket()));
+    }
+
+    #[test]
     fn other_tokens_are_invalid() {
         let tickets = Tickets::default();
         let token = tickets.issue_at(&ticket(), NOW);
-        let restarted = Tickets::default();
+        let another = Tickets::default();
         let mut tampered = token.clone().into_bytes();
         tampered[10] = if tampered[10] == b'A' { b'B' } else { b'A' };
         for token in [
-            restarted.issue_at(&ticket(), NOW),
+            another.issue_at(&ticket(), NOW),
             String::from_utf8(tampered).unwrap(),
             token[3..].to_owned(),
             "NDS".to_owned(),

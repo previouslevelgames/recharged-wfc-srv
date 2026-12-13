@@ -2,6 +2,8 @@
 //! games it carried, why, how long and how much, and the profiles that
 //! played. The relay hands each start and end to a [`Recorder`], whose task
 //! ([`run`]) writes them, so NAT negotiation never waits for the database.
+//! A server that starts takes over the matches the one before it relayed
+//! ([`take_over`]).
 //! `/admin` shows them on the Matches page, a match's page and a player's
 //! page. Rows go after [`KEPT_DAYS`].
 
@@ -16,6 +18,7 @@ use tracing::warn;
 use crate::{
     online,
     relay::{End, Reason},
+    runs::Run,
 };
 
 /// The days a relayed match is kept.
@@ -29,9 +32,15 @@ pub(crate) enum Record {
         reason: Reason,
         /// The games' public addresses, by client index.
         games: [SocketAddr; 2],
+        /// Its pair port; none: the shared port.
+        port: Option<u16>,
         profiles: [Option<i32>; 2],
         at: OffsetDateTime,
     },
+    /// A match of the run before, relayed on: its row.
+    TakenOver { cookie: u32, relay_id: i64 },
+    /// A game's router gave it another address: the games' now.
+    Moved { cookie: u32, games: [SocketAddr; 2] },
     Ended {
         cookie: u32,
         why: End,
@@ -58,11 +67,63 @@ impl Recorder {
     }
 }
 
-/// Writes the `records` until every [`Recorder`] is gone. First it ends this
-/// server's matches a run before left open, and lets the old ones go.
-pub(crate) async fn run(pool: PgPool, mut records: mpsc::UnboundedReceiver<Record>) {
+/// What a match is relayed for, beside its games: the run of the server, and
+/// the address the games know its relay by.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Here {
+    pub run: Option<Run>,
+    pub address: Option<String>,
+}
+
+/// A match of the run before this one, as the relay goes on with it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stored {
+    pub relay_id: i64,
+    pub cookie: u32,
+    pub games: [SocketAddr; 2],
+    pub port: Option<u16>,
+}
+
+/// The matches relayed when a run that is gone went, within the hour, by this
+/// relay: at the same address. They are `here`'s now.
+pub(crate) async fn take_over(pool: &PgPool, here: &Here) -> Result<Vec<Stored>, sqlx::Error> {
+    let (Some(run), Some(address)) = (here.run, &here.address) else {
+        return Ok(Vec::new());
+    };
+    let rows = sqlx::query!(
+        "UPDATE relay_sessions s SET run_id = $1
+         FROM server_runs r
+         WHERE s.run_id = r.run_id AND s.ended_at IS NULL AND s.relay_address = $2
+           AND r.run_id <> $1 AND r.heartbeat_at > now() - interval '1 hour'
+           AND (r.stopped_at IS NOT NULL OR r.heartbeat_at < now() - interval '30 seconds')
+         RETURNING s.relay_id, s.cookie, s.first_address, s.second_address, s.port",
+        run.0,
+        address,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(Stored {
+                relay_id: row.relay_id,
+                cookie: u32::from_str_radix(&row.cookie, 16).ok()?,
+                games: [
+                    row.first_address.parse().ok()?,
+                    row.second_address.parse().ok()?,
+                ],
+                port: row.port.and_then(|port| port.try_into().ok()),
+            })
+        })
+        .collect())
+}
+
+/// Writes the `records` until every [`Recorder`] is gone. First it ends the
+/// matches this server relayed before and goes on with no longer, and lets
+/// the old ones go.
+pub(crate) async fn run(pool: PgPool, here: Here, mut records: mpsc::UnboundedReceiver<Record>) {
     let server = online::server();
-    if let Err(error) = settle(&pool, server).await {
+    if let Err(error) = settle(&pool, server, &here).await {
         warn!(target: "natneg", %error, "relayed matches not settled");
     }
     // This run's matches in the database, by cookie, until they end.
@@ -73,9 +134,10 @@ pub(crate) async fn run(pool: PgPool, mut records: mpsc::UnboundedReceiver<Recor
                 cookie,
                 reason,
                 games,
+                port,
                 profiles,
                 at,
-            } => match open(&pool, server, cookie, reason, games, profiles, at).await {
+            } => match open(&pool, &here, cookie, reason, games, port, profiles, at).await {
                 Ok(relay_id) => {
                     stored.insert(cookie, relay_id);
                 }
@@ -83,6 +145,17 @@ pub(crate) async fn run(pool: PgPool, mut records: mpsc::UnboundedReceiver<Recor
                     warn!(target: "natneg", cookie = format!("{cookie:08x}"), %error, "relayed match not stored");
                 }
             },
+            Record::TakenOver { cookie, relay_id } => {
+                stored.insert(cookie, relay_id);
+            }
+            Record::Moved { cookie, games } => {
+                let Some(&relay_id) = stored.get(&cookie) else {
+                    continue;
+                };
+                if let Err(error) = moved(&pool, relay_id, games).await {
+                    warn!(target: "natneg", cookie = format!("{cookie:08x}"), %error, "relayed game's address not stored");
+                }
+            }
             Record::Ended {
                 cookie,
                 why,
@@ -101,13 +174,19 @@ pub(crate) async fn run(pool: PgPool, mut records: mpsc::UnboundedReceiver<Recor
     }
 }
 
-/// Ends `server`'s matches still open, which the relay forgot when the
-/// server stopped, and drops those older than [`KEPT_DAYS`].
-async fn settle(pool: &PgPool, server: &str) -> Result<(), sqlx::Error> {
+/// Ends the matches still open that `server`'s runs before left and `here`
+/// did not take over ([`take_over`] first), or that a run gone for an hour
+/// did, and drops those older than [`KEPT_DAYS`].
+async fn settle(pool: &PgPool, server: &str, here: &Here) -> Result<(), sqlx::Error> {
     sqlx::query!(
-        "UPDATE relay_sessions SET ended_at = now(), ended_why = 'restart'
-         WHERE server = $1 AND ended_at IS NULL",
+        "UPDATE relay_sessions s SET ended_at = now(), ended_why = 'restart'
+         WHERE s.ended_at IS NULL
+           AND (s.run_id IS NULL AND s.server = $1
+                OR EXISTS (SELECT 1 FROM server_runs r
+                           WHERE r.run_id = s.run_id AND r.run_id IS DISTINCT FROM $2
+                             AND (r.server = $1 OR r.heartbeat_at < now() - interval '1 hour')))",
         server,
+        here.run.map(|run| run.0),
     )
     .execute(pool)
     .await?;
@@ -122,12 +201,14 @@ async fn settle(pool: &PgPool, server: &str) -> Result<(), sqlx::Error> {
 
 /// Stores a relayed match's start, a profile only if it exists, and lets
 /// the oldest go. Its `relay_id`.
+#[allow(clippy::too_many_arguments)]
 async fn open(
     pool: &PgPool,
-    server: &str,
+    here: &Here,
     cookie: u32,
     reason: Reason,
     games: [SocketAddr; 2],
+    port: Option<u16>,
     profiles: [Option<i32>; 2],
     at: OffsetDateTime,
 ) -> Result<i64, sqlx::Error> {
@@ -140,12 +221,13 @@ async fn open(
     .await?;
     let relay_id = sqlx::query_scalar!(
         "INSERT INTO relay_sessions (server, cookie, reason, first_address, second_address,
-                                     first_profile, second_profile, started_at)
+                                     first_profile, second_profile, started_at, run_id,
+                                     relay_address, port)
          VALUES ($1, $2, $3, $4, $5,
                  (SELECT profile_id FROM profiles WHERE profile_id = $6),
-                 (SELECT profile_id FROM profiles WHERE profile_id = $7), $8)
+                 (SELECT profile_id FROM profiles WHERE profile_id = $7), $8, $9, $10, $11)
          RETURNING relay_id",
-        server,
+        online::server(),
         format!("{cookie:08x}"),
         reason.code(),
         games[0].to_string(),
@@ -153,11 +235,26 @@ async fn open(
         profiles[0],
         profiles[1],
         at,
+        here.run.map(|run| run.0),
+        here.address,
+        port.map(i32::from),
     )
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(relay_id)
+}
+
+async fn moved(pool: &PgPool, relay_id: i64, games: [SocketAddr; 2]) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE relay_sessions SET first_address = $2, second_address = $3 WHERE relay_id = $1",
+        relay_id,
+        games[0].to_string(),
+        games[1].to_string(),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn end(
@@ -381,7 +478,7 @@ pub(crate) mod tests {
             recorder.send(record);
         }
         drop(recorder);
-        run(pool.clone(), receiver).await;
+        run(pool.clone(), Here::default(), receiver).await;
     }
 
     pub fn opened(cookie: u32, profiles: [Option<i32>; 2], at: OffsetDateTime) -> Record {
@@ -389,9 +486,92 @@ pub(crate) mod tests {
             cookie,
             reason: Reason::NewPort,
             games: [address("203.0.113.7:21982"), address("198.51.100.9:65116")],
+            port: None,
             profiles,
             at,
         }
+    }
+
+    async fn write_at(pool: &PgPool, here: &Here, records: Vec<Record>) {
+        let (recorder, receiver) = Recorder::new();
+        for record in records {
+            recorder.send(record);
+        }
+        drop(recorder);
+        run(pool.clone(), here.clone(), receiver).await;
+    }
+
+    #[sqlx::test]
+    async fn the_next_run_goes_on_with_the_relayed_matches(pool: PgPool) {
+        let here = async |address: &str| Here {
+            run: Some(Run::begin(&pool).await.unwrap()),
+            address: Some(address.to_owned()),
+        };
+        let before = here("203.0.113.1").await;
+        assert_eq!(take_over(&pool, &before).await.unwrap(), []);
+        let now = OffsetDateTime::now_utc();
+        let moved = [address("203.0.113.7:30000"), address("198.51.100.9:65116")];
+        write_at(
+            &pool,
+            &before,
+            vec![
+                opened(1, [None, None], now),
+                opened(2, [None, None], now),
+                Record::Moved {
+                    cookie: 2,
+                    games: moved,
+                },
+                Record::Ended {
+                    cookie: 1,
+                    why: End::Idle,
+                    at: now,
+                    packets: 1,
+                    bytes: 1,
+                },
+            ],
+        )
+        .await;
+
+        // A relay at another address: the games do not send to it.
+        let elsewhere = here("203.0.113.99").await;
+        assert_eq!(take_over(&pool, &elsewhere).await.unwrap(), []);
+        let after = here("203.0.113.1").await;
+        let matches = take_over(&pool, &after).await.unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!((matches[0].cookie, matches[0].games), (2, moved));
+        assert_eq!(take_over(&pool, &after).await.unwrap(), [], "once");
+
+        // Its row goes on, to the end.
+        let relay_id = matches[0].relay_id;
+        let ended_why = async || -> Option<String> {
+            sqlx::query_scalar("SELECT ended_why FROM relay_sessions WHERE relay_id = $1")
+                .bind(relay_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let taken_over = || Record::TakenOver {
+            cookie: 2,
+            relay_id,
+        };
+        write_at(&pool, &after, vec![taken_over()]).await;
+        assert_eq!(ended_why().await, None);
+        write_at(
+            &pool,
+            &after,
+            vec![
+                taken_over(),
+                Record::Ended {
+                    cookie: 2,
+                    why: End::Idle,
+                    at: now,
+                    packets: 5,
+                    bytes: 5,
+                },
+            ],
+        )
+        .await;
+        assert_eq!(ended_why().await.as_deref(), Some("idle"));
     }
 
     #[sqlx::test]

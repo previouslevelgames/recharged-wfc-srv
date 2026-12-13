@@ -50,6 +50,7 @@ impl World {
             Arc::default(),
             config,
             parties.clone(),
+            None,
         );
         Self {
             app,

@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.match_id, gone.at AS \"gone_at?\"\n           FROM online_matches m\n           LEFT JOIN LATERAL (\n               SELECT max(s.left_at) AS at FROM online_match_sides s\n               WHERE s.match_id = m.match_id\n               HAVING bool_and(s.ended_at IS NOT NULL\n                               OR coalesce(s.left_at < now() - interval '5 minutes', false))\n                  AND max(s.left_at) IS NOT NULL\n           ) gone ON true\n           WHERE m.state = 'in_progress'\n             AND (m.last_report_at < now() - interval '30 minutes'\n                  OR gone.at IS NOT NULL AND m.last_report_at < now() - interval '5 minutes')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "gone_at?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "eb5738d5389acce384725de264680591bf634205d1cb4ea06dab5fe4d89dacce"
+}

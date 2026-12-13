@@ -1,14 +1,18 @@
 //! Where reports go (docs/reports.md, "Pairing" and "States"). A game's
 //! series is its side of a match: the first report of the series opens the
 //! side, in the match the other game opened or in a new one. After every
-//! report, and once nothing came for 30 minutes, the match's state is worked
+//! report, and once nobody plays it any longer, the match's state is worked
 //! out again from both sides.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
-use tracing::info;
+use tokio::time::MissedTickBehavior;
+use tracing::{info, warn};
 
 use super::{
     outcome::{self, Reporter, View},
@@ -62,7 +66,7 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
         )
         .execute(&mut *tx)
         .await?;
-        let state = settle(&mut tx, match_id, false).await?;
+        let state = settle(&mut tx, match_id, None).await?;
         tx.commit().await?;
         return Ok(Recorded {
             match_id,
@@ -178,7 +182,7 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
     )
     .execute(&mut *tx)
     .await?;
-    let state = settle(&mut tx, match_id, false).await?;
+    let state = settle(&mut tx, match_id, None).await?;
     tx.commit().await?;
     Ok(Recorded {
         match_id,
@@ -189,20 +193,42 @@ pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Record
 }
 
 /// Notes that `profile_id`'s GPCM login ended, `how` (`logout`, `closed`,
-/// `lost` or `replaced`): its sides without an end that reported within 30
-/// minutes left WFC, whatever the other side did. Their reports can no
-/// longer come from that login. Returns their matches.
-pub async fn left(pool: &PgPool, profile_id: i32, how: &str) -> Result<Vec<i64>, sqlx::Error> {
+/// `lost`, `replaced`, `banned`, or `restart`: the server restarted and the
+/// game did not come back), now or `at` a time before: its sides without an
+/// end that reported within 30 minutes left WFC, whatever the other side did.
+/// Their reports can no longer come from that login. Returns their matches.
+pub async fn left(
+    pool: &PgPool,
+    profile_id: i32,
+    how: &str,
+    at: Option<OffsetDateTime>,
+) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query_scalar!(
-        "UPDATE online_match_sides SET left_at = now(), left_how = $2
+        "UPDATE online_match_sides SET left_at = coalesce($3, now()), left_how = $2
          WHERE profile_id = $1 AND ended_at IS NULL AND left_at IS NULL
            AND last_report_at > now() - interval '30 minutes'
          RETURNING match_id",
         profile_id,
         how,
+        at,
     )
     .fetch_all(pool)
     .await
+}
+
+/// `profile_id`'s game came back to its GPCM login after its connection broke
+/// off: the sides [`left`] then noted did not leave.
+pub async fn back(pool: &PgPool, profile_id: i32) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE online_match_sides SET left_at = NULL, left_how = NULL
+         WHERE profile_id = $1 AND ended_at IS NULL
+           AND left_how IN ('closed', 'lost', 'restart')
+           AND left_at > now() - interval '10 minutes'",
+        profile_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Counts a refused report of `profile_id`, `kind` (`elsewhere` or
@@ -231,19 +257,14 @@ pub async fn refused(
     Ok(())
 }
 
-/// Settles the matches that heard nothing for 30 minutes: finished if
-/// their games decide them, else abandoned. The pages that show matches call
-/// it first; a report does it too.
+/// Settles the matches nobody plays any longer: those that heard nothing for
+/// 30 minutes, and those whose every side ended or left WFC 5 minutes ago,
+/// which can report no more. Finished if their games decide them, else
+/// abandoned. Once a minute ([`keep_settled`]), with every report, and before
+/// the pages that show matches.
 pub async fn settle_idle(pool: &PgPool) -> Result<usize, sqlx::Error> {
     // Most calls find none, and then need not wait for a report.
-    let any = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM online_matches
-                          WHERE state = 'in_progress'
-                            AND last_report_at < now() - interval '30 minutes') AS "any!""#
-    )
-    .fetch_one(pool)
-    .await?;
-    if !any {
+    if idle(pool).await?.is_empty() {
         return Ok(0);
     }
     let mut tx = pool.begin().await?;
@@ -251,6 +272,44 @@ pub async fn settle_idle(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let settled = settle_idle_in(&mut tx).await?;
     tx.commit().await?;
     Ok(settled)
+}
+
+/// Settles the matches nobody plays any longer ([`settle_idle`]) once a
+/// minute, for as long as the server runs.
+pub async fn keep_settled(pool: PgPool) -> std::io::Result<()> {
+    let mut every = tokio::time::interval(Duration::from_secs(60));
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        if let Err(error) = settle_idle(&pool).await {
+            warn!(target: "reports", %error, "quiet matches not settled");
+        }
+    }
+}
+
+/// The matches in progress nobody plays any longer, and whether each was
+/// left by every side ([`Idle::Left`]).
+async fn idle(executor: impl sqlx::PgExecutor<'_>) -> Result<Vec<(i64, Idle)>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT m.match_id, gone.at AS "gone_at?"
+           FROM online_matches m
+           LEFT JOIN LATERAL (
+               SELECT max(s.left_at) AS at FROM online_match_sides s
+               WHERE s.match_id = m.match_id
+               HAVING bool_and(s.ended_at IS NOT NULL
+                               OR coalesce(s.left_at < now() - interval '5 minutes', false))
+                  AND max(s.left_at) IS NOT NULL
+           ) gone ON true
+           WHERE m.state = 'in_progress'
+             AND (m.last_report_at < now() - interval '30 minutes'
+                  OR gone.at IS NOT NULL AND m.last_report_at < now() - interval '5 minutes')"#,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.match_id, row.gone_at.map_or(Idle::Quiet, Idle::Left)))
+        .collect())
 }
 
 /// One report or settling at a time: the two games' starts come together,
@@ -263,15 +322,15 @@ async fn lock(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
 }
 
 async fn settle_idle_in(conn: &mut PgConnection) -> Result<usize, sqlx::Error> {
-    let idle = sqlx::query_scalar!(
-        "SELECT match_id FROM online_matches
-         WHERE state = 'in_progress' AND last_report_at < now() - interval '30 minutes'",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    for &match_id in &idle {
-        let state = settle(conn, match_id, true).await?;
-        info!(target: "reports", match_id, state, "nothing came for 30 minutes");
+    let idle = idle(&mut *conn).await?;
+    for &(match_id, why) in &idle {
+        let state = settle(conn, match_id, Some(why)).await?;
+        match why {
+            Idle::Quiet => {
+                info!(target: "reports", match_id, state, "nothing came for 30 minutes");
+            }
+            Idle::Left(_) => info!(target: "reports", match_id, state, "every side left WFC"),
+        }
     }
     Ok(idle.len())
 }
@@ -504,7 +563,12 @@ pub async fn join_split(pool: &PgPool) -> Result<(usize, Vec<String>), sqlx::Err
         super::dossiers::compare_waiting(&mut tx, kept).await?;
         // A match over is worked out as the idle settling did; one still
         // played as after a report.
-        let state = settle(&mut tx, kept, !(playing || span.playing)).await?;
+        let state = settle(
+            &mut tx,
+            kept,
+            (!(playing || span.playing)).then_some(Idle::Quiet),
+        )
+        .await?;
         info!(target: "reports", match_id = kept, joined = other, state, "split sides joined");
         joined += 1;
     }
@@ -512,13 +576,22 @@ pub async fn join_split(pool: &PgPool) -> Result<(usize, Vec<String>), sqlx::Err
     Ok((joined, dropped))
 }
 
+/// Why a match is settled without a report.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Idle {
+    /// Nothing came for 30 minutes.
+    Quiet,
+    /// Every side ended or left WFC, the last to leave then.
+    Left(OffsetDateTime),
+}
+
 /// Works the match's state out again from its sides, and keeps it: after a
-/// report, or `idle` once nothing came for 30 minutes. An idle match ended
-/// with its last report, or 30 minutes later when abandoned.
+/// report, or once it is `idle`. An idle match ended with its last report;
+/// when abandoned, 30 minutes later or as its last side left.
 async fn settle(
     conn: &mut PgConnection,
     match_id: i64,
-    idle: bool,
+    idle: Option<Idle>,
 ) -> Result<&'static str, sqlx::Error> {
     let best_of = sqlx::query_scalar!(
         "SELECT best_of FROM online_matches WHERE match_id = $1",
@@ -530,7 +603,11 @@ async fn settle(
         .await?
         .remove(&match_id)
         .unwrap_or_default();
-    let outcome = outcome::settle(&sides, best_of, idle);
+    let outcome = outcome::settle(&sides, best_of, idle.is_some());
+    let left_at = match idle {
+        Some(Idle::Left(at)) => Some(at),
+        _ => None,
+    };
     // The forfeit that decided it: its profile and when its end came.
     let forfeit = outcome
         .forfeited
@@ -542,6 +619,8 @@ async fn settle(
              away_mii = $7, home_captain = $8, away_captain = $9,
              last_report_at = CASE WHEN $10 THEN last_report_at ELSE now() END,
              ended_at = CASE WHEN $2 = 'in_progress' THEN NULL
+                             WHEN $10 AND $2 = 'abandoned' AND $13::timestamptz IS NOT NULL
+                             THEN GREATEST($13, last_report_at)
                              WHEN $10 AND $2 = 'abandoned' THEN last_report_at + interval '30 minutes'
                              WHEN $10 THEN last_report_at
                              ELSE coalesce(ended_at, now()) END,
@@ -556,9 +635,10 @@ async fn settle(
         outcome.miis.away,
         outcome.captains.home,
         outcome.captains.away,
-        idle,
+        idle.is_some(),
         forfeit.map(|(profile_id, _)| profile_id),
         forfeit.and_then(|(_, at)| at),
+        left_at,
     )
     .execute(conn)
     .await?;
@@ -846,16 +926,16 @@ mod tests {
         send(&pool, &end(pair.sam(), "abandoned")).await;
 
         assert_eq!(
-            left(&pool, pair.anosch, "closed").await.unwrap(),
+            left(&pool, pair.anosch, "closed", None).await.unwrap(),
             [open.match_id]
         );
         assert_eq!(
-            left(&pool, pair.anosch, "lost").await.unwrap(),
+            left(&pool, pair.anosch, "lost", None).await.unwrap(),
             [] as [i64; 0],
             "once"
         );
         assert_eq!(
-            left(&pool, pair.sam, "logout").await.unwrap(),
+            left(&pool, pair.sam, "logout", None).await.unwrap(),
             [] as [i64; 0],
             "Sam had ended"
         );
@@ -866,6 +946,90 @@ mod tests {
         assert!(anosch.left_at.is_some());
         assert_eq!(anosch.left_how.as_deref(), Some("closed"));
         assert!(sides.away.unwrap().left_at.is_none());
+    }
+
+    #[sqlx::test]
+    async fn a_game_that_came_back_did_not_leave(pool: PgPool) {
+        let pair = Pair::new(&pool).await;
+        let open = send(&pool, &pair.anosch()).await;
+        send(&pool, &pair.sam()).await;
+        left(&pool, pair.anosch, "lost", None).await.unwrap();
+        left(&pool, pair.sam, "logout", None).await.unwrap();
+        for profile_id in [pair.anosch, pair.sam] {
+            back(&pool, profile_id).await.unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        let sides = sides(&mut conn, &[open.match_id]).await.unwrap()[&open.match_id].clone();
+        let anosch = sides.home.unwrap();
+        assert_eq!((anosch.left_at, anosch.left_how), (None, None));
+        assert_eq!(
+            sides.away.unwrap().left_how.as_deref(),
+            Some("logout"),
+            "logged out for good"
+        );
+    }
+
+    /// Both games left `pair`'s match, `minutes` ago.
+    async fn both_left(pool: &PgPool, pair: &Pair, minutes: i64) -> OffsetDateTime {
+        let at = OffsetDateTime::now_utc() - time::Duration::minutes(minutes);
+        for profile_id in [pair.anosch, pair.sam] {
+            let matches = left(pool, profile_id, "restart", Some(at)).await.unwrap();
+            assert_eq!(matches.len(), 1);
+        }
+        at
+    }
+
+    #[sqlx::test]
+    async fn a_match_both_games_left_is_over_after_5_minutes(pool: PgPool) {
+        let pair = Pair::new(&pool).await;
+        let opened = send(&pool, &pair.anosch()).await;
+        send(&pool, &pair.sam()).await;
+        for body in [pair.anosch(), pair.sam()] {
+            send(&pool, &game(body, 1, 1, 0)).await;
+        }
+        let at = both_left(&pool, &pair, 6).await;
+        assert_eq!(settle_idle(&pool).await.unwrap(), 0, "a report just came");
+        quiet(&pool, opened.match_id, 7.0).await;
+        assert_eq!(settle_idle(&pool).await.unwrap(), 1);
+        assert_eq!(state(&pool, opened.match_id).await.0, "abandoned");
+        let ended: OffsetDateTime =
+            sqlx::query_scalar("SELECT ended_at FROM online_matches WHERE match_id = $1")
+                .bind(opened.match_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            (ended - at).abs() < time::Duration::seconds(1),
+            "when they left, not 30 minutes later: {ended} {at}"
+        );
+        assert_eq!(settle_idle(&pool).await.unwrap(), 0);
+    }
+
+    #[sqlx::test]
+    async fn a_match_one_game_left_takes_the_other_s_reports(pool: PgPool) {
+        let pair = Pair::new(&pool).await;
+        let opened = send(&pool, &pair.anosch()).await;
+        send(&pool, &pair.sam()).await;
+        let at = OffsetDateTime::now_utc() - time::Duration::minutes(10);
+        left(&pool, pair.anosch, "lost", Some(at)).await.unwrap();
+        quiet(&pool, opened.match_id, 20.0).await;
+        assert_eq!(settle_idle(&pool).await.unwrap(), 0);
+        // The other ended too, but its end alone does not settle the match:
+        // nobody is left whose reports would.
+        send(&pool, &end(pair.sam(), "decided")).await;
+        assert_eq!(state(&pool, opened.match_id).await.0, "in_progress");
+        quiet(&pool, opened.match_id, 20.0).await;
+        assert_eq!(settle_idle(&pool).await.unwrap(), 1);
+    }
+
+    #[sqlx::test]
+    async fn both_games_may_leave_a_match_for_a_moment(pool: PgPool) {
+        let pair = Pair::new(&pool).await;
+        let opened = send(&pool, &pair.anosch()).await;
+        send(&pool, &pair.sam()).await;
+        both_left(&pool, &pair, 4).await;
+        quiet(&pool, opened.match_id, 20.0).await;
+        assert_eq!(settle_idle(&pool).await.unwrap(), 0);
     }
 
     #[sqlx::test]

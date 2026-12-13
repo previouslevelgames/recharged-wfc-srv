@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE logins SET ended_at = now()\n         WHERE profile_id = $1 AND ticket = $2 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b2388a19c9d90e9c15b650256273b1f2f4b9ddb370f5b361cf1039d97f6cc8d"
+}

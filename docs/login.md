@@ -85,9 +85,9 @@ has at most three digits.
 userid this server did not make registers it: a console keeps its userid.
 
 **The token** carries the login (userid, gsbrcd, challenge, Mii name and the
-address the request came from) signed with HMAC-SHA256 under a key of the
-process, so the server keeps nothing. It stays good for 10 minutes and can be
-used more than once (step 5); a restart invalidates it. GPCM keeps the NAS
+address the request came from) signed with HMAC-SHA256 under a key the server
+made once (`server_keys`), so it keeps no token. It stays good for 10 minutes,
+across a restart too, and can be used more than once (step 5). GPCM keeps the NAS
 address with the login: gamestats2 and the reports take the login's requests
 from it as well as from GPCM's ([gamestats2.md](gamestats2.md#trust)), since
 some networks send the game's HTTP out by another address. The log line
@@ -134,6 +134,7 @@ probes, or after 90 seconds of a message without ack (Linux).
 | `updatepro` | none; `firstname` and `lastname` are stored |
 | `status` | none; `locstring` is kept for `getprofile`, and mutual friends get the status ([below](#mutual-friends)) |
 | `ka` | `\ka\\final\` |
+| `resume` | `\resume\1\` or `\resume\0\`: a game comes back to its login ([below](#coming-back)) |
 | `logout` | the server closes the connection |
 | `addbuddy` | none; `newprofileid` is kept for the login ([below](#friend-requests)). Both players of a [mutual](#mutual-friends) request, and the [CPU buddy](#the-cpu-buddy), get `\bm\4\` and a status |
 | `delbuddy` | none; the request ends, and a mutual friend gets the player's offline status ([below](#mutual-friends)) |
@@ -147,13 +148,46 @@ server closes the connection:
 | `err` | When |
 |---|---|
 | 1 | a message that does not parse, or more than 16 KiB unread |
-| 2 | anything but `login`, `ka` and `logout` before logging in |
+| 2 | anything but `login`, `resume`, `ka` and `logout` before logging in |
 | 4 | the database failed |
 | 6 | another connection logged in to the profile |
 | 256 | no token, challenge or response, or a wrong `response` |
-| 266 | a token this server process did not sign |
+| 266 | a token this server did not sign |
 | 268 | a token older than 10 minutes |
 | 2561 | `getprofile` of an unknown profile |
+
+### Coming back
+
+From 1.3.36. DWC ends online play when its GPCM connection breaks off, also in
+the middle of a match that does not need the server. The port hides a short
+break from the game: it connects again and shows the login ticket (`lt`) the
+login got, after the server's greeting:
+
+```
+\resume\\profileid\<pid>\lt\<24 characters>\id\1\final\
+\resume\1\id\1\final\
+```
+
+With 1 the connection is the login's, as if it had never ended: the ticket
+stays the same, the friend requests and the last status are known, and each
+mutual friend's acceptance and status come again. The game may send its status
+again. With 0 the server closes the connection, and the game has to log in:
+there is no such login, it logged out, another login took the profile over, or
+its console is banned. A server before 1.3.36 answers with error 2 instead.
+
+The server keeps the logins in the database (`logins`), each with a SHA-256 of
+its ticket, and so knows them after a restart
+([install.md](install.md#updates-and-restarts)). A game can come back
+
+- to a login whose connection broke off, for 3 minutes. Its friends saw it
+  offline meanwhile, and a match it plays noted that it left; coming back
+  takes that back.
+- to a login of the server before the restart, for 3 minutes after the start.
+  Until then the login counts as there: its reports, replays and leaderboard
+  puts are taken, and its friends see its last status. `/admin` shows it online
+  only if it was playing.
+
+A login that came back at no server is over, and its match notes `restart`.
 
 ### Friend requests
 
@@ -166,7 +200,7 @@ buddy yet, by its profile id (`DWCi_UpdateFriendReq` in
 \addbuddy\\sesskey\<n>\newprofileid\<pid>\reason\\final\
 ```
 
-The server keeps the requests of each login in memory, up to 64, and answers
+The server keeps the requests of each login, up to 64, and answers
 none of them but mutual ones and the CPU buddy's. DWC takes any GP error, even
 one that is not fatal, as a network error and goes offline
 (`DWCi_GPErrorCallback` in `dwc_main.c`), so a bad `newprofileid` or the

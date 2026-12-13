@@ -20,7 +20,7 @@ use crate::{
     gpcm::Gpcm,
     master::Master,
     relay::{self, Mode, Reason, Relays, Taken},
-    relay_store::Recorder,
+    relay_store::{Recorder, Stored},
 };
 
 /// Every packet starts with this, then the version, the type and the cookie
@@ -137,6 +137,16 @@ impl Natneg {
             gpcm,
             relays: relay.map(|config| Relays::new(config, recorder)),
             failed: Mutex::default(),
+        }
+    }
+
+    /// Goes on with the `matches` the server relayed before it restarted.
+    pub fn relay_on(&self, matches: Vec<Stored>) {
+        if let Some(relays) = &self.relays
+            && !matches.is_empty()
+        {
+            let (all, restored) = (matches.len(), relays.restore(matches));
+            info!(target: "natneg", matches = all, restored, "relayed matches taken over");
         }
     }
 

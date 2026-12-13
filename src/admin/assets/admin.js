@@ -244,6 +244,7 @@ const LEFT_HOW = {
   lost: 'connection broke off',
   replaced: 'another login took over',
   banned: 'its console was banned',
+  restart: 'did not come back after the server restarted',
 };
 // Why the NAT relay took a pair of games (docs/install.md, "NAT relay").
 const RELAY_REASONS = {

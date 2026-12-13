@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM logins WHERE profile_id = $1 AND ticket = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b873155d0164281338bdd7615e42088cc2fa8cf2354c0282eaa535d0f615d611"
+}

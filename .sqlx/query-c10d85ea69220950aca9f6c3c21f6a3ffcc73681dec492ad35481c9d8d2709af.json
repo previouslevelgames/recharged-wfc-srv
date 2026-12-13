@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM logins l USING server_runs r\n         WHERE l.run_id = r.run_id AND l.profile_id = $1 AND l.ticket = $2\n           AND (l.run_id = $3 OR r.stopped_at IS NOT NULL\n                OR r.heartbeat_at < now() - interval '30 seconds')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c10d85ea69220950aca9f6c3c21f6a3ffcc73681dec492ad35481c9d8d2709af"
+}
