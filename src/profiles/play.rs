@@ -2,7 +2,7 @@
 //! the rule sets, proving a WFC login, who is online, and sets from the
 //! challenge through Ready to play! to the result.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     Json,
@@ -1320,8 +1320,15 @@ impl ProfilesState {
     /// Ends the sets that waited too long or lost a player, and their
     /// pairings.
     pub(super) async fn sweep(&self) -> Result<(), Response> {
-        self.pairings
-            .end_all(matches::sweep(&self.pool).await.map_err(database_error)?);
+        let ended = if self
+            .unheard_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            matches::sweep_unanswered(&self.pool).await
+        } else {
+            matches::sweep(&self.pool).await
+        };
+        self.pairings.end_all(ended.map_err(database_error)?);
         // Tournament sets go on from their matches' ends.
         self.pairings.end_all(
             super::tournaments::store::advance(&self.pool)

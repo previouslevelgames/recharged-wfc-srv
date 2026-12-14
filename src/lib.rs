@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{Json, Router, http::header, routing::get};
 use serde::Serialize;
@@ -27,6 +27,7 @@ pub mod relay;
 mod relay_store;
 pub mod replays;
 mod reports;
+mod runs;
 mod serverbrowser;
 mod streams;
 mod switches;
@@ -62,18 +63,58 @@ pub struct App {
     streams: Option<Arc<streams::Streams>>,
     /// RANKED with Discord players only, when it needs Discord.
     ranked_discord: Option<Arc<serverbrowser::DiscordGate>>,
+    /// This start of the server, which goes on where the one before stopped;
+    /// none in a server on its own, as in tests ([`App::new`]).
+    run: Option<runs::Run>,
+    keys: Keys,
+}
+
+/// The keys the server signs with: the same after a restart, or, in a server
+/// on its own, of this process.
+#[derive(Clone)]
+struct Keys {
+    nas_tokens: [u8; 32],
+    watch_tickets: [u8; 32],
+    ranked_tickets: [u8; 32],
 }
 
 impl App {
+    /// A server on its own, which forgets its logins as it stops: for tests.
     pub fn new(pool: sqlx::PgPool) -> Self {
-        let tickets = Arc::<nas::Tickets>::default();
+        let keys = Keys {
+            nas_tokens: rand::random(),
+            watch_tickets: rand::random(),
+            ranked_tickets: rand::random(),
+        };
+        Self::of_run(pool, keys, None)
+    }
+
+    /// A start of the server (docs/install.md, "Updates and restarts"): it
+    /// signs with the keys of the one before, knows its logins, whose games
+    /// come back, and goes on with the matches it relayed.
+    pub async fn start(pool: sqlx::PgPool) -> Result<Self, sqlx::Error> {
+        let keys = Keys {
+            nas_tokens: runs::key(&pool, runs::NAS_TOKENS).await?,
+            watch_tickets: runs::key(&pool, runs::WATCH_TICKETS).await?,
+            ranked_tickets: runs::key(&pool, runs::RANKED_TICKETS).await?,
+        };
+        let run = runs::Run::begin(&pool).await?;
+        let app = Self::of_run(pool, keys, Some(run));
+        app.gpcm.take_over().await?;
+        Ok(app)
+    }
+
+    fn of_run(pool: sqlx::PgPool, keys: Keys, run: Option<runs::Run>) -> Self {
+        let tickets = Arc::new(nas::Tickets::with_key(keys.nas_tokens));
         let activity = Arc::<activity::Activity>::default();
         let pairings = Arc::<pairing::Pairings>::default();
+        let mut gpcm = gpcm::Gpcm::new(pool.clone(), tickets.clone(), activity.clone())
+            .with_pairings(pairings.clone());
+        if let Some(run) = run {
+            gpcm = gpcm.keeping(run);
+        }
         Self {
-            gpcm: Arc::new(
-                gpcm::Gpcm::new(pool.clone(), tickets.clone(), activity.clone())
-                    .with_pairings(pairings.clone()),
-            ),
+            gpcm: Arc::new(gpcm),
             master: Arc::default(),
             activity,
             pairings,
@@ -82,12 +123,40 @@ impl App {
             ranked_discord: None,
             pool,
             tickets,
+            run,
+            keys,
+        }
+    }
+
+    /// Says that this start of the server is there, and looks after the
+    /// logins and matches of the one before, for as long as it runs; a server
+    /// on its own waits for good.
+    pub async fn keep_run(&self) -> std::io::Result<()> {
+        let Some(run) = self.run else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            result = run.keep(&self.pool) => result,
+            result = self.gpcm.keep_logins() => result,
+            result = reports::keep_settled(self.pool.clone()) => result,
+        }
+    }
+
+    /// The server stops: the next start takes over at once. What its
+    /// services still do until the process ends counts too.
+    pub async fn stop(&self) -> Result<(), sqlx::Error> {
+        self.gpcm.flush().await;
+        match self.run {
+            Some(run) => run.stop(&self.pool).await,
+            None => Ok(()),
         }
     }
 
     /// Keeps replays of ranked games with a top player, with `config`.
     pub fn with_replays(mut self, config: Option<replays::Config>) -> Self {
-        self.streams = config.as_ref().map(|_| Arc::default());
+        self.streams = config
+            .as_ref()
+            .map(|_| Arc::new(streams::Streams::with_key(self.keys.watch_tickets)));
         self.replays = config.map(|config| Arc::new(replays::Replays::new(config)));
         self
     }
@@ -176,6 +245,8 @@ impl App {
                 self.pairings.clone(),
                 countries,
                 config,
+                self.keys.ranked_tickets,
+                self.run.is_some(),
             ));
         }
         // One span per request; its events are at `debug` (`RUST_LOG=tower_http=debug`).
@@ -211,16 +282,40 @@ impl App {
         // Started without the relay too: it ends the matches a run with the
         // relay left open.
         let (recorder, records) = relay_store::Recorder::new();
-        tokio::spawn(relay_store::run(self.pool.clone(), records));
-        Arc::new(natneg::Natneg::new(
+        let here = relay_store::Here {
+            run: self.run,
+            address: relay.as_ref().map(|config| config.address.clone()),
+        };
+        let natneg = Arc::new(natneg::Natneg::new(
             self.activity.clone(),
             self.master.clone(),
             Some(self.gpcm.clone()),
             relay,
             Some(recorder),
-        ))
-        .serve(socket)
-        .await
+        ));
+        self.relay_on(&natneg, &here).await;
+        tokio::spawn(relay_store::run(self.pool.clone(), here.clone(), records));
+        tokio::select! {
+            result = natneg.clone().serve(socket) => result,
+            never = async {
+                // A server that was killed is gone half a minute later only.
+                for _ in 0..12 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    self.relay_on(&natneg, &here).await;
+                }
+                std::future::pending().await
+            } => never,
+        }
+    }
+
+    /// Goes on with the matches the server relayed before it restarted.
+    async fn relay_on(&self, natneg: &natneg::Natneg, here: &relay_store::Here) {
+        match relay_store::take_over(&self.pool, here).await {
+            Ok(matches) => natneg.relay_on(matches),
+            Err(error) => {
+                tracing::warn!(target: "natneg", %error, "relayed matches not taken over");
+            }
+        }
     }
 
     /// The QR2 master server on `socket` (UDP 27900).

@@ -113,8 +113,11 @@ sides has no end yet (within 30 minutes of its last report) left WFC in the
 middle of the match: its reports can no longer come. The side keeps when and
 how: `logout` (the game left online play), `closed` (the connection was
 closed without a logout: the game was closed or crashed), `lost` (it broke
-off), `replaced` (another login of the profile took over) or `banned` (an
-admin banned its console). A connection
+off), `replaced` (another login of the profile took over), `banned` (an
+admin banned its console) or `restart` (the server restarted, and the game did
+not come back within 3 minutes). A game that comes back to its login
+([login.md](login.md#coming-back)) did not leave, and its side forgets it. A
+connection
 that goes silent is not noticed until TCP gives up on it. Refused reports are
 counted by profile with the last problem and address (`report_refusals`):
 those from another address than the profile's login's, and invalid ones from
@@ -475,7 +478,9 @@ without a body, `after` being the hundredths of a second since the part began.
 The same checks as a stream; `204` when taken. Both sides may say it: the server
 keeps the first word on each part, 512 parts a game at most.
 
-The server holds the streams in memory only, 30 minutes after their last byte;
+The server holds the streams in memory only, 30 minutes after their last byte.
+After a restart the games send them again from their start, and spectators come
+back with the ticket they have;
 the replays it keeps are the files the games send after each game. However many
 watch a game, the server holds one copy of it and sends every spectator from
 that copy ([Streams](#streams)).
@@ -745,12 +750,12 @@ does not count. Endings and lengths are each side's own.
 | `in_progress` | until one of the others |
 | `finished` | a side won more than half the series' games (2 of 3), with or without ends; or both sides ended without that: the side that won more games wins, or it is a draw; or a side forfeited ([Forfeit](#forfeit)) |
 | `disputed` | the series is over as above, and a game is disputed |
-| `abandoned` | a side ended with `abandoned` before the series was decided, or nothing came for 30 minutes and the games do not decide it |
+| `abandoned` | a side ended with `abandoned` before the series was decided, or nobody plays it any longer ([below](#when-a-match-is-over)) and the games do not decide it |
 
 - While both games report, only the games both saw the same decide the
   series. A game one side alone reported counts once the other's report can
-  no longer come: when both sides ended, or nothing came for 30 minutes. A
-  match with one reporter (the other is a retail game) is decided by its
+  no longer come: when both sides ended, or nobody plays the match any longer.
+  A match with one reporter (the other is a retail game) is decided by its
   view.
 - Only games played to the end decide the series: a game a disconnect or a
   desync broke off (`ending` other than `normal`, on either side) counts in
@@ -762,9 +767,20 @@ does not count. Endings and lengths are each side's own.
   enough. An end that comes after the decision changes nothing.
 - An end with `abandoned` may come without any game: the session was left
   after the first kickoff.
-- The 30 minutes are applied when the next report comes in, or when a page
-  of `/admin` shows matches. A report that comes even later shows the series
-  went on, and the match is worked out again.
+
+### When a match is over
+
+A game may never send its end: it crashed, its computer lost the network, or it
+did not come back after the server restarted. Nobody plays a match any longer
+when
+
+- each of its sides ended or left WFC, the last at least 5 minutes ago, and no
+  report came for 5 minutes: the match ended as the last side left;
+- or nothing came for 30 minutes: an abandoned match ended then.
+
+The server looks once a minute, with each report, and before a page shows
+matches. A report that comes even later shows the series went on, and the match
+is worked out again.
 
 ## mariostrikers.gg
 

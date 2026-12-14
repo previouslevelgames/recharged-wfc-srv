@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE relay_sessions SET first_address = $2, second_address = $3 WHERE relay_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "252db8772a8955f9f5b6c9decba2d098de4594b71b2398ee3011f1afb57b3807"
+}

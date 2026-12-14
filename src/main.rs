@@ -4,17 +4,27 @@ use std::{
     io::{self, IsTerminal},
     net::SocketAddr,
     num::NonZeroUsize,
+    sync::Arc,
+    time::Duration,
 };
 
 use recharged_wfc_srv::App;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::Notify,
+};
 use tracing::{info, warn};
 use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+
+/// How long the HTTP requests under way may take once the server stops…
+const STOP_WITHIN: Duration = Duration::from_secs(1);
+/// …and the database then, to store what the next start goes on with.
+const STORE_WITHIN: Duration = Duration::from_secs(3);
 
 /// Logs to stderr and, with `LOG_DIR`, to one file per day (UTC) there. The
 /// guard flushes the file when dropped.
@@ -67,7 +77,7 @@ fn var(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let _logs = init_tracing()?;
+    let logs = init_tracing()?;
 
     let admin = recharged_wfc_srv::admin::Config::from_env()?;
     let profiles = recharged_wfc_srv::profiles::Config::from_env()?;
@@ -163,7 +173,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => info!("Replays off: set REPLAYS to all, ranked or top to keep online games"),
     }
 
-    let app = App::new(pool)
+    let app = App::start(pool)
+        .await?
         .with_replays(replays)
         .with_ranked_discord(profiles.as_ref());
     if profiles
@@ -204,10 +215,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(error) => warn!("Streams' limits not read, none limited: {error}"),
     }
     let router = app.router(admin, profiles);
-    // HTTP stops gracefully on a signal; the others stop with it.
+    // On a signal the HTTP requests under way get a moment to end. A live
+    // stream, a replay or a spectator's stream would go on for minutes: its
+    // client tries again at the server that comes back. The others stop then.
+    let stopping = Arc::new(Notify::new());
+    let stopped = stopping.clone();
     tokio::select! {
         result = axum::serve(http, router.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(shutdown()) => result?,
+            .with_graceful_shutdown(async move {
+                shutdown().await;
+                stopping.notify_one();
+            }) => result?,
+        () = async {
+            stopped.notified().await;
+            tokio::time::sleep(STOP_WITHIN).await;
+        } => {}
+        result = app.keep_run() => result?,
         result = app.serve_gpcm(gpcm) => result?,
         result = app.serve_master(master) => result?,
         result = app.serve_server_browser(browser) => result?,
@@ -219,7 +242,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         result = app.record_sets() => result?,
         result = app.maintain(maintenance) => result?,
     }
-    Ok(())
+    // The next start goes on where this one stops. Quickly: Docker waits 10
+    // seconds before it kills the server.
+    match tokio::time::timeout(STORE_WITHIN, app.stop()).await {
+        Ok(Ok(())) => info!("Stopped"),
+        Ok(Err(error)) => warn!("The stop was not stored: {error}"),
+        Err(_) => warn!("The stop was not stored: the database did not answer"),
+    }
+    // Not waiting for the threads that still read or write a replay.
+    drop(logs);
+    std::process::exit(0);
 }
 
 /// A seat limit for the log: its number, or "no limit".

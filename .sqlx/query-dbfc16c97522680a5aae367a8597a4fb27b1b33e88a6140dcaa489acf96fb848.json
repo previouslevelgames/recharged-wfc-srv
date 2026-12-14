@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_runs SET stopped_at = heartbeat_at\n             WHERE server = $1 AND stopped_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dbfc16c97522680a5aae367a8597a4fb27b1b33e88a6140dcaa489acf96fb848"
+}

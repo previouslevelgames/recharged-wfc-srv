@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO logins (profile_id, run_id, ticket, address, nas_address, logged_in_at,\n                             friends, status, locstring, dwc_status, status_since, matchmaking,\n                             match_id, room_players, off_boards)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)\n         ON CONFLICT (profile_id) DO UPDATE\n         SET run_id = EXCLUDED.run_id, ticket = EXCLUDED.ticket, address = EXCLUDED.address,\n             nas_address = EXCLUDED.nas_address, logged_in_at = EXCLUDED.logged_in_at,\n             friends = EXCLUDED.friends, status = EXCLUDED.status,\n             locstring = EXCLUDED.locstring, dwc_status = EXCLUDED.dwc_status,\n             status_since = EXCLUDED.status_since, matchmaking = EXCLUDED.matchmaking,\n             match_id = EXCLUDED.match_id, room_players = EXCLUDED.room_players,\n             off_boards = EXCLUDED.off_boards, ended_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8",
+        "Bytea",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int4Array",
+        "Text",
+        "Text",
+        "Int2",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int2",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da65544d82a118d207f03275a5a92bc639cfb0bd70a143d329551587b7adfeb2"
+}

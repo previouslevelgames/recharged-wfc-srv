@@ -447,9 +447,17 @@ struct Row {
 ///   players are not ready again.
 pub async fn sweep(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
     let mut ended = settle_one_report(pool).await?;
-    ended.extend(
-        sqlx::query_scalar!(
-            "UPDATE matches SET state = 'expired', updated_at = now()
+    ended.extend(sweep_unanswered(pool).await?);
+    ended.extend(sweep_unheard(pool).await?);
+    Ok(ended)
+}
+
+/// The part of [`sweep`] that goes by when sets began and changed alone
+/// (`expired`), not by who was heard from: nobody was while the server was
+/// gone, so just after it came back this is all of it.
+pub async fn sweep_unanswered(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "UPDATE matches SET state = 'expired', updated_at = now()
          WHERE state = 'challenged' AND created_at < now() - interval '10 minutes'
             OR state = 'challenged' AND random
                AND created_at < now() - make_interval(secs => $1)
@@ -460,12 +468,16 @@ pub async fn sweep(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
                AND home_ready_at IS NULL AND away_ready_at IS NULL
                AND updated_at < now() - interval '10 minutes'
          RETURNING match_id",
-            f64::from(RANDOM_ANSWER_SECS),
-            f64::from(READY_CHECK_SECS),
-        )
-        .fetch_all(pool)
-        .await?,
-    );
+        f64::from(RANDOM_ANSWER_SECS),
+        f64::from(READY_CHECK_SECS),
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// The rest of [`sweep`], by who was not heard from lately.
+async fn sweep_unheard(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
+    let mut ended = Vec::new();
     ended.extend(
         sqlx::query_scalar!(
             "UPDATE matches SET state = 'dissolved', updated_at = now()
@@ -2592,6 +2604,10 @@ mod tests {
             // Nothing to report, while both players still have Recharged
             // open.
             games_said_ready(&pool, found.id, quiet).await;
+            assert!(
+                sweep_unanswered(&pool).await.unwrap().is_empty(),
+                "nobody was heard from while the server restarted"
+            );
             assert_eq!(sweep(&pool).await.unwrap(), [found.id]);
             let ended = get(&pool, found.id, mario).await.unwrap().unwrap();
             assert_eq!(

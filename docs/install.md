@@ -81,7 +81,7 @@ enter the **Key** and **Value** from the table, and set **Password Mask: Yes** f
 | `PROFILES_TEST_SIGN_IN` | no | `true` lets anyone sign in to a profile with a name alone, for tests with two games on one PC. Never on a public server. An owner's switch on **Settings** wins over it. |
 | `MARIOSTRIKERS_API_KEY` | no | The key of mariostrikers.gg's Recharged API: players show their rank and title there ([profiles.md](profiles.md#mariostrikersgg)), the menus its ladder, and RANKED results go there once an owner switches them on ([reports.md](reports.md#mariostrikersgg)). Set **Password Mask: Yes**. Unset, they show none. |
 | `RANKED_NEEDS_DISCORD` | no | With Discord sign-in, RANKED outside a set meets only players who signed in with Discord ([profiles.md](profiles.md#ranked-needs-discord)). `false` lets everyone meet in RANKED, Wii and Dolphin players and Mii-only Recharged players too. Default: `true`. |
-| `RANKED_TICKET_KEY` | no | The seed of the key that signs RANKED tickets, by which a RANKED draft trusts each player's ELO ([profiles.md](profiles.md#ranked-tickets)): 64 hexadecimal digits, e.g. from `openssl rand -hex 32`. Keep it secret; the log says its public key at start. Default: a key for each run, which a restart changes. |
+| `RANKED_TICKET_KEY` | no | The seed of the key that signs RANKED tickets, by which a RANKED draft trusts each player's ELO ([profiles.md](profiles.md#ranked-tickets)): 64 hexadecimal digits, e.g. from `openssl rand -hex 32`. Keep it secret; the log says its public key at start. Default: a key the server makes once and keeps in the database. |
 | `MARIOSTRIKERS_URL` | no | Another address of mariostrikers.gg, e.g. a test server's. Default: `https://mariostrikers.gg`. |
 | `GEOIP_COUNTRY_DB` | no | The country database for players' flags ([profiles.md](profiles.md#countries)). Default: the one the image carries, DB-IP's free country database of the month it was built (CC BY 4.0, [db-ip.com](https://db-ip.com)). Unreadable, players have no flags. |
 | `SERVER_LABEL` | no | A short name such as `DEV` for a test server: `/admin` and the sign-in pages show it in their header and tab title, with an orange tab icon, so they are not mistaken for the live server's. At most 16 letters, digits, spaces, `-`, `_` or `.`. Unset, no label. |
@@ -151,9 +151,8 @@ The streams stay in memory only.
 Once a day at `MAINTENANCE_AT` (09:00 in Zurich unless set), when few play,
 the server tidies its data:
 
-- it settles the matches no report came for in 30 minutes and joins the
-  matches one series opened twice ([reports.md](reports.md#pairing)), as it
-  does at the start;
+- it joins the matches one series opened twice
+  ([reports.md](reports.md#pairing)), as it does at the start;
 - it deletes the expired sign-ins of the launcher's profiles;
 - it deletes the replay files in **Path (Replays)** that no replay row lists
   any more (a deleted player's games, a file a stopped server left half
@@ -434,7 +433,7 @@ curl -H "Authorization: Bearer $TOKEN" https://wfc.example.com/admin/api/sets/22
 Every request with a bearer token goes to the log with its path. To take the
 token away, change or remove the variable and **Apply**.
 
-## Updates
+## Updates and restarts
 
 Enable **CA Auto Update Applications** for this container to deploy new `stable`
 images automatically. Every release is also tagged `v<version>` and
@@ -449,6 +448,36 @@ release container's database.
 
 With a [database container](#several-servers-on-one-database), give a test
 server a database container of its own.
+
+### While players are in a match
+
+From 1.3.36 a match outlives an update or a restart, as long as the server is
+back quickly. Pull the new image first, e.g. with a second container that uses
+the same repository, so that the update only swaps the containers.
+
+- Two games connected to each other play on: the match itself does not need the
+  server. A relayed match ([NAT relay](#nat-relay)) pauses until the server is
+  back, and both games give up after about 20 seconds without it. The server
+  goes on relaying it with the same `NATNEG_RELAY_ADDRESS` and
+  `NATNEG_RELAY_PORTS`; a match whose port is gone ends.
+- Games with a Recharged from 1.2.9 on keep quiet about the lost connection and
+  come back to their WFC login ([login.md](login.md#coming-back)). Older
+  versions, Wiis and Dolphin show their error and leave the match, as before.
+- Their reports and replays count from the first second on, before the games
+  are back; a set goes on with its next game. Live streams start again.
+- A game that is not back three minutes after the start is logged out, and the
+  match notes it as left. Once both games left a match, it is settled 5 minutes
+  later ([reports.md](reports.md#when-a-match-is-over)).
+
+What ends with the server: sign-ins to `/admin`, parties and their invites,
+searches and friend rooms (the games start them again), and uploads under way
+(the games send them again).
+
+On a stop the server takes at most 4 seconds to store what the next start
+needs. Docker's 10 seconds are enough; do not shorten them (`--stop-timeout`).
+A server that was killed instead is taken over too: at once by a container
+with the same host name, otherwise after half a minute, in which its games'
+reports are refused.
 
 Make the [GHCR package public](https://github.com/orgs/previouslevelgames/packages/container/recharged-wfc-srv/settings)
 for pulls without credentials, or run `docker login ghcr.io` on Unraid.
@@ -540,6 +569,10 @@ The first server to start on a new version updates the database, while the
 others wait for it. Update every server to the same version together: a server
 older than the database refuses to start (`migration … was previously applied
 but is missing`). CA Auto Update on every server container does this.
+
+The games logged in to a server come back to the same one, as its address is
+the one they know; their logins are in the database, so any of the servers
+would take them ([Updates and restarts](#updates-and-restarts)).
 
 ## Docker Compose
 

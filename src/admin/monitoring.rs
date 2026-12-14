@@ -870,7 +870,9 @@ mod tests {
             desync["game"]["sync"] = json!({"check": "checksum", "frame": 4812});
             games.send(&desync).await;
         }
-        reports::left(&pool, games.sam, "closed").await.unwrap();
+        reports::left(&pool, games.sam, "closed", None)
+            .await
+            .unwrap();
 
         let monitoring = read(&pool, &gpcm(&pool)).await.unwrap();
         let today = &monitoring.by_day[0];

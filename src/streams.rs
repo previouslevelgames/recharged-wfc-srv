@@ -315,6 +315,15 @@ impl Default for Streams {
 }
 
 impl Streams {
+    /// With the key of the server's watch tickets ([`crate::runs::key`]): a
+    /// ticket handed out before a restart lets its holder come back.
+    pub fn with_key(key: [u8; 32]) -> Self {
+        Self {
+            key,
+            ..Self::default()
+        }
+    }
+
     /// Takes `data`, the next bytes of game `game` of `match_id` from the side
     /// `sender`: what the server has already stays, the rest is added. A
     /// side's start counts once it is whole, so the game's is one side's; a

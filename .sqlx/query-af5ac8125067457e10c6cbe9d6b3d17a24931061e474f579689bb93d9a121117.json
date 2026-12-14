@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides SET left_at = NULL, left_how = NULL\n         WHERE profile_id = $1 AND ended_at IS NULL\n           AND left_how IN ('closed', 'lost', 'restart')\n           AND left_at > now() - interval '10 minutes'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af5ac8125067457e10c6cbe9d6b3d17a24931061e474f579689bb93d9a121117"
+}

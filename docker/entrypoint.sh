@@ -54,6 +54,12 @@ stop_services() {
     trap '' TERM INT
     if [[ -n "$server_pid" ]]; then
         kill -TERM "$server_pid" 2>/dev/null || true
+        # It writes to the database what the next start goes on with, within 4
+        # seconds. Docker kills everything after 10.
+        for _ in {1..25}; do
+            kill -0 "$server_pid" 2>/dev/null || break
+            sleep 0.2
+        done
     fi
     if [[ -n "$postgres_pid" ]]; then
         # PostgreSQL's fast shutdown flushes data and aborts active transactions.

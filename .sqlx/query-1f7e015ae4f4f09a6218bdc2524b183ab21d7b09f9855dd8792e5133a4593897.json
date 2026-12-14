@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO relay_sessions (server, cookie, reason, first_address, second_address,\n                                     first_profile, second_profile, started_at, run_id,\n                                     relay_address, port)\n         VALUES ($1, $2, $3, $4, $5,\n                 (SELECT profile_id FROM profiles WHERE profile_id = $6),\n                 (SELECT profile_id FROM profiles WHERE profile_id = $7), $8, $9, $10, $11)\n         RETURNING relay_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "relay_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "relay_sessions",
+            "name": "relay_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4",
+        "Timestamptz",
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1f7e015ae4f4f09a6218bdc2524b183ab21d7b09f9855dd8792e5133a4593897"
+}

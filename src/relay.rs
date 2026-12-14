@@ -10,7 +10,8 @@
 //!
 //! A relayed game is known by the address its game socket's INIT came from.
 //! Packets from it go to the other game of its negotiation, and nowhere else.
-//! Each relayed pair goes to the database (src/relay_store.rs), for `/admin`.
+//! Each relayed pair goes to the database (src/relay_store.rs), for `/admin`
+//! and for the server's next run, which relays it on.
 //!
 //! On that one port a game can be relayed to one other game only: both would
 //! be the same address to it. With `NATNEG_RELAY_PORTS` each relayed pair gets
@@ -30,7 +31,7 @@ use std::{
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
-use crate::relay_store::{Record, Recorder};
+use crate::relay_store::{Record, Recorder, Stored};
 
 /// The variables the relay reads.
 pub const VARIABLES: [&str; 4] = [
@@ -101,6 +102,8 @@ pub(crate) enum End {
     /// One of its games began another relayed negotiation (on the shared
     /// port), or both did (on pair ports).
     Replaced,
+    /// The server restarted without room for it.
+    Restart,
 }
 
 impl End {
@@ -109,6 +112,7 @@ impl End {
         match self {
             End::Idle => "idle",
             End::Replaced => "a new one",
+            End::Restart => "the restart",
         }
     }
 
@@ -117,6 +121,7 @@ impl End {
         match self {
             End::Idle => "idle",
             End::Replaced => "replaced",
+            End::Restart => "restart",
         }
     }
 }
@@ -396,11 +401,75 @@ impl Relays {
                 cookie,
                 reason: taken.reason,
                 games,
+                port,
                 profiles: taken.profiles,
                 at: OffsetDateTime::now_utc(),
             });
         }
         Ok(port.unwrap_or(self.config.port))
+    }
+
+    /// Relays `matches` again, which a run of the server before this one did:
+    /// their games send on, and the relay knows them by their addresses. One
+    /// whose games went quiet meanwhile ends [`IDLE`] from now. How many: not
+    /// those whose port is no pair port any longer, nor those beyond the most.
+    pub fn restore(&self, matches: Vec<Stored>) -> usize {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        let mut restored = 0;
+        for Stored {
+            relay_id,
+            cookie,
+            games,
+            port,
+        } in matches
+        {
+            if let Some(recorder) = &state.recorder {
+                recorder.send(Record::TakenOver { cookie, relay_id });
+            }
+            let free = match port {
+                Some(port) => state.free.iter().position(|&free| free == port),
+                None if self.config.ports.is_empty() => Some(0),
+                None => None,
+            };
+            let taken = state.matches.contains_key(&cookie)
+                || port.is_none() && games.iter().any(|game| state.games.contains_key(game));
+            let (Some(free), false) = (free, taken || state.matches.len() >= self.config.max)
+            else {
+                if let Some(recorder) = &state.recorder {
+                    recorder.send(Record::Ended {
+                        cookie,
+                        why: End::Restart,
+                        at: OffsetDateTime::now_utc(),
+                        packets: 0,
+                        bytes: 0,
+                    });
+                }
+                continue;
+            };
+            if let Some(port) = port {
+                state.free.remove(free);
+                state.ports.insert(port, cookie);
+            } else {
+                for game in games {
+                    state.games.insert(game, cookie);
+                }
+            }
+            state.matches.insert(
+                cookie,
+                Relayed {
+                    games,
+                    port,
+                    started: now,
+                    last: now,
+                    packets: 0,
+                    bytes: 0,
+                },
+            );
+            info!(target: "natneg", cookie = format!("{cookie:08x}"), first = %games[0], second = %games[1], ?port, "relayed on after the restart");
+            restored += 1;
+        }
+        restored
     }
 
     /// Where a packet of `len` bytes from `from` to the shared port goes:
@@ -438,7 +507,12 @@ impl Relays {
             };
             let old = std::mem::replace(&mut relayed.games[index], from);
             info!(target: "natneg", cookie = format!("{cookie:08x}"), port, %old, new = %from, "relayed game moved");
+            let games = relayed.games;
+            if let Some(recorder) = &state.recorder {
+                recorder.send(Record::Moved { cookie, games });
+            }
         }
+        let relayed = state.matches.get_mut(&cookie)?;
         Some(relayed.pass(from, len))
     }
 
@@ -458,8 +532,12 @@ impl Relays {
             return false;
         };
         let old = std::mem::replace(&mut relayed.games[index], from);
+        let games = relayed.games;
         state.games.remove(&old);
         state.games.insert(from, cookie);
+        if let Some(recorder) = &state.recorder {
+            recorder.send(Record::Moved { cookie, games });
+        }
         info!(target: "natneg", cookie = format!("{cookie:08x}"), %old, new = %from, "relayed game moved");
         true
     }
@@ -725,6 +803,59 @@ mod tests {
         );
         assert_eq!(relays.pair_destination(27910, two, None, 20), Some(moved));
         assert_eq!(relays.pair_destination(27910, one, None, 20), None);
+    }
+
+    fn stored(relay_id: i64, cookie: u32, games: [SocketAddr; 2], port: Option<u16>) -> Stored {
+        Stored {
+            relay_id,
+            cookie,
+            games,
+            port,
+        }
+    }
+
+    #[test]
+    fn the_matches_of_the_run_before_go_on() {
+        let (one, two, three) = (
+            address("203.0.113.7:21982"),
+            address("198.51.100.9:65116"),
+            address("192.0.2.5:50000"),
+        );
+        // Each on the port its games send to, so on the shared one a game
+        // once only.
+        let relays = relays(2);
+        let matches = vec![
+            stored(1, 7, [one, two], None),
+            stored(2, 8, [three, one], None),
+            stored(3, 9, [three, address("192.0.2.6:1")], Some(27910)),
+        ];
+        assert_eq!(relays.restore(matches), 1);
+        assert_eq!(relays.destination(one, 20), Some(two));
+        assert_eq!(relays.destination(three, 20), None);
+
+        let relays = relays_on(16, vec![27910, 27911]);
+        let matches = vec![
+            stored(1, 7, [one, two], Some(27911)),
+            stored(2, 8, [three, one], Some(27999)),
+            stored(3, 9, [three, two], None),
+        ];
+        assert_eq!(relays.restore(matches), 1);
+        assert_eq!(relays.pair_destination(27911, one, None, 20), Some(two));
+        assert_eq!(relays.open(10, [three, one], TAKEN), Ok(27910));
+        assert_eq!(
+            relays.open(11, [three, two], TAKEN),
+            Err(Full),
+            "its port is taken"
+        );
+    }
+
+    #[test]
+    fn a_match_whose_games_do_not_send_on_after_a_restart_ends() {
+        let relays = relays(4);
+        let games = [address("203.0.113.7:21982"), address("198.51.100.9:65116")];
+        assert_eq!(relays.restore(vec![stored(1, 7, games, None)]), 1);
+        relays.state.lock().unwrap().end_idle(Instant::now() + IDLE);
+        assert_eq!(relays.active(), 0);
     }
 
     #[test]
