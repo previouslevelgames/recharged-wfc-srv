@@ -80,11 +80,11 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::NotFound => error(StatusCode::NOT_FOUND, "no such Ranked Rush"),
         Refusal::Stage(stage) => error(StatusCode::CONFLICT, &format!("it is {}", stage.name())),
         Refusal::Overlaps(name) => error(StatusCode::CONFLICT, &format!("it would overlap {name}")),
-        Refusal::Times(why) => error(StatusCode::BAD_REQUEST, why),
+        Refusal::Times(why) | Refusal::Rules(why) => error(StatusCode::BAD_REQUEST, why),
     }
 }
 
-/// A Rush's name and times; times in Unix seconds.
+/// A Rush's name, times and rules; times in Unix seconds.
 #[derive(Deserialize)]
 pub struct Form {
     name: String,
@@ -92,6 +92,9 @@ pub struct Form {
     #[serde(default)]
     starts_at: Option<i64>,
     ends_at: i64,
+    /// The rule set RANKED plays by while it runs; none: the official one.
+    #[serde(default)]
+    rule_set_id: Option<i64>,
 }
 
 /// The changes `form` gives, checked; or why they are refused.
@@ -112,6 +115,7 @@ fn changes(form: Form) -> Result<Changes, &'static str> {
         name: name.to_owned(),
         starts_at,
         ends_at,
+        rule_set_id: form.rule_set_id,
     })
 }
 

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name FROM ranked_rushes\n         WHERE rule_set_id = $1 AND cancelled_at IS NULL AND settled_at IS NULL\n           AND (NOT $2 OR starts_at <= now())\n         ORDER BY starts_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "460007d8821844ba1736bf30a513528e97c5d227796ce3b872c8f9e05aec532e"
+}

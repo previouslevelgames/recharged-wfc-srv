@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH results AS (\n               SELECT * FROM ranked_results r\n               WHERE r.started_at >= $1 AND r.started_at < $2\n                 AND ($3::bigint IS NULL\n                      OR EXISTS (SELECT 1 FROM online_match_sides s\n                                 WHERE s.match_id = r.match_id AND s.side = 'home'\n                                   AND s.rules = $3))\n           ), games AS (\n               SELECT home_player AS player, winner = 'home' AS won, away_elo AS opponent_elo,\n                      ended_at\n               FROM results\n               UNION ALL\n               SELECT away_player, winner = 'away', home_elo, ended_at FROM results\n           )\n           SELECT g.player AS \"player!\", p.display_name AS name,\n                  (count(*) FILTER (WHERE g.won))::int AS \"wins!\",\n                  (count(*) FILTER (WHERE NOT g.won))::int AS \"losses!\",\n                  avg(g.opponent_elo)::float8 AS opponents_elo,\n                  max(g.ended_at) FILTER (WHERE g.won) AS last_win_at\n           FROM games g JOIN players p ON p.player_id = g.player\n           GROUP BY g.player, p.display_name\n           ORDER BY 3 DESC, 4 ASC, 5 DESC NULLS LAST, 6 ASC NULLS LAST, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "player!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "wins!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "losses!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "opponents_elo",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_win_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e42dbf851be7e273633491294b63a587cea6eddf42e261a3e01e296cf84d2e50"
+}

@@ -1134,6 +1134,75 @@ async fn an_admin_runs_a_ranked_rush_on_the_events_page(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_ranked_rush_keeps_its_rules_until_it_is_settled(pool: PgPool) {
+    let (rule_set, rules): (i64, String) =
+        sqlx::query_as("SELECT rule_set_id, rules FROM rule_sets WHERE name = 'Competitive'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let rules = |goals: i64| {
+        let mut rules: serde_json::Value = serde_json::from_str(&rules).unwrap();
+        rules["goals"] = goals.into();
+        rules
+    };
+    let (config, google) = fake_google().await;
+    let mut admin =
+        Browser::new(recharged_wfc_srv::App::new(pool.clone()).router(Some(config), None));
+    sign_in(&mut admin, &google, "second@example.com").await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (status, answer) = admin
+        .post_json(
+            "/admin/api/rushes",
+            Some(
+                serde_json::json!({ "name": "Weekend Rush", "starts_at": now + 3600,
+                                     "ends_at": now + 7200, "rule_set_id": rule_set }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 201, "{answer}");
+    let rush = answer["id"].as_i64().unwrap();
+    let (_, _, body) = admin.get("/admin/api/events").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        data["content"]["rushes"][0]["rule_set"], "Competitive",
+        "{body}"
+    );
+
+    // Nobody deletes them; before its start they may change.
+    let set = format!("/admin/api/rules/{rule_set}");
+    let (status, answer) = admin.send_json(Request::delete(&set), None).await;
+    assert_eq!(status, 409, "{answer}");
+    let save = |name: &str, goals| serde_json::json!({ "name": name, "rules": rules(goals) });
+    let (status, answer) = admin.put_json(&set, save("Competitive", 9)).await;
+    assert_eq!(status, 200, "{answer}");
+
+    // Once it began, they stay: a new name is all.
+    sqlx::query("UPDATE ranked_rushes SET starts_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, answer) = admin.put_json(&set, save("Competitive", 8)).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Weekend Rush plays RANKED"),
+        "{answer}"
+    );
+    let (status, answer) = admin.put_json(&set, save("Rush rules", 9)).await;
+    assert_eq!(status, 200, "{answer}");
+
+    // Called off, it plays by nothing.
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{rush}/cancel"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = admin.send_json(Request::delete(&set), None).await;
+    assert_eq!(status, 204);
+}
+
+#[sqlx::test]
 async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
     const TOKEN: &str = "diagnostics-0123456789abcdefghijklmnop";
     let (mut config, _google) = fake_google().await;

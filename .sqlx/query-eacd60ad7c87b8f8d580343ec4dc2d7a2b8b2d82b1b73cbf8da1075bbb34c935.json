@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT rush_id, starts_at, ends_at FROM ranked_rushes r\n         WHERE settled_at IS NULL AND cancelled_at IS NULL AND ends_at <= now()\n           AND NOT EXISTS (SELECT 1 FROM online_matches m\n                           WHERE m.mode = 'ranked' AND m.state = 'in_progress'\n                             AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)\n         ORDER BY ends_at\n         FOR UPDATE SKIP LOCKED",
+  "query": "SELECT r.rush_id, r.starts_at, r.ends_at, s.rules AS \"rules?\"\n           FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n           WHERE r.settled_at IS NULL AND r.cancelled_at IS NULL AND r.ends_at <= now()\n             AND NOT EXISTS (SELECT 1 FROM online_matches m\n                             WHERE m.mode = 'ranked' AND m.state = 'in_progress'\n                               AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)\n           ORDER BY r.ends_at\n           FOR UPDATE OF r SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "ends_at"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "rules?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rules"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "dbd57fba94a11bea3a9e05574fbb2d99d673aed610610319d27bca9742ab3ef4"
+  "hash": "eacd60ad7c87b8f8d580343ec4dc2d7a2b8b2d82b1b73cbf8da1075bbb34c935"
 }

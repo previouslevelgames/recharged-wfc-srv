@@ -55,6 +55,25 @@ match that began at 21:55 and ends at 22:12 counts, and the Rush is final
 within a minute of 22:12; a match that began at 22:01 doesn't count and
 isn't waited for.
 
+### Rules
+
+A Rush plays RANKED by the official rules
+([profiles.md](profiles.md#official-ranked-rules)), or by a rule set of its
+own (`rule_set_id`). While a Rush with one runs, `GET /api/v1/rules` gives its
+rule set as the `official` one in place of the server's: the games ask once a
+minute, so within a minute of its start RANKED plays by its rules, and within
+a minute of its end by the official ones again. A game still on the other
+rules says another `RR` and meets only games like it, so no match mixes the
+two. Only the matches played by the Rush's rules count (both sides' `rules`
+are their `RR`); one played by the rules from before, in the minute after
+its start, doesn't. Reports go to mariostrikers.gg as for any RANKED match.
+
+Once the Rush began, its rule set stays until its standings are final: its
+rules can't change (a new name can; save other rules as a new rule set), and
+nobody deletes it while the Rush is still to be settled (409, naming the
+Rush). Before its start, its rules may change, and the Rush plays by them as
+they are when it runs.
+
 ### Routes
 
 For the launcher and the game, to show a Rush: no session is needed (a
@@ -67,14 +86,16 @@ player's own row comes with one), and answers are not cached.
 
 ```json
 {"rush": {"id": 3, "name": "Weekend Rush", "stage": "running",
-          "starts_at": 1797000000, "ends_at": 1797172800, "settled_at": null},
+          "starts_at": 1797000000, "ends_at": 1797172800, "settled_at": null,
+          "rule_set": {"id": 4, "name": "Rush rules"}},
  "standings": [{"place": 1, "player_id": 12, "name": "Birnen", "wins": 7,
                 "losses": 1, "opponents_elo": 1093.0,
                 "last_win_at": 1797090000}],
  "players": 23, "me": null, "now": 1797100000}
 ```
 
-`rush` is `null` when there is none to show; `players` is how many have a
+`rush` is `null` when there is none to show; its `rule_set` is `null` for the
+official rules. `players` is how many have a
 row; `me` is the signed-in player's row, `null` without one. Times are Unix
 seconds; `now` is the server's clock, for a countdown. `opponents_elo` is
 rounded. A row's `player_id` is `null` for a
@@ -95,17 +116,19 @@ a Rush. Each Rush is a card with its stage, its times and its standings
 table; its menu has **Edit…**, **Call off…** and **Delete…**.
 
 An admin makes a Rush (`POST /admin/api/rushes` with `name`, 1 to 64
-characters, `starts_at`, Unix seconds or `null` for at once, and `ends_at`),
+characters, `starts_at`, Unix seconds or `null` for at once, `ends_at`, and
+`rule_set_id`, a rule set's id or `null` for the official rules),
 changes it (`POST …/<id>/settings` with the same fields), calls it off
 (`POST …/<id>/cancel`, before its start or while it runs) and deletes it
 with its standings (`POST …/<id>/delete`; not while it runs). A start in the
 past is refused (400), as is an end before the start, and times that overlap
-another Rush (409, naming it). Once it runs, its start stays and its end may
-move, but not into the past; once it ended, only its name changes.
+another Rush (409, naming it). Once it runs, its start and rules stay and
+its end may move, but not into the past; once it ended, only its name
+changes.
 
 ## Tables
 
 | Table | |
 |---|---|
-| `ranked_rushes` | each Rush: name, times, when it was called off or settled |
+| `ranked_rushes` | each Rush: name, times, rule set, when it was called off or settled |
 | `ranked_rush_places` | a settled Rush's standings, first place first |

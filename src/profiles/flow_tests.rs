@@ -5561,4 +5561,37 @@ async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
         .send("GET", "/api/v1/rushes/999", "", Value::Null)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // With rules of its own, the games get them as RANKED's official ones
+    // while it runs.
+    let official = |rules: &Value| {
+        rules["rule_sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|set| set["official"] == true)
+            .map(|set| set["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (_, rules) = world.send("GET", "/api/v1/rules", "", Value::Null).await;
+    assert!(official(&rules).is_empty(), "{rules}");
+    sqlx::query!(
+        "UPDATE ranked_rushes
+         SET rule_set_id = (SELECT rule_set_id FROM rule_sets WHERE name = 'Competitive')"
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (_, rules) = world.send("GET", "/api/v1/rules", "", Value::Null).await;
+    assert_eq!(official(&rules), ["Competitive"]);
+    let (_, shown) = world
+        .send("GET", "/api/v1/rushes/current", "", Value::Null)
+        .await;
+    assert_eq!(shown["rush"]["rule_set"]["name"], "Competitive");
+    sqlx::query!("UPDATE ranked_rushes SET cancelled_at = now()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (_, rules) = world.send("GET", "/api/v1/rules", "", Value::Null).await;
+    assert!(official(&rules).is_empty(), "{rules}");
 }

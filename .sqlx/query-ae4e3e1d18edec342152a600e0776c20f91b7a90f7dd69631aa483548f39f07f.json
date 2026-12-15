@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at\n         FROM ranked_rushes ORDER BY starts_at DESC, rush_id DESC",
+  "query": "SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,\n                r.settled_at, r.rule_set_id, s.name AS \"rule_set?\", s.rules AS \"rules?\"\n         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n         WHERE r.cancelled_at IS NULL\n           AND (r.settled_at IS NULL OR r.ends_at > now() - make_interval(secs => $1))\n         ORDER BY (r.settled_at IS NULL AND r.starts_at <= now()) DESC,\n                  (r.starts_at > now()) DESC,\n                  CASE WHEN r.starts_at > now() THEN r.starts_at END,\n                  r.ends_at DESC\n         LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -79,10 +79,45 @@
             "name": "settled_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "rule_set_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rule_set_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "rule_set?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "rules?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rules"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Float8"
+      ]
     },
     "nullable": [
       false,
@@ -91,8 +126,11 @@
       false,
       false,
       true,
-      true
+      true,
+      true,
+      false,
+      false
     ]
   },
-  "hash": "e8e202b8bf2be694fd6bcea1c970a0313037e58f8007bf99354f402ab2737b6b"
+  "hash": "ae4e3e1d18edec342152a600e0776c20f91b7a90f7dd69631aa483548f39f07f"
 }

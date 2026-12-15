@@ -67,6 +67,7 @@ async fn respond(
             "starts_at": rush.starts_at.unix_timestamp(),
             "ends_at": rush.ends_at.unix_timestamp(),
             "settled_at": rush.settled_at.map(OffsetDateTime::unix_timestamp),
+            "rule_set": rush.rule_set_id.map(|id| json!({ "id": id, "name": rush.rule_set })),
         });
         answer["players"] = json!(standings.len());
         answer["me"] = me.map_or(Value::Null, place_view);

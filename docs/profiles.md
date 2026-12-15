@@ -1120,7 +1120,9 @@ first, and a rule set saved without saying keeps what it was). None is at
 first. The game's own RANKED, outside a set, then plays by its rules in every
 Recharged game that knows them: its players cannot change them,
 and the launcher marks the rule set as official. Without an official rule
-set, RANKED keeps the game's own rules.
+set, RANKED keeps the game's own rules. While a Ranked Rush with rules of its
+own runs, `GET /api/v1/rules` gives its rule set as the official one instead
+([events.md](events.md#rules)).
 
 Both games of a RANKED match must have the same rules, so a game searches
 RANKED with the rules it plays by: their hash's first 31 bits (0 for the

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at\n         FROM ranked_rushes\n         WHERE cancelled_at IS NULL\n           AND (settled_at IS NULL OR ends_at > now() - make_interval(secs => $1))\n         ORDER BY (settled_at IS NULL AND starts_at <= now()) DESC,\n                  (starts_at > now()) DESC,\n                  CASE WHEN starts_at > now() THEN starts_at END,\n                  ends_at DESC\n         LIMIT 1",
+  "query": "SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,\n                    r.settled_at, r.rule_set_id, s.name AS \"rule_set?\", s.rules AS \"rules?\"\n             FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n             WHERE r.rush_id = $1",
   "describe": {
     "columns": [
       {
@@ -79,11 +79,44 @@
             "name": "settled_at"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "rule_set_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rule_set_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "rule_set?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "rules?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rules"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Float8"
+        "Int8"
       ]
     },
     "nullable": [
@@ -93,8 +126,11 @@
       false,
       false,
       true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "81252f15461bac0b73e68b1525259888625a8b38cf94012e29bd8a251c9e6282"
+  "hash": "3ee8d7fb5a5e4241ddd8ddcace96fbd7507b6bed14b8c9f316148558b9c2a41e"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO ranked_rushes (name, starts_at, ends_at) VALUES ($1, $2, $3)\n         RETURNING rush_id",
+  "query": "INSERT INTO ranked_rushes (name, starts_at, ends_at, rule_set_id) VALUES ($1, $2, $3, $4)\n         RETURNING rush_id",
   "describe": {
     "columns": [
       {
@@ -19,12 +19,13 @@
       "Left": [
         "Text",
         "Timestamptz",
-        "Timestamptz"
+        "Timestamptz",
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "ab729eaec5c4318e9d79fcf76ffe0b3e813280b0c694c75b8e0ebc73be812e79"
+  "hash": "1bddc3c9d70d84b55026c1f65f058d2bb9be8ba8d9097d29f84499eee35cd674"
 }

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rushes SET name = $2, starts_at = $3, ends_at = $4, rule_set_id = $5\n         WHERE rush_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "be1cc39b3d12404f87557368a16e75536eb1302825de730c0961e100e00e7772"
+}

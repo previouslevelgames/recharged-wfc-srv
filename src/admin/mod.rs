@@ -1221,6 +1221,26 @@ impl AdminState {
             .ok_or(StatusCode::FORBIDDEN)
     }
 
+    /// The Ranked Rush that began and plays by rule set `id`, by its name,
+    /// when `rules` would change its rules (docs/events.md, "Rules"): its
+    /// matches count by them until its standings are final.
+    async fn rush_keeps_rules(
+        &self,
+        id: i64,
+        rules: &Rules,
+    ) -> Result<Option<String>, sqlx::Error> {
+        // Rules that don't do: the save says what is wrong.
+        let Ok(new) = rules.clone().check() else {
+            return Ok(None);
+        };
+        match rules::get(&self.pool, id).await? {
+            Some(old) if old.hash != new.hash() => {
+                crate::profiles::rushes::store::playing_by(&self.pool, id, true).await
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn save_rule_set(
         &self,
         jar: &CookieJar,
@@ -1233,6 +1253,23 @@ impl AdminState {
             Err(StatusCode::UNAUTHORIZED) => return error(StatusCode::UNAUTHORIZED, "signed out"),
             Err(status) => return status.into_response(),
         };
+        if let Some(id) = id {
+            match self.rush_keeps_rules(id, &form.rules).await {
+                Ok(None) => {}
+                Ok(Some(rush)) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        &format!(
+                            "{rush} plays RANKED by these rules until its standings are final: save the change as a new rule set"
+                        ),
+                    );
+                }
+                Err(failure) => {
+                    warn!(target: "admin", error = %failure, "database error");
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+                }
+            }
+        }
         match rules::save(&self.pool, id, &form.name, form.rules, form.official).await {
             Ok(Ok(saved)) => {
                 info!(target: "admin", email = %editor.email, rule_set = saved.name, official = saved.official, "rule set saved");
@@ -1281,6 +1318,20 @@ async fn delete_rule_set(
         Ok(editor) => editor,
         Err(status) => return status.into_response(),
     };
+    // A Ranked Rush still to be settled plays by it.
+    match crate::profiles::rushes::store::playing_by(&state.pool, id, false).await {
+        Ok(None) => {}
+        Ok(Some(rush)) => {
+            return error(
+                StatusCode::CONFLICT,
+                &format!("{rush} plays RANKED by it until its standings are final"),
+            );
+        }
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     match rules::delete(&state.pool, id).await {
         Ok(true) => {
             info!(target: "admin", email = %editor.email, id, "rule set deleted");

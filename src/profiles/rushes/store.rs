@@ -7,6 +7,8 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 
+use crate::profiles::rules::Rules;
+
 /// A Rush may be given a start this far in the past: the form's minute.
 const START_SLACK: Duration = Duration::minutes(1);
 
@@ -54,6 +56,14 @@ pub struct Rush {
     #[serde(with = "time::serde::timestamp::option")]
     pub settled_at: Option<OffsetDateTime>,
     pub stage: Stage,
+    /// The rule set RANKED plays by while it runs, in place of the official
+    /// one (docs/events.md, "Rules"); none: the official one.
+    pub rule_set_id: Option<i64>,
+    /// Its name.
+    pub rule_set: Option<String>,
+    /// What the games that play by it say (`RR`): only their matches count.
+    #[serde(skip)]
+    pub rules_key: Option<i64>,
 }
 
 struct Row {
@@ -64,6 +74,14 @@ struct Row {
     created_at: OffsetDateTime,
     cancelled_at: Option<OffsetDateTime>,
     settled_at: Option<OffsetDateTime>,
+    rule_set_id: Option<i64>,
+    rule_set: Option<String>,
+    rules: Option<String>,
+}
+
+/// The [`Rules::ranked_key`] of a rule set's rules as kept.
+fn ranked_key(rules: Option<&str>) -> Option<i64> {
+    Some(Rules::from_json(rules?).ok()?.ranked_key())
 }
 
 impl Row {
@@ -88,6 +106,9 @@ impl Row {
             cancelled_at: self.cancelled_at,
             settled_at: self.settled_at,
             stage,
+            rule_set_id: self.rule_set_id,
+            rule_set: self.rule_set,
+            rules_key: ranked_key(self.rules.as_deref()),
         }
     }
 }
@@ -111,13 +132,15 @@ pub struct Place {
     pub last_win_at: Option<OffsetDateTime>,
 }
 
-/// A Rush's name and times as an admin gives them.
+/// A Rush's name, times and rules as an admin gives them.
 #[derive(Clone, Debug)]
 pub struct Changes {
     pub name: String,
     /// None: at once.
     pub starts_at: Option<OffsetDateTime>,
     pub ends_at: OffsetDateTime,
+    /// None: the official rules.
+    pub rule_set_id: Option<i64>,
 }
 
 /// Why a change was not made.
@@ -130,6 +153,8 @@ pub enum Refusal {
     Overlaps(String),
     /// Its times don't fit: why.
     Times(&'static str),
+    /// Its rule set doesn't do: why.
+    Rules(&'static str),
 }
 
 /// Whole seconds, as the dashboard gives and shows times.
@@ -142,8 +167,10 @@ pub async fn all(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     let now = OffsetDateTime::now_utc();
     Ok(sqlx::query_as!(
         Row,
-        "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at
-         FROM ranked_rushes ORDER BY starts_at DESC, rush_id DESC"
+        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+         ORDER BY r.starts_at DESC, r.rush_id DESC"#
     )
     .fetch_all(pool)
     .await?
@@ -165,15 +192,16 @@ const SHOWN_AFTER: Duration = Duration::days(7);
 pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
     let row = sqlx::query_as!(
         Row,
-        "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at
-         FROM ranked_rushes
-         WHERE cancelled_at IS NULL
-           AND (settled_at IS NULL OR ends_at > now() - make_interval(secs => $1))
-         ORDER BY (settled_at IS NULL AND starts_at <= now()) DESC,
-                  (starts_at > now()) DESC,
-                  CASE WHEN starts_at > now() THEN starts_at END,
-                  ends_at DESC
-         LIMIT 1",
+        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+         WHERE r.cancelled_at IS NULL
+           AND (r.settled_at IS NULL OR r.ends_at > now() - make_interval(secs => $1))
+         ORDER BY (r.settled_at IS NULL AND r.starts_at <= now()) DESC,
+                  (r.starts_at > now()) DESC,
+                  CASE WHEN r.starts_at > now() THEN r.starts_at END,
+                  r.ends_at DESC
+         LIMIT 1"#,
         SHOWN_AFTER.as_seconds_f64(),
     )
     .fetch_optional(pool)
@@ -190,8 +218,10 @@ async fn get_in(
     let row = if lock {
         sqlx::query_as!(
             Row,
-            "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at
-             FROM ranked_rushes WHERE rush_id = $1 FOR UPDATE",
+            r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                    r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+             FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+             WHERE r.rush_id = $1 FOR UPDATE OF r"#,
             id,
         )
         .fetch_optional(executor)
@@ -199,8 +229,10 @@ async fn get_in(
     } else {
         sqlx::query_as!(
             Row,
-            "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at
-             FROM ranked_rushes WHERE rush_id = $1",
+            r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                    r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+             FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+             WHERE r.rush_id = $1"#,
             id,
         )
         .fetch_optional(executor)
@@ -239,6 +271,52 @@ async fn overlapping(
     .await
 }
 
+/// Whether rule set `id` is there; none is the official rules.
+async fn rule_set_exists(conn: &mut PgConnection, id: Option<i64>) -> Result<bool, sqlx::Error> {
+    let Some(id) = id else {
+        return Ok(true);
+    };
+    Ok(
+        sqlx::query_scalar!("SELECT 1 FROM rule_sets WHERE rule_set_id = $1", id)
+            .fetch_optional(conn)
+            .await?
+            .is_some(),
+    )
+}
+
+/// The rule set of the Rush that runs now, if it has one: RANKED plays by it
+/// in place of the official one.
+pub async fn running_rule_set(pool: &PgPool) -> Result<Option<i64>, sqlx::Error> {
+    Ok(sqlx::query_scalar!(
+        "SELECT rule_set_id FROM ranked_rushes
+         WHERE cancelled_at IS NULL AND starts_at <= now() AND ends_at > now()
+           AND rule_set_id IS NOT NULL
+         LIMIT 1"
+    )
+    .fetch_optional(pool)
+    .await?
+    .flatten())
+}
+
+/// The Rush still to be settled that plays by rule set `id`, by its name;
+/// `started`: only one that began.
+pub async fn playing_by(
+    pool: &PgPool,
+    id: i64,
+    started: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT name FROM ranked_rushes
+         WHERE rule_set_id = $1 AND cancelled_at IS NULL AND settled_at IS NULL
+           AND (NOT $2 OR starts_at <= now())
+         ORDER BY starts_at LIMIT 1",
+        id,
+        started,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 /// The times of `changes` checked: a start from now on (none: now), an end
 /// after it and to come.
 fn times(
@@ -270,12 +348,16 @@ pub async fn create(
     if let Some(name) = overlapping(&mut tx, None, starts_at, ends_at).await? {
         return Ok(Err(Refusal::Overlaps(name)));
     }
+    if !rule_set_exists(&mut tx, changes.rule_set_id).await? {
+        return Ok(Err(Refusal::Rules("no such rule set")));
+    }
     let id = sqlx::query_scalar!(
-        "INSERT INTO ranked_rushes (name, starts_at, ends_at) VALUES ($1, $2, $3)
+        "INSERT INTO ranked_rushes (name, starts_at, ends_at, rule_set_id) VALUES ($1, $2, $3, $4)
          RETURNING rush_id",
         changes.name,
         starts_at,
         ends_at,
+        changes.rule_set_id,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -284,8 +366,8 @@ pub async fn create(
     Ok(rush.ok_or(Refusal::NotFound))
 }
 
-/// Changes Rush `id`: before its start, its name and times; while it runs,
-/// its name and its end (still to come); after, its name only.
+/// Changes Rush `id`: before its start, its name, times and rules; while it
+/// runs, its name and its end (still to come); after, its name only.
 pub async fn update(
     pool: &PgPool,
     id: i64,
@@ -331,12 +413,20 @@ pub async fn update(
     {
         return Ok(Err(Refusal::Overlaps(name)));
     }
+    if rush.stage != Stage::Scheduled && changes.rule_set_id != rush.rule_set_id {
+        return Ok(Err(Refusal::Rules("it started: its rules stay")));
+    }
+    if !rule_set_exists(&mut tx, changes.rule_set_id).await? {
+        return Ok(Err(Refusal::Rules("no such rule set")));
+    }
     sqlx::query!(
-        "UPDATE ranked_rushes SET name = $2, starts_at = $3, ends_at = $4 WHERE rush_id = $1",
+        "UPDATE ranked_rushes SET name = $2, starts_at = $3, ends_at = $4, rule_set_id = $5
+         WHERE rush_id = $1",
         id,
         changes.name,
         starts_at,
         ends_at,
+        changes.rule_set_id,
     )
     .execute(&mut *tx)
     .await?;
@@ -388,21 +478,28 @@ pub async fn standings(pool: &PgPool, rush: &Rush) -> Result<Vec<Place>, sqlx::E
         Stage::Scheduled => Ok(Vec::new()),
         Stage::Finished => final_places(pool, rush.id).await,
         Stage::Running | Stage::Settling | Stage::Cancelled => {
-            live(pool, rush.starts_at, rush.ends_at).await
+            live(pool, rush.starts_at, rush.ends_at, rush.rules_key).await
         }
     }
 }
 
 /// The standings of the RANKED results that count of the matches that
-/// began from `starts_at`, before `ends_at`.
+/// began from `starts_at`, before `ends_at`; with `rules_key`, only those
+/// played by those rules.
 async fn live(
     executor: impl sqlx::PgExecutor<'_>,
     starts_at: OffsetDateTime,
     ends_at: OffsetDateTime,
+    rules_key: Option<i64>,
 ) -> Result<Vec<Place>, sqlx::Error> {
     let rows = sqlx::query!(
         r#"WITH results AS (
-               SELECT * FROM ranked_results WHERE started_at >= $1 AND started_at < $2
+               SELECT * FROM ranked_results r
+               WHERE r.started_at >= $1 AND r.started_at < $2
+                 AND ($3::bigint IS NULL
+                      OR EXISTS (SELECT 1 FROM online_match_sides s
+                                 WHERE s.match_id = r.match_id AND s.side = 'home'
+                                   AND s.rules = $3))
            ), games AS (
                SELECT home_player AS player, winner = 'home' AS won, away_elo AS opponent_elo,
                       ended_at
@@ -420,6 +517,7 @@ async fn live(
            ORDER BY 3 DESC, 4 ASC, 5 DESC NULLS LAST, 6 ASC NULLS LAST, 1"#,
         starts_at,
         ends_at,
+        rules_key,
     )
     .fetch_all(executor)
     .await?;
@@ -456,19 +554,21 @@ async fn final_places(pool: &PgPool, id: i64) -> Result<Vec<Place>, sqlx::Error>
 pub async fn settle_due(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let due = sqlx::query!(
-        "SELECT rush_id, starts_at, ends_at FROM ranked_rushes r
-         WHERE settled_at IS NULL AND cancelled_at IS NULL AND ends_at <= now()
-           AND NOT EXISTS (SELECT 1 FROM online_matches m
-                           WHERE m.mode = 'ranked' AND m.state = 'in_progress'
-                             AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)
-         ORDER BY ends_at
-         FOR UPDATE SKIP LOCKED"
+        r#"SELECT r.rush_id, r.starts_at, r.ends_at, s.rules AS "rules?"
+           FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+           WHERE r.settled_at IS NULL AND r.cancelled_at IS NULL AND r.ends_at <= now()
+             AND NOT EXISTS (SELECT 1 FROM online_matches m
+                             WHERE m.mode = 'ranked' AND m.state = 'in_progress'
+                               AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)
+           ORDER BY r.ends_at
+           FOR UPDATE OF r SKIP LOCKED"#
     )
     .fetch_all(&mut *tx)
     .await?;
     let mut settled = Vec::new();
     for rush in due {
-        let places = live(&mut *tx, rush.starts_at, rush.ends_at).await?;
+        let key = ranked_key(rush.rules.as_deref());
+        let places = live(&mut *tx, rush.starts_at, rush.ends_at, key).await?;
         for place in &places {
             sqlx::query!(
                 "INSERT INTO ranked_rush_places
@@ -606,6 +706,7 @@ mod tests {
             name: name.into(),
             starts_at: Some(now + Duration::minutes(starts_in)),
             ends_at: now + Duration::minutes(ends_in),
+            rule_set_id: None,
         }
     }
 
@@ -686,6 +787,66 @@ mod tests {
         assert_eq!(
             table(&places),
             [(1, "P1", 1, 0, Some(1000.0)), (2, "P2", 0, 1, Some(1000.0))]
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_rush_with_rules_of_its_own_counts_only_the_matches_by_them(pool: PgPool) {
+        let p = players(&pool, 2).await;
+        let competitive = crate::profiles::rules::list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|set| set.name == "Competitive")
+            .unwrap();
+        let mut by_them = changes("Rush", 10, 70);
+        by_them.rule_set_id = Some(i64::MAX);
+        assert_eq!(
+            create(&pool, &by_them).await.unwrap(),
+            Err(Refusal::Rules("no such rule set"))
+        );
+
+        let running = rush(&pool, 60.0, 60.0).await;
+        assert_eq!(running_rule_set(&pool).await.unwrap(), None);
+        sqlx::query!(
+            "UPDATE ranked_rushes SET rule_set_id = $1 WHERE rush_id = $2",
+            competitive.id,
+            running.id,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // While it runs, RANKED plays by them.
+        assert_eq!(running_rule_set(&pool).await.unwrap(), Some(competitive.id));
+        let running = get(&pool, running.id).await.unwrap().unwrap();
+        assert_eq!(running.rule_set.as_deref(), Some("Competitive"));
+
+        // P1 won by them; P2 by the rules there were before.
+        won(&pool, (p[0], p[1]), 1000, 30.0).await;
+        sqlx::query!(
+            "UPDATE online_match_sides SET rules = $1",
+            competitive.rules.ranked_key()
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        won(&pool, (p[1], p[0]), 1000, 20.0).await;
+        let places = standings(&pool, &running).await.unwrap();
+        assert_eq!(
+            table(&places),
+            [(1, "P1", 1, 0, Some(1000.0)), (2, "P2", 0, 1, Some(1000.0))]
+        );
+
+        // Once it began its rules stay, and stay its until it is settled.
+        let mut other = changes("Rush", 0, 90);
+        other.starts_at = None;
+        assert_eq!(
+            update(&pool, running.id, &other).await.unwrap(),
+            Err(Refusal::Rules("it started: its rules stay"))
+        );
+        assert_eq!(
+            playing_by(&pool, competitive.id, true).await.unwrap(),
+            Some("Rush".into())
         );
     }
 
