@@ -102,7 +102,7 @@ const PAGES: [&str; 15] = [
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
-    "/admin/tournaments",
+    "/admin/events",
     "/admin/database",
     "/admin/logs",
     "/admin/settings",
@@ -214,6 +214,11 @@ pub(crate) fn router(
     }
     router
         .route("/admin/", get(|| async { Redirect::permanent("/admin") }))
+        // The Events page was Tournaments up to 1.3.36.
+        .route(
+            "/admin/tournaments",
+            get(|| async { Redirect::permanent("/admin/events") }),
+        )
         .route("/admin/login", get(login))
         .route("/admin/callback", get(callback))
         .route("/admin/logout", post(logout))

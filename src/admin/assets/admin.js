@@ -459,13 +459,13 @@ const SECTIONS = [
     editor: true,
   },
   {
-    path: '/admin/tournaments',
+    path: '/admin/events',
     group: 'Game',
-    name: 'Tournaments',
+    name: 'Events',
     icon: 'tournaments',
-    intro: 'Brackets of single or double elimination the server runs: players with Discord join from the game, their sets are matches.',
-    api: 'tournaments',
-    render: renderTournaments,
+    intro: 'What the server runs for the players: tournaments, whose sets are matches, and Ranked Rushes, RANKED standings of their own over a span of time.',
+    api: 'events',
+    render: renderEvents,
     editor: true,
   },
   {
@@ -5165,9 +5165,9 @@ const tournamentEntry = {
 const tournamentTabs = {
   NAMES: { live: 'Live', drafts: 'Drafts', ended: 'Ended', archive: 'Archive' },
   EMPTY: {
-    live: 'Nothing in the game now: publish one from Drafts.',
+    live: 'Nothing in the game now: publish a tournament from Drafts, or make a Ranked Rush.',
     drafts: 'No drafts: a new tournament starts as one.',
-    ended: 'None has ended yet.',
+    ended: 'No event has ended yet.',
   },
   tab: 'live',
   open: null, // The archived tournament whose card is open.
@@ -5208,7 +5208,7 @@ const tournamentTabs = {
     const had = document.activeElement?.dataset?.tab;
     const node = h(
       'div',
-      { class: 'segmented tournament-tabs', role: 'group', 'aria-label': 'Tournaments' },
+      { class: 'segmented tournament-tabs', role: 'group', 'aria-label': 'Events' },
       Object.entries(this.NAMES).map(([name, label]) =>
         h(
           'button',
@@ -5224,17 +5224,20 @@ const tournamentTabs = {
 };
 
 tournamentTabs.read();
-if (section.api === 'tournaments') {
+if (section.api === 'events') {
   window.addEventListener('hashchange', () => {
     tournamentTabs.read();
     poll();
   });
 }
 
-function renderTournaments(data) {
+/** The Events page: a tab's Ranked Rushes, then its tournaments. Its tabs
+ * count both. */
+function renderEvents(data) {
   if (!data.content) return [unreachable(data.error)];
-  const { tab, tournaments, archived, counts, rule_sets: ruleSets, series } = data.content;
-  tournamentForm.load(ruleSets, series, counts.live + counts.drafts === 0);
+  const { tab, tournaments, archived, counts, rushes, rush_counts: rushCounts, rule_sets: ruleSets, series } = data.content;
+  const all = Object.fromEntries(Object.keys(tournamentTabs.NAMES).map((name) => [name, (counts[name] || 0) + (rushCounts[name] || 0)]));
+  eventForm.load(ruleSets, series, all.live + all.drafts === 0);
   tournamentSettings.load(ruleSets, series);
   tournamentSet.load(tournaments);
   if (tab === 'archive' && tournamentTabs.scroll && tournaments.length) {
@@ -5243,9 +5246,9 @@ function renderTournaments(data) {
   }
   let shown;
   if (tab === 'archive') shown = renderArchive(archived, tournaments);
-  else if (tournaments.length) shown = tournaments.map(renderTournament);
+  else if (tournaments.length || rushes.length) shown = [...rushes.map(renderRush), ...tournaments.map(renderTournament)];
   else shown = [h('p', { class: 'empty' }, tournamentTabs.EMPTY[tab])];
-  return [tournamentTabs.render(tab, counts), ...shown];
+  return [tournamentTabs.render(tab, all), ...shown];
 }
 
 /** Unix seconds as a datetime-local input's value, in this browser's time
@@ -5327,42 +5330,74 @@ function tournamentFields(ruleSets, series, current) {
   };
 }
 
-/** The form for a new tournament, above the tabs. It stays out of the
- * polled page, so typing survives each refresh; folded while a tournament is
- * live or in the drafts, open when there is none. A new one is a draft. */
-const tournamentForm = {
+// What each kind of event is, under the new event's head.
+const EVENT_KINDS = {
+  tournament: ['Tournament', 'A draft first, out of the game: publish it to open it for entries, start it here when everybody is in.'],
+  rush: ['Ranked Rush', 'RANKED standings of their own between its start and its end: nobody joins, every RANKED result that counts counts. Whoever leads at the end wins.'],
+};
+
+/** The form for a new event, above the tabs: a tournament or a Ranked
+ * Rush. It stays out of the polled page, so typing survives each refresh;
+ * folded while an event is live or in the drafts, open when there is none.
+ * A new tournament is a draft; a new Rush counts from its start. */
+const eventForm = {
   node: null,
+  kind: 'tournament',
 
   load(ruleSets, series, unfolded) {
     if (this.node) return;
-    this.fields = tournamentFields(ruleSets, series, null);
+    this.forms = { tournament: tournamentFields(ruleSets, series, null), rush: rushFields(null) };
     this.status = h('span', { class: 'editor-status', role: 'status' });
+    this.submit = h('button', { class: 'button primary', type: 'submit' });
+    this.note = h('p');
+    this.fields = h('div', { class: 'event-fields' });
+    this.kinds = h(
+      'div',
+      { class: 'segmented', role: 'group', 'aria-label': 'Kind of event' },
+      Object.entries(EVENT_KINDS).map(([kind, [label]]) =>
+        h('button', { type: 'button', 'data-kind': kind, onclick: () => this.choose(kind) }, label),
+      ),
+    );
     const body = h(
       'form',
       { class: 'editor', onsubmit: (event) => { event.preventDefault(); this.save(); } },
-      this.fields.nodes,
-      h('div', { class: 'editor-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Make draft'), this.status),
+      this.kinds,
+      this.fields,
+      h('div', { class: 'editor-actions' }, this.submit, this.status),
     );
     this.node = h(
       'details',
       { class: 'card new-tournament', open: unfolded },
-      h(
-        'summary',
-        { class: 'card-head' },
-        h('h2', null, 'New tournament'),
-        h('p', null, 'A draft first, out of the game: publish it to open it for entries, start it here when everybody is in.'),
-      ),
+      h('summary', { class: 'card-head' }, h('h2', null, 'New event'), this.note),
       body,
     );
+    this.choose(this.kind);
     document.getElementById('body').before(this.node);
   },
 
+  choose(kind) {
+    this.kind = kind;
+    for (const button of this.kinds.children) button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+    this.fields.replaceChildren(...this.forms[kind].nodes);
+    this.submit.textContent = kind === 'rush' ? 'Make Ranked Rush' : 'Make draft';
+    this.note.textContent = EVENT_KINDS[kind][1];
+    setStatus(this.status, '');
+  },
+
   async save() {
+    const form = this.forms[this.kind];
     try {
-      await send('POST', '/admin/api/tournaments', this.fields.values());
-      this.fields.clear();
-      setStatus(this.status, 'Made: it is in Drafts', 'good');
-      tournamentTabs.go('drafts');
+      if (this.kind === 'rush') {
+        await send('POST', '/admin/api/rushes', form.values());
+        form.clear();
+        setStatus(this.status, 'Made: it is in Live', 'good');
+        tournamentTabs.go('live');
+      } else {
+        await send('POST', '/admin/api/tournaments', form.values());
+        form.clear();
+        setStatus(this.status, 'Made: it is in Drafts', 'good');
+        tournamentTabs.go('drafts');
+      }
     } catch (error) {
       setStatus(this.status, error.message, 'critical');
     }
@@ -5412,6 +5447,174 @@ const tournamentSettings = {
         tournament.hidden_at == null && warningNote('The game shows it: ', 'its players see the changes at once.'),
         fields.nodes,
         entrants > 0 && h('p', { class: 'editor-note' }, `It has ${plural(entrants, 'entrant', 'entrants')} (waiting ones counted): Most entrants can't be fewer.`),
+        h(
+          'div',
+          { class: 'editor-actions' },
+          status,
+          h('button', { class: 'button', type: 'button', onclick: () => this.dialog.close() }, 'Cancel'),
+          save,
+        ),
+      ),
+    );
+    if (!this.dialog.open) this.dialog.showModal();
+    fields.focus();
+  },
+};
+
+// --- Ranked Rushes ------------------------------------------------------
+
+// A Rush's stage (docs/events.md, "Stages"), with its badge tone.
+const RUSH_STAGES = {
+  scheduled: ['Scheduled', 'accent'],
+  running: ['Running', 'warning'],
+  settling: ['Settling', 'warning'],
+  finished: ['Finished', 'good'],
+  cancelled: ['Called off', null],
+};
+
+/** A Rush's name and times as fields, for the new one's form and Edit…'s
+ * dialog. Once it started its start stays, once it ended its end too: those
+ * fields are off and send what it has. `values()` reads them as the server
+ * takes them. */
+function rushFields(current) {
+  const { field } = editor;
+  const started = current != null && current.stage !== 'scheduled';
+  const ended = current != null && !['scheduled', 'running'].includes(current.stage);
+  const name = h('input', { maxlength: '64', required: true, value: current?.name });
+  // In this browser's time zone; an empty start: at once.
+  const starts = h('input', { type: 'datetime-local', value: localTime(current?.starts_at), disabled: started });
+  const ends = h('input', { type: 'datetime-local', required: true, value: localTime(current?.ends_at), disabled: ended });
+  const note = h(
+    'p',
+    { class: 'editor-note' },
+    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses, then the higher average ELO of the opponents met, then the earlier last win. Two Rushes never overlap.',
+  );
+  const seconds = (input) => (input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null);
+  return {
+    nodes: [field('Name', name), h('div', { class: 'editor-row' }, field('Starts (empty: at once)', starts), field('Ends', ends)), note],
+    values: () => ({
+      name: name.value,
+      starts_at: started ? current.starts_at : seconds(starts),
+      ends_at: ended ? current.ends_at : seconds(ends),
+    }),
+    clear() {
+      for (const input of [name, starts, ends]) input.value = '';
+    },
+    focus: () => name.focus(),
+  };
+}
+
+/** A Rush's action, then the page again; errors in its status line. */
+async function rushAction(rush, path, confirmText) {
+  if (confirmText && !window.confirm(confirmText)) return;
+  const status = document.getElementById(`rush-status-${rush.id}`);
+  try {
+    await send('POST', `/admin/api/rushes/${rush.id}/${path}`);
+    if (status) setStatus(status, '');
+    poll();
+  } catch (error) {
+    if (status) setStatus(status, error.message, 'critical');
+  }
+}
+
+/** A Rush's menu: Edit… always (what its stage lets change), Call off…
+ * before its end, Delete… but while it runs. */
+function rushMenu(rush) {
+  const open = ['scheduled', 'running'].includes(rush.stage);
+  return actionMenus.build(`rush-${rush.id}`, `More for ${rush.name}`, [
+    {
+      label: 'Edit…',
+      note: { scheduled: 'Its name and times', running: 'Its name and its end' }[rush.stage] || 'Its name',
+      action: () => rushSettings.open(rush),
+    },
+    open && {
+      label: 'Call off…',
+      note: 'Nobody wins it',
+      tone: 'danger',
+      action: () => rushAction(rush, 'cancel', `Call ${rush.name} off? Nobody wins it.`),
+    },
+    null,
+    {
+      label: 'Delete…',
+      note: rush.stage === 'running' ? 'Call it off first' : 'With its standings',
+      tone: 'danger',
+      disabled: rush.stage === 'running',
+      action: () => rushAction(rush, 'delete', `Delete ${rush.name} and its standings? This can't be undone.`),
+    },
+  ]);
+}
+
+/** A Rush's card: its stage, its times and its standings. */
+function renderRush(rush) {
+  const [text, tone] = RUSH_STAGES[rush.stage] || [rush.stage, null];
+  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
+  const winner = rush.stage === 'finished' && rush.standings.length ? ` · Won by ${rush.standings[0].name}` : '';
+  const left = rush.stage === 'running' ? ` · ${duration(rush.ends_at - Date.now() / 1000)} left` : '';
+  const standings = table(
+    [
+      { label: 'Place', num: true, cell: (place) => integer.format(place.place) },
+      {
+        label: 'Player',
+        cell: (place) => [h('strong', null, place.name), place.player_id == null && h('span', { class: 'sub' }, ' deleted since')],
+      },
+      { label: 'Wins', num: true, cell: (place) => integer.format(place.wins) },
+      { label: 'Losses', num: true, cell: (place) => integer.format(place.losses) },
+      {
+        label: "Opponents' ELO",
+        num: true,
+        cell: (place) => (place.opponents_elo == null ? '–' : integer.format(Math.round(place.opponents_elo))),
+      },
+      { label: 'Last win', cell: (place) => (place.last_win_at == null ? '–' : at(place.last_win_at)) },
+    ],
+    rush.standings,
+    rush.stage === 'scheduled' ? 'It has not started yet.' : 'No RANKED result counts yet.',
+  );
+  const node = card(
+    [rush.name, ' ', badge(tone, text), ' ', badge(null, 'Ranked Rush')],
+    `${at(rush.starts_at)} – ${at(rush.ends_at)}${left}${winner}`,
+    standings,
+    [h('span', { class: 'editor-status', id: `rush-status-${rush.id}`, role: 'status' })],
+  );
+  const head = node.querySelector('.card-head');
+  head.classList.add('has-menu');
+  head.append(rushMenu(rush));
+  return node;
+}
+
+/** Edit…: a Rush's name and times, in a dialog out of the polled page, so
+ * typing survives each refresh. */
+const rushSettings = {
+  dialog: null,
+
+  open(rush) {
+    if (!this.dialog) {
+      this.dialog = h('dialog', { class: 'confirm set-dialog settings-dialog', 'aria-labelledby': 'rush-settings-title' });
+      document.body.append(this.dialog);
+    }
+    const fields = rushFields(rush);
+    const status = h('span', { class: 'editor-status', role: 'status' });
+    const save = h('button', { class: 'button primary', type: 'submit' }, 'Save');
+    this.dialog.replaceChildren(
+      h(
+        'form',
+        {
+          class: 'editor',
+          onsubmit: async (event) => {
+            event.preventDefault();
+            save.disabled = true;
+            try {
+              await send('POST', `/admin/api/rushes/${rush.id}/settings`, fields.values());
+              this.dialog.close();
+              poll();
+            } catch (error) {
+              setStatus(status, error.message, 'critical');
+            }
+            save.disabled = false;
+          },
+        },
+        h('h2', { id: 'rush-settings-title' }, `Edit ${rush.name}`),
+        rush.stage === 'running' && warningNote('It runs: ', 'its start stays; its end may move, not into the past.'),
+        fields.nodes,
         h(
           'div',
           { class: 'editor-actions' },
@@ -6545,7 +6748,7 @@ async function poll() {
   const asked = ++polls;
   try {
     const query =
-      { logs: () => logs.query(), stats: () => statsView.query(), tournaments: () => tournamentTabs.query() }[section.api]?.() ??
+      { logs: () => logs.query(), stats: () => statsView.query(), events: () => tournamentTabs.query() }[section.api]?.() ??
       pageSearch.query();
     const api = route.id ? `${section.api}/${route.id}` : section.api || 'overview';
     const response = await fetch(`/admin/api/${api}${query}`, {

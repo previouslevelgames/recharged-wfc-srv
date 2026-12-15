@@ -36,7 +36,7 @@ const PAGES: [&str; 12] = [
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
-    "/admin/tournaments",
+    "/admin/events",
     "/admin/database",
     "/admin/logs",
 ];
@@ -1021,7 +1021,7 @@ async fn an_admin_schedules_a_tournament(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn an_admin_runs_a_ranked_rush(pool: PgPool) {
+async fn an_admin_runs_a_ranked_rush_on_the_events_page(pool: PgPool) {
     let (config, google) = fake_google().await;
     let mut admin = Browser::new(recharged_wfc_srv::App::new(pool).router(Some(config), None));
     sign_in(&mut admin, &google, "second@example.com").await;
@@ -1052,8 +1052,7 @@ async fn an_admin_runs_a_ranked_rush(pool: PgPool) {
         .await;
     assert_eq!(status, 400);
 
-    // On the Live tab of events, beside the tournaments, without standings
-    // yet.
+    // On the Live tab, beside the tournaments, without standings yet.
     let (_, _, body) = admin.get("/admin/api/events").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let shown = &data["content"]["rushes"][0];
@@ -1083,6 +1082,11 @@ async fn an_admin_runs_a_ranked_rush(pool: PgPool) {
         .post_json(&format!("/admin/api/rushes/{id}/cancel"), None)
         .await;
     assert_eq!(status, 404);
+
+    // The old page's address leads to Events.
+    let (status, headers, _) = admin.get("/admin/tournaments").await;
+    assert_eq!(status, 308);
+    assert_eq!(headers[header::LOCATION], "/admin/events");
 }
 
 #[sqlx::test]

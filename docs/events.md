@@ -1,7 +1,8 @@
 # Events
 
-Events are what admins run for the players: tournaments
-([tournaments.md](tournaments.md)) and Ranked Rushes.
+Events are what admins run for the players on the dashboard's **Events**
+page (`/admin/events`; up to 1.3.36 **Tournaments**, whose address leads
+there): tournaments ([tournaments.md](tournaments.md)) and Ranked Rushes.
 
 ## Ranked Rush
 
@@ -54,15 +55,19 @@ match that began at 21:55 and ends at 22:12 counts, and the Rush is final
 within a minute of 22:12; a match that began at 22:01 doesn't count and
 isn't waited for.
 
-## The admin API
+## The admin page
 
-Events come by the tabs tournaments have (`GET /admin/api/events?tab=`, see
-[tournaments.md](tournaments.md#the-admin-page)):
+The Events page has the tabs tournaments have (`GET
+/admin/api/events?tab=`, see [tournaments.md](tournaments.md#the-admin-page)):
 its answer has the tab's tournaments as `GET /admin/api/tournaments` does,
 and its Rushes in `rushes`, each with its `standings`, as they stand or as
 they were made final (none before its start). `rush_counts` says how many
 Rushes each tab has. A Rush is on `live` until its standings are final, then
 on `ended`; Rushes have no drafts and no archive.
+
+The page's **New event** card makes either kind: a tournament (a draft) or
+a Rush. Each Rush is a card with its stage, its times and its standings
+table; its menu has **Edit…**, **Call off…** and **Delete…**.
 
 An admin makes a Rush (`POST /admin/api/rushes` with `name`, 1 to 64
 characters, `starts_at`, Unix seconds or `null` for at once, and `ends_at`),
