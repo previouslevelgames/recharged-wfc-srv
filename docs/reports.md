@@ -800,7 +800,8 @@ set's games, a tournament's too, meet in RANKED as well: see
 [profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
 friend battles, matches against a game without Discord (or a retail one),
 RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
-no more games do not go. It goes as soon as both games sent their end, else
+no more games do not go; the database's view `ranked_results` has the
+matches that do. It goes as soon as both games sent their end, else
 2 minutes after its end, as a late report may still change it, and within 29
 days:
 
