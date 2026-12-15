@@ -176,7 +176,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let app = App::start(pool)
         .await?
         .with_replays(replays)
-        .with_ranked_discord(profiles.as_ref());
+        .with_ranked_discord(profiles.as_ref())
+        .with_ranked_skill(profiles.as_ref());
     if profiles
         .as_ref()
         .is_some_and(recharged_wfc_srv::profiles::Config::ranked_discord_only)

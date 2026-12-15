@@ -63,6 +63,8 @@ pub struct App {
     streams: Option<Arc<streams::Streams>>,
     /// RANKED with Discord players only, when it needs Discord.
     ranked_discord: Option<Arc<serverbrowser::DiscordGate>>,
+    /// RANKED by skill, with profiles (whose players have an ELO).
+    ranked_skill: Option<Arc<serverbrowser::SkillGate>>,
     /// This start of the server, which goes on where the one before stopped;
     /// none in a server on its own, as in tests ([`App::new`]).
     run: Option<runs::Run>,
@@ -121,6 +123,7 @@ impl App {
             replays: None,
             streams: None,
             ranked_discord: None,
+            ranked_skill: None,
             pool,
             tickets,
             run,
@@ -174,6 +177,14 @@ impl App {
                         config.test_sign_in,
                     ))
                 });
+        self
+    }
+
+    /// RANKED by skill, when the profile service runs (`profiles`): its
+    /// players' ELOs are on mariostrikers.gg.
+    pub fn with_ranked_skill(mut self, profiles: Option<&profiles::Config>) -> Self {
+        self.ranked_skill =
+            profiles.map(|_| Arc::new(serverbrowser::SkillGate::new(self.pool.clone())));
         self
     }
 
@@ -267,6 +278,7 @@ impl App {
             self.activity.clone(),
             self.pairings.clone(),
             self.ranked_discord.clone(),
+            self.ranked_skill.clone(),
             listener,
         )
         .await

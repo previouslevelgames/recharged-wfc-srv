@@ -12,6 +12,9 @@ pub const TEST_SIGN_IN: &str = "test_sign_in";
 /// "mariostrikers.gg"): off until an owner switches it on, and only for
 /// matches that ended since.
 pub const MARIOSTRIKERS_REPORTS: &str = "mariostrikers_reports";
+/// RANKED by skill (docs/profiles.md, "RANKED by skill"): on until an owner
+/// switches it off.
+pub const RANKED_BY_SKILL: &str = "ranked_by_skill";
 /// The live streams stopped (docs/reports.md, "Streams"): set on the
 /// dashboard's Streams page, off until an owner stops them.
 pub const STREAMS_PAUSED: &str = "streams_paused";

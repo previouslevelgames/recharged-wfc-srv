@@ -14,6 +14,10 @@
 //! that play RANKED by the same rules (`RR`, docs/profiles.md, "Official
 //! RANKED rules").
 //!
+//! RANKED by skill ([`SkillGate`]): any other ranked search lists only the
+//! games whose player's ELO is near its own player's, within a window that
+//! widens as the two search.
+//!
 //! For diagnosing, a search tells the activity and the log whom it found and
 //! why it left out each other game in a ranked search; [`explain`] says the
 //! same for a search and a session the admin asks about.
@@ -21,6 +25,7 @@
 mod crypt;
 mod discord;
 mod filter;
+mod skill;
 
 use std::{
     collections::HashSet,
@@ -43,6 +48,8 @@ use crypt::CHALLENGE_LEN;
 pub use discord::DiscordGate;
 use discord::RankedPlayers;
 use filter::{Failed, Filter};
+pub use skill::SkillGate;
+use skill::Skills;
 
 /// The game's secret key, which also keys its QR2 challenges.
 const SECRET_KEY: &[u8] = b"B4LdGW";
@@ -80,20 +87,22 @@ const STRING_VALUE: u8 = 0xFF;
 /// The list ends with a server of no flags at 255.255.255.255.
 const LAST_SERVER: [u8; 5] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF];
 
-/// `discord`: RANKED needs Discord.
+/// `discord`: RANKED needs Discord; `skill`: RANKED by skill.
 pub async fn serve(
     master: Arc<Master>,
     activity: Arc<Activity>,
     pairings: Arc<Pairings>,
     discord: Option<Arc<DiscordGate>>,
+    skill: Option<Arc<SkillGate>>,
     listener: TcpListener,
 ) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
         let (master, activity, pairings) = (master.clone(), activity.clone(), pairings.clone());
-        let discord = discord.clone();
+        let (discord, skill) = (discord.clone(), skill.clone());
         tokio::spawn(async move {
-            if let Err(error) = connection(master, activity, pairings, discord, stream, peer).await
+            if let Err(error) =
+                connection(master, activity, pairings, discord, skill, stream, peer).await
             {
                 debug!(target: "serverbrowser", %peer, %error, "connection failed");
             }
@@ -106,6 +115,7 @@ async fn connection(
     activity: Arc<Activity>,
     pairings: Arc<Pairings>,
     discord: Option<Arc<DiscordGate>>,
+    skill: Option<Arc<SkillGate>>,
     mut stream: TcpStream,
     peer: SocketAddr,
 ) -> std::io::Result<()> {
@@ -133,7 +143,12 @@ async fn connection(
                 Some(gate) => discord_players(gate, &master, &request).await,
                 None => None,
             };
-            if let Some(reply) = answer(&master, &activity, &pairings, players, &request, peer) {
+            let skills = match &skill {
+                Some(gate) => ranked_skills(gate, &master, &request).await,
+                None => None,
+            };
+            let steering = Steer { players, skills };
+            if let Some(reply) = answer(&master, &activity, &pairings, steering, &request, peer) {
                 stream.write_all(&reply).await?;
             }
         }
@@ -169,19 +184,49 @@ async fn discord_players(
     Some(gate.players(&profiles).await)
 }
 
+/// For a ranked search by a game: its player's and the searching games'
+/// players' ELOs, and their searches' windows. None for any other request.
+async fn ranked_skills(gate: &SkillGate, master: &Master, request: &[u8]) -> Option<Skills> {
+    if request.get(2) != Some(&LIST_REQUEST) {
+        return None;
+    }
+    let list = ListRequest::parse(request)?;
+    let searcher = searcher(&list.filter)??;
+    if !is_ranked_search(&list.filter) {
+        return None;
+    }
+    let mut profiles: Vec<i32> = master
+        .sessions()
+        .iter()
+        .filter(|(_, session)| session.field("dwc_mtype") == Some(RANKED_SEARCH))
+        .filter_map(|(_, session)| profile(session))
+        .filter(|&profile_id| profile_id != searcher)
+        .collect();
+    profiles.sort_unstable();
+    profiles.dedup();
+    gate.skills(searcher, &profiles).await
+}
+
+/// What the server knows besides the sessions for a ranked search:
+/// `players`, where RANKED needs Discord, the profiles of Discord players
+/// among the searcher and the games; `skills`, for RANKED by skill.
+#[derive(Default)]
+struct Steer {
+    players: Option<RankedPlayers>,
+    skills: Option<Skills>,
+}
+
 /// A search for anybody searching like the game (`dwc_mtype = 0`), as
 /// RANKED's is.
 fn is_ranked_search(filter: &str) -> bool {
     filter.contains(&format!("dwc_mtype = {RANKED_SEARCH}"))
 }
 
-/// `discord`: for a ranked search where RANKED needs Discord, the profiles of
-/// Discord players among the searcher and the games.
 fn answer(
     master: &Arc<Master>,
     activity: &Arc<Activity>,
     pairings: &Pairings,
-    discord: Option<RankedPlayers>,
+    steer: Steer,
     request: &[u8],
     peer: SocketAddr,
 ) -> Option<Vec<u8>> {
@@ -194,8 +239,9 @@ fn answer(
                 // A lookup of one host: a friend's, kept or not.
                 None => Steering::None,
                 Some(profile_id) => Steering::search(pairings, profile_id, &sessions)
-                    .needing_discord(profile_id, discord)
-                    .by_rules(&list.filter),
+                    .needing_discord(profile_id, steer.players)
+                    .by_rules(&list.filter)
+                    .by_skill(steer.skills),
             };
             let (reply, listed) = list.reply(&sessions, peer, &steering, searcher.flatten())?;
             if let Some(profile_id) = searcher {
@@ -298,11 +344,13 @@ enum Steering {
     /// RANKED needs Discord only the games of these profiles' `ready`,
     /// Discord players' with their mariostrikers.gg profile. A ranked
     /// search's: only the games of its `rules` (`RR`; none: an older
-    /// Recharged's, which meets only games without one).
+    /// Recharged's, which meets only games without one), and by `skills`
+    /// only those near its player's ELO.
     Unkept {
         kept: Vec<i32>,
         discord: Option<RankedPlayers>,
         rules: Option<Option<i64>>,
+        skills: Option<Skills>,
     },
     /// A ranked search by a game in no match whose player has no Discord,
     /// where RANKED needs it: nothing.
@@ -347,6 +395,7 @@ impl Steering {
                     .collect(),
                 discord: None,
                 rules: None,
+                skills: None,
             },
         }
     }
@@ -357,7 +406,15 @@ impl Steering {
     /// kept game, as it is.
     fn needing_discord(self, searcher: Option<i32>, discord: Option<RankedPlayers>) -> Self {
         match (self, discord) {
-            (Self::Unkept { kept, rules, .. }, Some(players)) => {
+            (
+                Self::Unkept {
+                    kept,
+                    rules,
+                    skills,
+                    ..
+                },
+                Some(players),
+            ) => {
                 let among = |profiles: &HashSet<i32>| {
                     searcher.is_some_and(|profile_id| profiles.contains(&profile_id))
                 };
@@ -366,6 +423,7 @@ impl Steering {
                         kept,
                         discord: Some(players),
                         rules,
+                        skills,
                     }
                 } else if among(&players.without_site_profile) {
                     Self::NoSiteProfile
@@ -383,10 +441,36 @@ impl Steering {
     /// Another search, or a kept game's, as it is.
     fn by_rules(self, filter: &str) -> Self {
         match self {
-            Self::Unkept { kept, discord, .. } if is_ranked_search(filter) => Self::Unkept {
+            Self::Unkept {
+                kept,
+                discord,
+                skills,
+                ..
+            } if is_ranked_search(filter) => Self::Unkept {
                 kept,
                 discord,
                 rules: Some(searched_rules(filter)),
+                skills,
+            },
+            steering => steering,
+        }
+    }
+
+    /// A ranked search by a game in no match lists by `skills` (RANKED by
+    /// skill) only the games near its player's ELO. Another search, or a
+    /// kept game's, as it is.
+    fn by_skill(self, skills: Option<Skills>) -> Self {
+        match self {
+            Self::Unkept {
+                kept,
+                discord,
+                rules: Some(rules),
+                ..
+            } => Self::Unkept {
+                kept,
+                discord,
+                rules: Some(rules),
+                skills,
             },
             steering => steering,
         }
@@ -614,6 +698,9 @@ enum Skip<'f> {
     /// This game plays RANKED by other rules than the searching game, or
     /// one of the two is an older Recharged (no `RR`).
     OtherRules,
+    /// This game's player's ELO and the searching game's player's are
+    /// further apart than the wider of their two searches' windows.
+    Skill { mine: i64, theirs: i64, window: i64 },
     /// The session fails this part of the filter.
     Filter(Failed<'f>),
 }
@@ -663,6 +750,14 @@ impl Skip<'_> {
                     rules_text(searched)
                 )
             }
+            Self::Skill {
+                mine,
+                theirs,
+                window,
+            } => format!(
+                "its player's ELO {theirs} is more than {window} from the searching player's \
+                 {mine} (RANKED by skill)"
+            ),
             Self::Filter(failed) => failed.describe(seen(steering, session)),
         }
     }
@@ -709,6 +804,16 @@ fn skip<'f>(
         Steering::Unkept {
             rules: Some(rules), ..
         } if session_rules(session) != *rules => Some(Skip::OtherRules),
+        Steering::Unkept {
+            skills: Some(skills),
+            ..
+        } => profile(session)
+            .and_then(|profile_id| skills.apart(profile_id))
+            .map(|(mine, theirs, window)| Skip::Skill {
+                mine,
+                theirs,
+                window,
+            }),
         _ => None,
     }
 }
@@ -807,6 +912,7 @@ fn server(address: SocketAddr, session: &Session, fields: &[&str]) -> Option<Vec
 mod tests {
     use super::*;
     use crate::pairing::Seat;
+    use std::collections::HashMap;
 
     /// The port's request for its host's session, as the server received it.
     const LOOKUP: &[u8] = b"\x00\x8d\x00\x01\x03\x00\x00\x00\x00mschargedwii\x00mschargedwii\x00Y];98goldwc_pid = 1000000000\x00\\numplayers\\maxplayers\\dwc_pid\\dwc_mtype\\dwc_mresv\\dwc_mver\\dwc_eval\x00\x00\x00\x00\x80\x06\x00\x00\x00";
@@ -1172,6 +1278,7 @@ mod tests {
             kept: Vec::new(),
             discord: None,
             rules: None,
+            skills: None,
         });
         assert_eq!((free.count, free.profiles.len()), (0, 0));
         assert_eq!(
@@ -1185,6 +1292,7 @@ mod tests {
             kept: vec![1000000001],
             discord: None,
             rules: None,
+            skills: None,
         });
         assert_eq!(
             kept.missed[0].why,
@@ -1262,6 +1370,75 @@ mod tests {
         pairings.ready_one_on_one(7, 0, 1000000000, "R4QE");
         pairings.ready_one_on_one(7, 1, 1000000002, "R4QE");
         assert_eq!(found(None).profiles, [1000000002]);
+    }
+
+    #[test]
+    fn ranked_searches_meet_by_skill() {
+        let master = Master::default();
+        // Players 2, 3 and 4 searching (older Recharged, as captured).
+        let addresses: [SocketAddr; 3] = [
+            "192.168.1.131:53103".parse().unwrap(),
+            "192.168.1.133:53105".parse().unwrap(),
+            "192.168.1.134:53106".parse().unwrap(),
+        ];
+        for (n, address) in addresses.into_iter().enumerate() {
+            let profile = format!("100000000{}", n + 1);
+            master.answer(
+                &replace(SEARCHING, b"1000000001", profile.as_bytes()),
+                address,
+            );
+        }
+        let sessions = master.sessions();
+        let pairings = Pairings::default();
+        let found = |skills: Option<Skills>| {
+            let request = ListRequest {
+                filter: RANKED.to_owned(),
+                ..ListRequest::parse(LOOKUP).unwrap()
+            };
+            let steering = Steering::search(&pairings, Some(1000000000), &sessions)
+                .by_rules(RANKED)
+                .by_skill(skills);
+            request
+                .reply(&sessions, client(), &steering, Some(1000000000))
+                .unwrap()
+                .1
+        };
+        // The searcher's player is at 1000; 2's at 1090, 3's at 1400, and
+        // 4's has none. All searches are new: 100 apart at most.
+        let skills = Skills {
+            searcher: 1000000000,
+            elos: HashMap::from([(1000000000, 1000), (1000000001, 1090), (1000000002, 1400)]),
+            windows: HashMap::new(),
+        };
+        let listed = found(Some(skills.clone()));
+        assert_eq!(listed.profiles, [1000000001, 1000000003]);
+        assert_eq!(
+            listed.missed,
+            [Miss {
+                profile_id: 1000000002,
+                why: "its player's ELO 1400 is more than 100 from the searching player's 1000 \
+                      (RANKED by skill)"
+                    .to_owned(),
+            }]
+        );
+        // 3 searched for a minute: anybody meets them.
+        let open = Skills {
+            windows: HashMap::from([(1000000002, None)]),
+            ..skills
+        };
+        assert_eq!(found(Some(open)).profiles.len(), 3);
+        // Switched off: as before.
+        assert_eq!(found(None).profiles.len(), 3);
+
+        // Games kept for a match meet whatever their skill.
+        pairings.ready_one_on_one(7, 0, 1000000000, "R4QE");
+        pairings.ready_one_on_one(7, 1, 1000000002, "R4QE");
+        let far = Skills {
+            searcher: 1000000000,
+            elos: HashMap::from([(1000000000, 1000), (1000000002, 1400)]),
+            windows: HashMap::new(),
+        };
+        assert_eq!(found(Some(far)).profiles, [1000000002]);
     }
 
     #[test]

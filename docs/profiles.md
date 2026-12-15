@@ -1345,6 +1345,28 @@ one host (a friend's game) is no search. The server browser's log and
 mariostrikers.gg profile (yet)", for a game left out so.
 `RANKED_NEEDS_DISCORD=false` lets everyone meet in RANKED again.
 
+### RANKED by skill
+
+From 1.3.37 RANKED outside a set matches players by skill: a ranked search
+by a game in no set lists only the games whose player's ELO on
+mariostrikers.gg (see "mariostrikers.gg") is near its own player's. Two
+games meet when their ELOs are no further apart than the wider of their two
+searches' windows: 100 for a search that began less than 15 seconds ago,
+then 200, 300 and 400, each 15 seconds later, and anybody once a search has
+gone on for a minute. So a player searching alone at either end of the
+ladder still finds an opponent within a minute, and whoever has searched the
+longer decides. A search begins with the first list its game asks for, and
+is over once its game has asked for none in 20 seconds; the server keeps
+these times in memory.
+
+A game whose player has no ELO (no Discord, no profile there, statistics
+hidden, or a server without the site's key) meets anybody, as before, and so
+does its search. The games of a set meet as above, whatever their ELOs. The
+server browser's log and `/admin`'s activity say "its player's ELO 1400 is
+more than 100 from the searching player's 1000 (RANKED by skill)" for a game
+left out so. It is on unless an owner switched `ranked_by_skill` off;
+switched off, RANKED lists as without it.
+
 ### RANKED tickets
 
 A RANKED draft outside a set sorts its two players by their ELO on
