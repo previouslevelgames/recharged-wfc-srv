@@ -511,6 +511,50 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
 }
 
 #[sqlx::test]
+async fn only_an_owner_switches_ranked_by_skill_and_it_needs_profiles(pool: PgPool) {
+    const SWITCH: &str = "/admin/api/settings/ranked-by-skill";
+    let (config, google) = fake_google().await;
+    let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
+    let app =
+        recharged_wfc_srv::App::new(pool.clone()).router(Some(config.clone()), Some(profiles));
+    let off = serde_json::json!({ "enabled": false });
+
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.put_json(SWITCH, off.clone()).await.0, 403);
+
+    // On until an owner switches it.
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let state = &data["content"]["ranked_by_skill"];
+    assert_eq!(state["enabled"], true, "{body}");
+    assert_eq!(state["switch"], serde_json::Value::Null, "{body}");
+
+    let (status, state) = owner.put_json(SWITCH, off).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["enabled"], false);
+    assert_eq!(state["switch"]["changed_by"], "owner@example.com");
+    let kept: bool =
+        sqlx::query_scalar("SELECT enabled FROM switches WHERE name = 'ranked_by_skill'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!kept);
+
+    // Without profiles there is nothing to switch.
+    let bare = recharged_wfc_srv::App::new(pool).router(Some(config), None);
+    let mut owner = Browser::new(bare);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(data["content"]["ranked_by_skill"].is_null(), "{body}");
+    let on = serde_json::json!({ "enabled": true });
+    assert_eq!(owner.put_json(SWITCH, on).await.0, 404);
+}
+
+#[sqlx::test]
 async fn only_an_owner_sets_the_streams_limits_and_stops_them_and_a_restart_keeps_them(
     pool: PgPool,
 ) {
@@ -1184,6 +1228,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/maintenance/wipe-leaderboards"),
         ("POST", "/admin/api/maintenance/run"),
         ("PUT", "/admin/api/settings/test-sign-in"),
+        ("PUT", "/admin/api/settings/ranked-by-skill"),
         ("PUT", "/admin/api/settings/mariostrikers-reports"),
         ("POST", "/admin/api/settings/launcher-message"),
         ("DELETE", "/admin/api/settings/launcher-message"),

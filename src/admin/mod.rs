@@ -306,6 +306,10 @@ pub(crate) fn router(
         .route("/admin/api/settings", get(api_settings))
         .route("/admin/api/settings/test-sign-in", put(switch_test_sign_in))
         .route(
+            "/admin/api/settings/ranked-by-skill",
+            put(switch_ranked_by_skill),
+        )
+        .route(
             "/admin/api/settings/mariostrikers-reports",
             put(switch_mariostrikers_reports),
         )
@@ -1783,6 +1787,46 @@ async fn switch_test_sign_in(
     }
     match settings::test_sign_in(&state.pool, default).await {
         Ok(test_sign_in) => Json(test_sign_in).into_response(),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
+}
+
+/// Switches RANKED by skill on or off: the next ranked search lists so
+/// (docs/profiles.md, "RANKED by skill").
+async fn switch_ranked_by_skill(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<SwitchForm>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if state.test_sign_in.is_none() {
+        return error(StatusCode::NOT_FOUND, "this server has no profiles");
+    }
+    let switched = crate::switches::set(
+        &state.pool,
+        crate::switches::RANKED_BY_SKILL,
+        form.enabled,
+        &owner.email,
+    )
+    .await;
+    if let Err(failure) = switched {
+        warn!(target: "admin", error = %failure, "database error");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+    }
+    if form.enabled {
+        info!(target: "admin", email = %owner.email, "RANKED by skill switched on");
+    } else {
+        warn!(target: "admin", email = %owner.email, "RANKED by skill switched off");
+    }
+    match settings::ranked_by_skill(&state.pool).await {
+        Ok(ranked_by_skill) => Json(ranked_by_skill).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")

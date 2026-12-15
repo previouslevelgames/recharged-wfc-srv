@@ -5645,7 +5645,11 @@ function renderSettings(data) {
   if (!data.content) return [unreachable(data.error)];
   const settings = data.content;
   launcherMessage.load(settings.launcher_message);
-  const body = [testSignInCard(settings.test_sign_in), mariostrikersReportsCard(settings.mariostrikers_reports)];
+  const body = [
+    testSignInCard(settings.test_sign_in),
+    rankedBySkillCard(settings.ranked_by_skill),
+    mariostrikersReportsCard(settings.mariostrikers_reports),
+  ];
   if (Object.values(settings).every((setting) => setting == null)) {
     body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles: it has no launcher message or switches.' }));
   }
@@ -5701,6 +5705,64 @@ const testSwitch = {
     try {
       await send('PUT', '/admin/api/settings/test-sign-in', { enabled });
       this.result = [enabled ? 'Test sign-in is on.' : 'Test sign-in is off.', 'good'];
+    } catch (error) {
+      this.result = [error.message, 'critical'];
+    }
+    this.busy = false;
+    poll();
+  },
+};
+
+/** RANKED by skill (docs/profiles.md, "RANKED by skill"): a ranked search
+ * lists the games near its player's ELO first. None on a server without
+ * profiles. */
+function rankedBySkillCard(skill) {
+  if (!skill) return null;
+  const how = skill.switch
+    ? `Switched ${skill.enabled ? 'on' : 'off'} by ${skill.switch.changed_by}, ${dateTime.format(new Date(skill.switch.changed_at))}.`
+    : 'On until an owner switches it off here.';
+  return h(
+    'section',
+    { class: 'card' },
+    h(
+      'header',
+      { class: 'card-head' },
+      h('h2', null, 'RANKED by skill'),
+      badge(skill.enabled ? 'good' : 'warning', skill.enabled ? 'On' : 'Off'),
+    ),
+    h(
+      'div',
+      { class: 'operation' },
+      h('p', null, 'A RANKED search outside a set lists only the games whose player\'s ELO on mariostrikers.gg is within 100 of its own player\'s, 100 more every 15 seconds it goes on, and anybody after a minute. A player without an ELO meets anybody.'),
+      !skill.enabled && warningNote('Off: RANKED pairs anybody with anybody, whatever their ELOs.'),
+      h(
+        'div',
+        { class: 'editor-actions' },
+        h(
+          'button',
+          { class: 'button', type: 'button', disabled: skillSwitch.busy, onclick: () => skillSwitch.set(!skill.enabled) },
+          skill.enabled ? 'Switch off' : 'Switch on',
+        ),
+        skillSwitch.result
+          ? h('span', { class: 'editor-status', role: 'status', 'data-tone': skillSwitch.result[1] }, skillSwitch.result[0])
+          : h('span', { class: 'editor-status', role: 'status' }, how),
+      ),
+    ),
+  );
+}
+
+/** Switching RANKED by skill: the next ranked search lists so. */
+const skillSwitch = {
+  busy: false,
+  result: null, // [text, tone] of the last attempt.
+
+  async set(enabled) {
+    this.busy = true;
+    this.result = null;
+    render(lastData);
+    try {
+      await send('PUT', '/admin/api/settings/ranked-by-skill', { enabled });
+      this.result = [enabled ? 'RANKED by skill is on.' : 'RANKED by skill is off.', 'good'];
     } catch (error) {
       this.result = [error.message, 'critical'];
     }

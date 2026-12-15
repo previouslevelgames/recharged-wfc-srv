@@ -1364,8 +1364,10 @@ hidden, or a server without the site's key) meets anybody, as before, and so
 does its search. The games of a set meet as above, whatever their ELOs. The
 server browser's log and `/admin`'s activity say "its player's ELO 1400 is
 more than 100 from the searching player's 1000 (RANKED by skill)" for a game
-left out so. It is on unless an owner switched `ranked_by_skill` off;
-switched off, RANKED lists as without it.
+left out so. It is on unless an owner switches **RANKED by skill** off on
+`/admin`'s Settings page (`PUT /admin/api/settings/ranked-by-skill` with
+`{"enabled": false}`), which holds across restarts; switched off, RANKED
+lists as without it, from the next search on.
 
 ### RANKED tickets
 

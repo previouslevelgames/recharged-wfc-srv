@@ -1,7 +1,7 @@
 //! The Settings page: what an owner changes at once and can change back,
-//! each kept across restarts: the launcher's message, test sign-in and the
-//! RANKED results sent to mariostrikers.gg. Each is there only on a server
-//! that has it. The streams' limits and stop are on the Streams page
+//! each kept across restarts: the launcher's message, test sign-in, RANKED by
+//! skill and the RANKED results sent to mariostrikers.gg. Each is there only
+//! on a server that has it. The streams' limits and stop are on the Streams page
 //! ([`super::streams_page`]), beside what the streams send.
 
 use serde::Serialize;
@@ -19,6 +19,8 @@ pub struct Settings {
     launcher_message: Option<LauncherMessage>,
     /// None on a server without profiles.
     test_sign_in: Option<TestSignIn>,
+    /// None on a server without profiles.
+    ranked_by_skill: Option<RankedBySkill>,
     /// None without profiles with a mariostrikers.gg key.
     mariostrikers_reports: Option<MarioStrikersReports>,
 }
@@ -119,6 +121,23 @@ pub async fn test_sign_in(pool: &PgPool, default: bool) -> Result<TestSignIn, sq
     })
 }
 
+/// RANKED by skill (docs/profiles.md, "RANKED by skill"): on until an owner
+/// switches it off.
+#[derive(Debug, Serialize)]
+pub struct RankedBySkill {
+    pub enabled: bool,
+    /// The owner's last switch.
+    pub switch: Option<Switch>,
+}
+
+pub async fn ranked_by_skill(pool: &PgPool) -> Result<RankedBySkill, sqlx::Error> {
+    let switch = switches::get(pool, switches::RANKED_BY_SKILL).await?;
+    Ok(RankedBySkill {
+        enabled: switch.as_ref().is_none_or(|switch| switch.enabled),
+        switch,
+    })
+}
+
 /// `test_sign_in`: `PROFILES_TEST_SIGN_IN` while profiles run;
 /// `mariostrikers`: whether they run with a mariostrikers.gg key.
 pub async fn read(
@@ -126,16 +145,18 @@ pub async fn read(
     test_sign_in: Option<bool>,
     mariostrikers: bool,
 ) -> Result<Settings, sqlx::Error> {
-    let (launcher_message, test_sign_in) = match test_sign_in {
+    let (launcher_message, test_sign_in, ranked_by_skill) = match test_sign_in {
         Some(default) => (
             Some(self::launcher_message(pool).await?),
             Some(self::test_sign_in(pool, default).await?),
+            Some(self::ranked_by_skill(pool).await?),
         ),
-        None => (None, None),
+        None => (None, None, None),
     };
     Ok(Settings {
         launcher_message,
         test_sign_in,
+        ranked_by_skill,
         mariostrikers_reports: if mariostrikers {
             Some(mariostrikers_reports(pool).await?)
         } else {
