@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,\n                                                 home_captain, away_captain, release)\n                 VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8cae8d3a89872e0172340143687e0bfd76baf5e14e0f1bd431aa0f0c3eb6b66"
+}

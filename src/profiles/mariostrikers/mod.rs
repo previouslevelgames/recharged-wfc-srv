@@ -330,6 +330,58 @@ pub fn ranked_finished() {
     }
 }
 
+/// Keeps the ELO the player of a RANKED match's side has now, the first time
+/// that side reports (docs/reports.md, "ELO at the start"): the site rates the
+/// match only after it ends, so this is the ELO it was played at. A side
+/// whose player has none (no Discord, no profile there, statistics hidden, no
+/// key) is looked at once too, and keeps none.
+pub async fn note_elo(pool: &PgPool, match_id: i64, side: &str) -> Result<(), sqlx::Error> {
+    note_elo_by(pool, match_id, side, |discord_id| {
+        standing(discord_id).and_then(|standing| standing.elo)
+    })
+    .await
+}
+
+/// [`note_elo`], with the ELO of a Discord account from `elo`.
+async fn note_elo_by(
+    pool: &PgPool,
+    match_id: i64,
+    side: &str,
+    elo: impl Fn(&str) -> Option<i64>,
+) -> Result<(), sqlx::Error> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT account.external_id AS "discord?"
+           FROM online_match_sides s
+           LEFT JOIN player_wfc_profiles bound ON bound.profile_id = s.profile_id
+           LEFT JOIN player_identities account
+             ON account.player_id = bound.player_id AND account.provider = 'discord'
+           WHERE s.match_id = $1 AND s.side = $2 AND s.elo_at IS NULL
+           LIMIT 1"#,
+        match_id,
+        side,
+    )
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(());
+    };
+    let elo = row
+        .discord
+        .as_deref()
+        .and_then(&elo)
+        .and_then(|elo| i32::try_from(elo).ok());
+    sqlx::query!(
+        "UPDATE online_match_sides SET elo = $3, elo_at = now()
+         WHERE match_id = $1 AND side = $2 AND elo_at IS NULL",
+        match_id,
+        side,
+        elo,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The standing of the Discord account `discord_id` as kept, none without a
 /// key, before the first answer, or without a profile there.
 pub fn standing(discord_id: &str) -> Option<Standing> {
@@ -1051,5 +1103,81 @@ mod tests {
         )
         .unwrap();
         assert_eq!(error.code, "INVALID_DISCORD_TOKEN");
+    }
+
+    /// A RANKED match whose home side plays for a Discord player and whose
+    /// away side for a Mii player: its id.
+    async fn ranked_match(pool: &PgPool) -> i64 {
+        let mut profiles = Vec::new();
+        for (user_id, gsbrcd) in [(11, "R4QEaaaaaaa"), (12, "R4QEbbbbbbb")] {
+            crate::accounts::log_in(pool, user_id).await.unwrap();
+            let profile =
+                crate::accounts::profile_login(pool, user_id, gsbrcd, Some("Mii"), "10.0.0.1")
+                    .await
+                    .unwrap();
+            profiles.push(profile.profile_id);
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO players (display_name) VALUES ('Birnen'), ('Sam');
+             INSERT INTO player_identities (provider, external_id, player_id, username) VALUES
+                 ('discord', '195905866527014912', 1, 'birnen');
+             INSERT INTO player_wfc_profiles (profile_id, player_id) VALUES ({}, 1), ({}, 2);",
+            profiles[0], profiles[1],
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let id = sqlx::query_scalar!(
+            "INSERT INTO online_matches (release, mode, best_of, home_mii, away_mii,
+                                         home_captain, away_captain)
+             VALUES ('R4QE', 'ranked', 3, 'A', 'B', 'mario', 'bowser') RETURNING match_id"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for (side, profile) in [("home", profiles[0]), ("away", profiles[1])] {
+            sqlx::query!(
+                "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,
+                                                 home_captain, away_captain, release)
+                 VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE')",
+                id,
+                side,
+                profile,
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    async fn elos(pool: &PgPool, id: i64) -> Vec<(Option<i32>, bool)> {
+        sqlx::query!(
+            "SELECT elo, elo_at FROM online_match_sides WHERE match_id = $1 ORDER BY side DESC",
+            id,
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.elo, row.elo_at.is_some()))
+        .collect()
+    }
+
+    #[sqlx::test]
+    async fn a_side_keeps_the_elo_it_began_at(pool: PgPool) {
+        let id = ranked_match(&pool).await;
+        let at =
+            |elo: i64| move |discord_id: &str| (discord_id == "195905866527014912").then_some(elo);
+
+        note_elo_by(&pool, id, "home", at(812)).await.unwrap();
+        note_elo_by(&pool, id, "away", at(812)).await.unwrap();
+        // Home's Discord player has 812; away's Mii player has none, looked at
+        // all the same.
+        assert_eq!(elos(&pool, id).await, [(Some(812), true), (None, true)]);
+
+        // The site rated the match since: the sides keep what they began at.
+        note_elo_by(&pool, id, "home", at(830)).await.unwrap();
+        assert_eq!(elos(&pool, id).await, [(Some(812), true), (None, true)]);
     }
 }

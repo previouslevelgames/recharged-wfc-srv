@@ -826,12 +826,22 @@ report, the two players' standings are asked again 5, 15 and 45 seconds
 later, within the 100 a minute (see profiles.md, "mariostrikers.gg"), so
 their new ELO shows without waiting for the 5 minutes.
 
+### ELO at the start
+
+The first report of a RANKED match's side (its game's start) keeps the ELO
+its player has on mariostrikers.gg then, from the standings the server keeps
+([profiles.md](profiles.md#mariostrikersgg)), in `online_match_sides.elo`:
+the site rates the match only after it ends, so it is the ELO the match was
+played at. `elo_at` says when it was looked at; `elo` stays `null` for a
+player without one (no Discord, no profile there, statistics hidden, a
+server without the site's key).
+
 ## Tables
 
 | Table | |
 |---|---|
 | `online_matches` | one row per match: release, mode, `best_of`, state, each team's Mii and captain, games won, winner, times, the forfeit that decided it |
-| `online_match_sides` | each side a game reported: profile, its game's release, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit, the [live score](#live-score) |
+| `online_match_sides` | each side a game reported: profile, its game's release, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit, the [live score](#live-score), its player's [ELO at the start](#elo-at-the-start) |
 | `online_match_games` | each side's view of each game |
 | `online_match_events` | each report as it came, for the match's timeline |
 | `report_refusals` | the refused reports of each known profile: how many, the last problem and address |
