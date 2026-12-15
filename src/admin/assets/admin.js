@@ -5239,6 +5239,7 @@ function renderEvents(data) {
   const all = Object.fromEntries(Object.keys(tournamentTabs.NAMES).map((name) => [name, (counts[name] || 0) + (rushCounts[name] || 0)]));
   eventForm.load(ruleSets, series, all.live + all.drafts === 0);
   tournamentSettings.load(ruleSets, series);
+  rushSettings.ruleSets = ruleSets;
   tournamentSet.load(tournaments);
   if (tab === 'archive' && tournamentTabs.scroll && tournaments.length) {
     tournamentTabs.scroll = false;
@@ -5346,7 +5347,7 @@ const eventForm = {
 
   load(ruleSets, series, unfolded) {
     if (this.node) return;
-    this.forms = { tournament: tournamentFields(ruleSets, series, null), rush: rushFields(null) };
+    this.forms = { tournament: tournamentFields(ruleSets, series, null), rush: rushFields(ruleSets, null) };
     this.status = h('span', { class: 'editor-status', role: 'status' });
     this.submit = h('button', { class: 'button primary', type: 'submit' });
     this.note = h('p');
@@ -5472,33 +5473,45 @@ const RUSH_STAGES = {
   cancelled: ['Called off', null],
 };
 
-/** A Rush's name and times as fields, for the new one's form and Edit…'s
- * dialog. Once it started its start stays, once it ended its end too: those
- * fields are off and send what it has. `values()` reads them as the server
- * takes them. */
-function rushFields(current) {
-  const { field } = editor;
+/** A Rush's name, times and rules as fields, for the new one's form and
+ * Edit…'s dialog. Once it started its start and rules stay, once it ended its
+ * end too: those fields are off and send what it has. `values()` reads them
+ * as the server takes them. */
+function rushFields(ruleSets, current) {
+  const { field, select } = editor;
   const started = current != null && current.stage !== 'scheduled';
   const ended = current != null && !['scheduled', 'running'].includes(current.stage);
   const name = h('input', { maxlength: '64', required: true, value: current?.name });
   // In this browser's time zone; an empty start: at once.
   const starts = h('input', { type: 'datetime-local', value: localTime(current?.starts_at), disabled: started });
   const ends = h('input', { type: 'datetime-local', required: true, value: localTime(current?.ends_at), disabled: ended });
+  // '': the official rules. A rule set deleted since its end is none.
+  const ruleIds = ['', ...ruleSets.map((set) => set.id)];
+  const ruleNames = { '': 'Official RANKED rules', ...Object.fromEntries(ruleSets.map((set) => [set.id, set.name])) };
+  const rules = select(null, ruleIds, ruleNames, current?.rule_set_id ?? '');
+  rules.disabled = started;
   const note = h(
     'p',
     { class: 'editor-note' },
-    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses, then the higher average ELO of the opponents met, then the earlier last win. Two Rushes never overlap.',
+    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses, then the higher average ELO of the opponents met, then the earlier last win. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
   const seconds = (input) => (input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null);
   return {
-    nodes: [field('Name', name), h('div', { class: 'editor-row' }, field('Starts (empty: at once)', starts), field('Ends', ends)), note],
+    nodes: [
+      field('Name', name),
+      h('div', { class: 'editor-row' }, field('Starts (empty: at once)', starts), field('Ends', ends)),
+      field('RANKED rules while it runs', rules),
+      note,
+    ],
     values: () => ({
       name: name.value,
       starts_at: started ? current.starts_at : seconds(starts),
       ends_at: ended ? current.ends_at : seconds(ends),
+      rule_set_id: started ? current.rule_set_id : rules.value === '' ? null : Number(rules.value),
     }),
     clear() {
       for (const input of [name, starts, ends]) input.value = '';
+      rules.value = '';
     },
     focus: () => name.focus(),
   };
@@ -5571,7 +5584,7 @@ function renderRush(rush) {
   );
   const node = card(
     [rush.name, ' ', badge(tone, text), ' ', badge(null, 'Ranked Rush')],
-    `${at(rush.starts_at)} – ${at(rush.ends_at)}${left}${winner}`,
+    `${at(rush.starts_at)} – ${at(rush.ends_at)} · ${rush.rule_set || 'Official RANKED rules'}${left}${winner}`,
     standings,
     [h('span', { class: 'editor-status', id: `rush-status-${rush.id}`, role: 'status' })],
   );
@@ -5585,13 +5598,14 @@ function renderRush(rush) {
  * typing survives each refresh. */
 const rushSettings = {
   dialog: null,
+  ruleSets: [], // The rule sets to pick from, from the page's last answer.
 
   open(rush) {
     if (!this.dialog) {
       this.dialog = h('dialog', { class: 'confirm set-dialog settings-dialog', 'aria-labelledby': 'rush-settings-title' });
       document.body.append(this.dialog);
     }
-    const fields = rushFields(rush);
+    const fields = rushFields(this.ruleSets, rush);
     const status = h('span', { class: 'editor-status', role: 'status' });
     const save = h('button', { class: 'button primary', type: 'submit' }, 'Save');
     this.dialog.replaceChildren(
