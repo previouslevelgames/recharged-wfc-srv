@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH results AS (\n               SELECT * FROM ranked_results WHERE started_at >= $1 AND started_at < $2\n           ), games AS (\n               SELECT home_player AS player, winner = 'home' AS won, away_elo AS opponent_elo,\n                      ended_at\n               FROM results\n               UNION ALL\n               SELECT away_player, winner = 'away', home_elo, ended_at FROM results\n           )\n           SELECT g.player AS \"player!\", p.display_name AS name,\n                  (count(*) FILTER (WHERE g.won))::int AS \"wins!\",\n                  (count(*) FILTER (WHERE NOT g.won))::int AS \"losses!\",\n                  avg(g.opponent_elo)::float8 AS opponents_elo,\n                  max(g.ended_at) FILTER (WHERE g.won) AS last_win_at\n           FROM games g JOIN players p ON p.player_id = g.player\n           GROUP BY g.player, p.display_name\n           ORDER BY 3 DESC, 4 ASC, 5 DESC NULLS LAST, 6 ASC NULLS LAST, 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "player!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "wins!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "losses!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "opponents_elo",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_win_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "024a0842281942ad0abea960321d18c40e2427fc358ace31e63b4527464b40f5"
+}

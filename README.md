@@ -112,6 +112,7 @@ settings, the dashboard's Google sign-in and updates.
   game sends and the server answers, for going online and the leaderboards
 - [reports.md](docs/reports.md): match reports, and how they pair into matches
 - [profiles.md](docs/profiles.md): Recharged profiles for competitive play
+- [events.md](docs/events.md): the events admins run: tournaments and Ranked Rushes
 - [tournaments.md](docs/tournaments.md): tournaments the server runs, played by those profiles
 - [stats.md](docs/stats.md): the game stats and moments read from kept replays, and the dashboard's Stats page
 - [public-api.md](docs/public-api.md): the public API, for holders of a key from the server's owners: ranked replays

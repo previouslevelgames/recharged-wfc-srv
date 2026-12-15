@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_matches (release, mode, best_of, state, home_mii, away_mii,\n                                         home_captain, away_captain, home_wins, away_wins, winner,\n                                         started_at, ended_at)\n             VALUES ('R4QE', 'ranked', 3, 'finished', 'A', 'B', 'mario', 'bowser', 2, 1, 'home',\n                     now() - make_interval(secs => $1::float8),\n                     now() - make_interval(secs => $1::float8 - 600))\n             RETURNING match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fb7aff1e390297db274be3d8948ecb7fac31e432e93cff52bcefadb8589c2437"
+}

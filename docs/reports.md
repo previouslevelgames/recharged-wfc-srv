@@ -835,7 +835,8 @@ its player has on mariostrikers.gg then, from the standings the server keeps
 the site rates the match only after it ends, so it is the ELO the match was
 played at. `elo_at` says when it was looked at; `elo` stays `null` for a
 player without one (no Discord, no profile there, statistics hidden, a
-server without the site's key).
+server without the site's key). A Ranked Rush averages the ELO of the
+opponents its players met by it ([events.md](events.md#ranked-rush)).
 
 ## Tables
 

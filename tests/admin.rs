@@ -1021,6 +1021,71 @@ async fn an_admin_schedules_a_tournament(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_admin_runs_a_ranked_rush(pool: PgPool) {
+    let (config, google) = fake_google().await;
+    let mut admin = Browser::new(recharged_wfc_srv::App::new(pool).router(Some(config), None));
+    sign_in(&mut admin, &google, "second@example.com").await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let rush = |name: &str, starts: i64, ends: i64| {
+        Some(serde_json::json!({ "name": name, "starts_at": starts, "ends_at": ends }))
+    };
+
+    let (status, answer) = admin
+        .post_json(
+            "/admin/api/rushes",
+            rush("Weekend Rush", now + 3600, now + 7200),
+        )
+        .await;
+    assert_eq!(status, 201, "{answer}");
+    let id = answer["id"].as_i64().unwrap();
+    // Another over the same hours is refused; one ending before it starts too.
+    let (status, answer) = admin
+        .post_json("/admin/api/rushes", rush("Other", now + 5400, now + 9000))
+        .await;
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"], "it would overlap Weekend Rush");
+    let (status, _) = admin
+        .post_json(
+            "/admin/api/rushes",
+            rush("Backwards", now + 9000, now + 8000),
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    // On the Live tab of events, beside the tournaments, without standings
+    // yet.
+    let (_, _, body) = admin.get("/admin/api/events").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let shown = &data["content"]["rushes"][0];
+    assert_eq!(shown["name"], "Weekend Rush", "{body}");
+    assert_eq!(shown["stage"], "scheduled", "{body}");
+    assert_eq!(shown["standings"], serde_json::json!([]), "{body}");
+    assert_eq!(data["content"]["rush_counts"]["live"], 1, "{body}");
+    assert_eq!(
+        data["content"]["tournaments"],
+        serde_json::json!([]),
+        "{body}"
+    );
+
+    // Called off, it ends; then it goes.
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (_, _, body) = admin.get("/admin/api/events?tab=ended").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(data["content"]["rushes"][0]["stage"], "cancelled", "{body}");
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/delete"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, 404);
+}
+
+#[sqlx::test]
 async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
     const TOKEN: &str = "diagnostics-0123456789abcdefghijklmnop";
     let (mut config, _google) = fake_google().await;
@@ -1054,6 +1119,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         "/admin/api/matchmaking",
         "/admin/api/competitive",
         "/admin/api/tournaments",
+        "/admin/api/events",
         "/admin/api/logs",
         "/admin/api/stats",
         timeline.as_str(),
@@ -1124,6 +1190,8 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/rules"),
         ("POST", "/admin/api/tournaments"),
         ("POST", "/admin/api/tournaments/1/start"),
+        ("POST", "/admin/api/rushes"),
+        ("POST", "/admin/api/rushes/1/cancel"),
     ] {
         let request = Request::builder()
             .method(method)

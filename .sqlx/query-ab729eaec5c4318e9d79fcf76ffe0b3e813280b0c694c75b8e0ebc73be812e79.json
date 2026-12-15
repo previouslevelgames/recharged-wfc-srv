@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_rushes (name, starts_at, ends_at) VALUES ($1, $2, $3)\n         RETURNING rush_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rush_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ab729eaec5c4318e9d79fcf76ffe0b3e813280b0c694c75b8e0ebc73be812e79"
+}

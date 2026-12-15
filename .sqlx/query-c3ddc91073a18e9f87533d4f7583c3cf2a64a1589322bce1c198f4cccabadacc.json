@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM players WHERE display_name = 'P1'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c3ddc91073a18e9f87533d4f7583c3cf2a64a1589322bce1c198f4cccabadacc"
+}

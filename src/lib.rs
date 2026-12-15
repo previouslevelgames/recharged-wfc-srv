@@ -139,6 +139,7 @@ impl App {
             result = run.keep(&self.pool) => result,
             result = self.gpcm.keep_logins() => result,
             result = reports::keep_settled(self.pool.clone()) => result,
+            result = profiles::rushes::store::keep_settled(self.pool.clone()) => result,
         }
     }
 

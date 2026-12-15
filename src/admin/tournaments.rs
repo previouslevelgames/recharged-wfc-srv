@@ -60,7 +60,7 @@ impl Tab {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Tab::Live => "live",
             Tab::Drafts => "drafts",
@@ -77,6 +77,13 @@ impl Tab {
 pub struct Query {
     tab: Option<Tab>,
     open: Option<i64>,
+}
+
+impl Query {
+    /// The tab asked for, `live` without one.
+    pub(super) fn tab(&self) -> Tab {
+        self.tab.unwrap_or(Tab::Live)
+    }
 }
 
 #[derive(Serialize)]
@@ -151,7 +158,7 @@ pub async fn read(
     live: impl Fn(i64) -> bool,
 ) -> Result<Tournaments, sqlx::Error> {
     store::seat_invited(pool).await?;
-    let tab = query.tab.unwrap_or(Tab::Live);
+    let tab = query.tab();
     let all = store::all(pool).await?;
     let counts = Tab::ALL
         .iter()
@@ -314,7 +321,7 @@ fn refused(refusal: Refusal) -> Response {
     error(status, &message)
 }
 
-fn database(failure: sqlx::Error) -> Response {
+pub(super) fn database(failure: sqlx::Error) -> Response {
     warn!(target: "admin", error = %failure, "database error");
     error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
 }
@@ -339,12 +346,16 @@ fn applied(
 
 /// Who may change tournaments: an editor's address. Otherwise the status
 /// [`denied`] answers with.
-fn editor(state: &AdminState, jar: &CookieJar, headers: &HeaderMap) -> Result<String, StatusCode> {
+pub(super) fn editor(
+    state: &AdminState,
+    jar: &CookieJar,
+    headers: &HeaderMap,
+) -> Result<String, StatusCode> {
     state.editor(jar, headers).map(|editor| editor.email)
 }
 
 /// The answer to one who may not change tournaments ([`editor`]'s status).
-fn denied(status: StatusCode) -> Response {
+pub(super) fn denied(status: StatusCode) -> Response {
     match status {
         StatusCode::UNAUTHORIZED => error(StatusCode::UNAUTHORIZED, "signed out"),
         status => status.into_response(),

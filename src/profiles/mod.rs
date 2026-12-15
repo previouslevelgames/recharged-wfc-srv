@@ -40,6 +40,7 @@ mod play;
 pub(crate) mod players;
 mod ranked_ticket;
 pub(crate) mod rules;
+pub(crate) mod rushes;
 mod search;
 mod sign_in;
 mod social;

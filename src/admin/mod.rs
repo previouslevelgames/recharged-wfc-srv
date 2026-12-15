@@ -36,6 +36,7 @@ mod page;
 mod players;
 #[cfg(test)]
 mod preview;
+mod rushes;
 mod session;
 mod sets;
 mod settings;
@@ -235,6 +236,7 @@ pub(crate) fn router(
         .route("/admin/api/stats.csv", get(stats_csv))
         .route("/admin/api/moments.csv", get(moments_csv))
         .route("/admin/api/competitive", get(api_competitive))
+        .route("/admin/api/events", get(api_events))
         .route(
             "/admin/api/tournaments",
             get(api_tournaments).post(tournaments::create),
@@ -284,6 +286,10 @@ pub(crate) fn router(
             "/admin/api/tournaments/{id}/sets/{set}/watch",
             get(watch_set_ticket),
         )
+        .route("/admin/api/rushes", post(rushes::create))
+        .route("/admin/api/rushes/{id}/settings", post(rushes::update))
+        .route("/admin/api/rushes/{id}/cancel", post(rushes::cancel))
+        .route("/admin/api/rushes/{id}/delete", post(rushes::delete))
         .route("/admin/api/logs", get(api_logs))
         .route("/admin/api/logs/{day}", get(log_file))
         .route("/admin/api/desyncs/{match_id}/{game}", get(dossier_text))
@@ -1015,6 +1021,41 @@ async fn api_tournaments(
     state
         .page_data(&jar, &headers, tournaments::read(&state.pool, &query, live))
         .await
+}
+
+/// The Events page's tab: its tournaments and its Ranked Rushes.
+#[derive(Serialize)]
+struct Events {
+    #[serde(flatten)]
+    tournaments: tournaments::Tournaments,
+    #[serde(flatten)]
+    rushes: rushes::Rushes,
+}
+
+async fn api_events(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<tournaments::Query>,
+) -> Response {
+    let streams = state.streams.clone();
+    let live = move |match_id| {
+        streams
+            .as_ref()
+            .is_some_and(|streams| streams.live(match_id))
+    };
+    let pool = &state.pool;
+    let read = async {
+        let (tournaments, rushes) = tokio::try_join!(
+            tournaments::read(pool, &query, live),
+            rushes::read(pool, query.tab()),
+        )?;
+        Ok::<_, sqlx::Error>(Events {
+            tournaments,
+            rushes,
+        })
+    };
+    state.page_data(&jar, &headers, read).await
 }
 
 async fn api_logs(

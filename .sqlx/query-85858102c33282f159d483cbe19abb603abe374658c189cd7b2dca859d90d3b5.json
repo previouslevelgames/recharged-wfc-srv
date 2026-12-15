@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT place, player_id, name, wins, losses, opponents_elo, last_win_at\n         FROM ranked_rush_places WHERE rush_id = $1 ORDER BY place",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "place",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "place"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "player_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "wins",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "wins"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "losses",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "losses"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "opponents_elo",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "opponents_elo"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_win_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rush_places",
+            "name": "last_win_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "85858102c33282f159d483cbe19abb603abe374658c189cd7b2dca859d90d3b5"
+}

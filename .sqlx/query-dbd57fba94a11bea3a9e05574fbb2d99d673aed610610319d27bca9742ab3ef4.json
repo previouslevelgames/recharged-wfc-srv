@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rush_id, starts_at, ends_at FROM ranked_rushes r\n         WHERE settled_at IS NULL AND cancelled_at IS NULL AND ends_at <= now()\n           AND NOT EXISTS (SELECT 1 FROM online_matches m\n                           WHERE m.mode = 'ranked' AND m.state = 'in_progress'\n                             AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)\n         ORDER BY ends_at\n         FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rush_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "starts_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "ends_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "dbd57fba94a11bea3a9e05574fbb2d99d673aed610610319d27bca9742ab3ef4"
+}
