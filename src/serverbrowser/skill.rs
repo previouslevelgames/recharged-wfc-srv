@@ -1,10 +1,11 @@
 //! RANKED by skill (docs/profiles.md, "RANKED by skill"): a ranked search by
 //! a game in no match lists only the games whose player's ELO on
 //! mariostrikers.gg is near its own player's, within a window that widens
-//! the longer either of the two has searched, until anybody is listed. A
-//! game whose player has no ELO (no Discord, no profile there, statistics
-//! hidden) meets anybody, as before. Owners switch it off on the dashboard's
-//! Settings page.
+//! the longer either of the two has searched, until anybody is listed. The
+//! ELO is the one the server knows, also of a player who hides their
+//! statistics there ([`mariostrikers::elo`]). A game whose player's ELO the
+//! server doesn't know (no key, the site not answered yet) meets anybody.
+//! Owners switch it off on the dashboard's Settings page.
 
 use std::{
     collections::HashMap,
@@ -91,12 +92,7 @@ impl SkillGate {
                 return None;
             }
         }
-        let elos = match self
-            .elos_by(profiles, |discord_id| {
-                mariostrikers::standing(discord_id).and_then(|standing| standing.elo)
-            })
-            .await
-        {
+        let elos = match self.elos_by(profiles, mariostrikers::elo).await {
             Ok(elos) => elos,
             Err(error) => {
                 warn!(target: "serverbrowser", %error, "database error: RANKED lists by no skill");
@@ -257,7 +253,7 @@ mod tests {
         .await
         .unwrap();
         let gate = SkillGate::new(pool);
-        // Kiki hides their statistics: no ELO; Sam has no Discord.
+        // The site gave no ELO for Kiki yet; Sam has no Discord.
         let elos = gate
             .elos_by(&[birnen, kiki, sam], |discord_id| {
                 (discord_id == "d1").then_some(1234)

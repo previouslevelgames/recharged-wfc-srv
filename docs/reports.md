@@ -833,9 +833,9 @@ The first report of a RANKED match's side (its game's start) keeps the ELO
 its player has on mariostrikers.gg then, from the standings the server keeps
 ([profiles.md](profiles.md#mariostrikersgg)), in `online_match_sides.elo`:
 the site rates the match only after it ends, so it is the ELO the match was
-played at. `elo_at` says when it was looked at; `elo` stays `null` for a
-player without one (no Discord, no profile there, statistics hidden, a
-server without the site's key). A Ranked Rush averages the ELO of the
+played at, also of a player who hides their statistics there. `elo_at` says
+when it was looked at; `elo` stays `null` for a player without one (no
+Discord, a server without the site's key, the site not answered yet). A Ranked Rush averages the ELO of the
 opponents its players met by it ([events.md](events.md#ranked-rush)).
 
 ## Tables

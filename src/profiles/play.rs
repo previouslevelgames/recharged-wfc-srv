@@ -605,6 +605,7 @@ pub(super) async fn profile_standing(
         .map(|discord| mariostrikers::look(&discord.discord_id))
         .unwrap_or_else(|| Look {
             standing: None,
+            elo: None,
             known: true,
             ranked: RankedProfile::Ready,
         });

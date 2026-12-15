@@ -805,7 +805,9 @@ the launcher and the game get has
 `rank` is the MSC 1v1 rank of the season (`Unranked` until the placement
 matches are played) and `tier` its tier, from the site's rank ladder; both
 and `elo` are `null` for a player who hides their statistics there, and
-between two seasons. `placement` is `{"played": 1, "required": 5}` while the
+between two seasons. The site still gives the server the ELO of a player who
+hides their statistics, which it uses for RANKED by skill and Ranked Rushes
+alone: no player list, RANKED ticket or ladder gives it. `placement` is `{"played": 1, "required": 5}` while the
 placement matches are still to be played, `null` after them. `season_reward`
 is their season reward level: `number` 0 (`Unranked`) during the placement
 matches, then 1 (Bronze) to 7 (Strikers Titan), with the `wins` of the
@@ -1359,9 +1361,10 @@ longer decides. A search begins with the first list its game asks for, and
 is over once its game has asked for none in 20 seconds; the server keeps
 these times in memory.
 
-A game whose player has no ELO (no Discord, no profile there, statistics
-hidden, or a server without the site's key) meets anybody, as before, and so
-does its search. The games of a set meet as above, whatever their ELOs. The
+Hidden statistics hide nothing here: the server uses the ELO the site gives
+it (see "mariostrikers.gg"). A game whose player's ELO the server doesn't know
+(a server without the site's key, or the site not answered yet) meets
+anybody, as before, and so does its search. The games of a set meet as above, whatever their ELOs. The
 server browser's log and `/admin`'s activity say "its player's ELO 1400 is
 more than 100 from the searching player's 1000 (RANKED by skill)" for a game
 left out so. It is on unless an owner switches **RANKED by skill** off on

@@ -81,7 +81,8 @@ impl std::fmt::Debug for Settings {
 }
 
 /// A player's standing on mariostrikers.gg, as the launcher and the game show
-/// it. A player who hides their statistics there has a title only.
+/// it. A player who hides their statistics there has a title only: the
+/// server knows their ELO ([`elo`]) but tells nobody.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Standing {
     /// Their MSC 1v1 rank this season, e.g. `Silver II` (`Unranked` until
@@ -144,6 +145,10 @@ struct RatedPlayer {
     title: String,
     #[serde(default)]
     title_style: String,
+    /// They hide their statistics there: the site still gives our key their
+    /// rating, which only the server uses.
+    #[serde(default)]
+    stats_hidden: bool,
     msc_1v1: Option<Rating>,
 }
 
@@ -197,6 +202,8 @@ struct SiteError {
 struct Kept {
     /// None: no profile there, or nothing to show of it.
     standing: Option<Standing>,
+    /// The ELO the site gave, shown or hidden.
+    elo: Option<i64>,
     /// The site has a profile for the account: it answered with one, or
     /// took its login.
     profile: bool,
@@ -218,6 +225,7 @@ impl Kept {
     fn new(now: Instant) -> Self {
         Self {
             standing: None,
+            elo: None,
             profile: false,
             answered: None,
             logged_in: None,
@@ -332,14 +340,11 @@ pub fn ranked_finished() {
 
 /// Keeps the ELO the player of a RANKED match's side has now, the first time
 /// that side reports (docs/reports.md, "ELO at the start"): the site rates the
-/// match only after it ends, so this is the ELO it was played at. A side
-/// whose player has none (no Discord, no profile there, statistics hidden, no
-/// key) is looked at once too, and keeps none.
+/// match only after it ends, so this is the ELO it was played at, hidden or
+/// not ([`elo`]). A side whose player has none (no Discord, no key, the site
+/// not answered yet) is looked at once too, and keeps none.
 pub async fn note_elo(pool: &PgPool, match_id: i64, side: &str) -> Result<(), sqlx::Error> {
-    note_elo_by(pool, match_id, side, |discord_id| {
-        standing(discord_id).and_then(|standing| standing.elo)
-    })
-    .await
+    note_elo_by(pool, match_id, side, elo).await
 }
 
 /// [`note_elo`], with the ELO of a Discord account from `elo`.
@@ -388,10 +393,20 @@ pub fn standing(discord_id: &str) -> Option<Standing> {
     look(discord_id).standing
 }
 
+/// The ELO of the Discord account `discord_id`, for the server's own use
+/// (RANKED by skill, a Ranked Rush's opponents): theirs also when they hide
+/// their statistics, which the launcher and the game never get. None without
+/// a key, before the site's first answer, or between two seasons.
+pub fn elo(discord_id: &str) -> Option<i64> {
+    look(discord_id).elo
+}
+
 /// What is kept of a Discord account; asks the site again when that is
 /// missing or old.
 pub struct Look {
     pub standing: Option<Standing>,
+    /// [`elo`].
+    pub elo: Option<i64>,
     /// Whether the standing is known: false before the site's first answer
     /// for the account, when none means "not yet", not "no profile there".
     /// Without a key nobody has one, which is known.
@@ -403,6 +418,7 @@ pub struct Look {
 pub fn look(discord_id: &str) -> Look {
     let nothing = Look {
         standing: None,
+        elo: None,
         known: true,
         ranked: RankedProfile::Ready,
     };
@@ -498,19 +514,22 @@ impl MarioStrikers {
     fn look(&'static self, discord_id: &str) -> Look {
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
-        let (mut kept, answered, failed, ranked, ask) = match cache.players.get(discord_id) {
+        let (mut kept, elo, answered, failed, ranked, ask) = match cache.players.get(discord_id) {
             Some(kept) => (
                 kept.standing.clone(),
+                kept.elo,
                 kept.answered,
                 kept.failed,
                 kept.ranked_profile(),
                 !kept.asking && now >= kept.until,
             ),
-            None => (None, None, false, RankedProfile::Unknown, true),
+            None => (None, None, None, false, RankedProfile::Unknown, true),
         };
         if let (Some(standing), Some((ladder, read))) = (kept.as_mut(), &cache.ladder) {
             newer_from_ladder(standing, answered, ladder, *read, discord_id);
         }
+        // The ladder's when it is newer; a hidden one only as answered.
+        let elo = kept.as_ref().and_then(|standing| standing.elo).or(elo);
         let ladder_old = cache
             .ladder
             .as_ref()
@@ -533,6 +552,7 @@ impl MarioStrikers {
         }
         Look {
             standing: kept,
+            elo,
             known: answered.is_some() || failed,
             ranked,
         }
@@ -597,23 +617,38 @@ impl MarioStrikers {
         // profile the ask may not have found: asked again at the next look.
         let logged_in_since = kept.logged_in.is_some_and(|at| at >= began);
         let failed = answer.is_err() && kept.answered.is_none();
-        let (standing, profile, answered, until) = match answer {
-            Ok(Answer::Profile(standing)) => (standing, true, Some(now), now + FRESH),
-            Ok(Answer::NoProfile) if logged_in_since => (kept.standing, true, kept.answered, now),
-            Ok(Answer::NoProfile) => (None, false, Some(now), now + MISSING_FRESH),
+        let (standing, elo, profile, answered, until) = match answer {
+            Ok(Answer::Profile { standing, elo }) => (standing, elo, true, Some(now), now + FRESH),
+            Ok(Answer::NoProfile) if logged_in_since => {
+                (kept.standing, kept.elo, true, kept.answered, now)
+            }
+            Ok(Answer::NoProfile) => (None, None, false, Some(now), now + MISSING_FRESH),
             Err(Failure::Wait(wait)) => {
                 cache.paused_until = Some(now + wait);
-                (kept.standing, kept.profile, kept.answered, now + wait)
+                (
+                    kept.standing,
+                    kept.elo,
+                    kept.profile,
+                    kept.answered,
+                    now + wait,
+                )
             }
             Err(Failure::Other(error)) => {
                 warn!("mariostrikers.gg: no standing for a player: {error}");
-                (kept.standing, kept.profile, kept.answered, now + RETRY)
+                (
+                    kept.standing,
+                    kept.elo,
+                    kept.profile,
+                    kept.answered,
+                    now + RETRY,
+                )
             }
         };
         cache.players.insert(
             discord_id,
             Kept {
                 standing,
+                elo,
                 profile,
                 answered,
                 logged_in: kept.logged_in,
@@ -630,13 +665,21 @@ impl MarioStrikers {
         let Some(PlayerAnswer { player }) = self.get(&path, true).await? else {
             return Ok(Answer::NoProfile);
         };
-        Ok(Answer::Profile(self.standing_of(player).await))
+        let elo = player
+            .msc_1v1
+            .as_ref()
+            .map(|rating| rating.elo.round() as i64);
+        Ok(Answer::Profile {
+            standing: self.standing_of(player).await,
+            elo,
+        })
     }
 
-    /// The standing of the site's `player`; none with nothing to show.
+    /// The standing of the site's `player` as shown; none with nothing to
+    /// show. Without the statistics of one who hides them.
     async fn standing_of(&self, player: RatedPlayer) -> Option<Standing> {
         let mut standing = Standing::default();
-        if let Some(rating) = player.msc_1v1 {
+        if let Some(rating) = player.msc_1v1.filter(|_| !player.stats_hidden) {
             standing.tier = self.tier(rating.rank.number).await;
             standing.rank = Some(rating.rank.name);
             standing.elo = Some(rating.elo.round() as i64);
@@ -801,8 +844,12 @@ impl MarioStrikers {
 enum Answer {
     /// No profile there (404).
     NoProfile,
-    /// Its profile, and its standing (none: nothing to show).
-    Profile(Option<Standing>),
+    /// Its profile: its standing as shown (none: nothing to show), and its
+    /// ELO, shown or hidden.
+    Profile {
+        standing: Option<Standing>,
+        elo: Option<i64>,
+    },
 }
 
 enum Failure {
@@ -906,7 +953,11 @@ mod tests {
             },
             reqwest::Client::new(),
         );
-        let Ok(Answer::Profile(Some(standing))) = site.ask_standing(&discord_id).await else {
+        let Ok(Answer::Profile {
+            standing: Some(standing),
+            ..
+        }) = site.ask_standing(&discord_id).await
+        else {
             panic!("a standing");
         };
         println!("{standing:?}");
@@ -940,6 +991,45 @@ mod tests {
         site.refresh("123".to_owned()).await;
         // RANKED goes on while the site is down.
         assert_eq!(looked(site, "123"), (None, true, RankedProfile::Ready));
+    }
+
+    #[tokio::test]
+    async fn a_hidden_elo_is_the_server_s_alone() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+
+        let app = Router::new().route(
+            "/api/recharged/v1/players/{id}",
+            get(|| async {
+                Json(
+                    json!({"player": {"title": "TOURNAMENT WINNER", "title_style": "tournament",
+                    "stats_hidden": true, "msc_1v1": {"elo": 1311.6,
+                    "rank": {"number": 9, "name": "Gold I"}, "placement": null}}}),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let site: &'static MarioStrikers = Box::leak(Box::new(MarioStrikers::new(
+            Settings {
+                url: Url::parse(&url).unwrap(),
+                key: "k".into(),
+            },
+            reqwest::Client::new(),
+        )));
+        site.refresh("123".to_owned()).await;
+        let look = site.look("123");
+        // The launcher and the game get the title alone.
+        assert_eq!(
+            look.standing,
+            Some(Standing {
+                title: Some("TOURNAMENT WINNER".into()),
+                title_style: Some("tournament".into()),
+                ..Standing::default()
+            })
+        );
+        assert_eq!(look.elo, Some(1312));
     }
 
     /// A site of our own for one Discord account: no profile until a login
