@@ -4,4 +4,5 @@
 //! Whoever leads it when it ends wins. Admins make them on the dashboard's
 //! Events page, beside tournaments; players play RANKED as always.
 
+pub(in crate::profiles) mod routes;
 pub mod store;

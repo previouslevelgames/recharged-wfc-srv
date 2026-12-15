@@ -275,6 +275,8 @@ fn router_with(
             delete(parties::routes::kick),
         )
         .route("/api/v1/party/guest", put(parties::routes::guest))
+        .route("/api/v1/rushes/current", get(rushes::routes::current))
+        .route("/api/v1/rushes/{id}", get(rushes::routes::get))
         .route("/api/v1/tournaments", get(tournaments::routes::list))
         .route("/api/v1/tournaments/{id}", get(tournaments::routes::get))
         .route(

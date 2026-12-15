@@ -55,6 +55,31 @@ match that began at 21:55 and ends at 22:12 counts, and the Rush is final
 within a minute of 22:12; a match that began at 22:01 doesn't count and
 isn't waited for.
 
+### Routes
+
+For the launcher and the game, to show a Rush: no session is needed (a
+player's own row comes with one), and answers are not cached.
+
+| Route | |
+|---|---|
+| `GET /api/v1/rushes/current` | The Rush to show now: the one running or settling, else the next to start, else the last that finished in the past 7 days (none called off); its first 10 places |
+| `GET /api/v1/rushes/<id>` | That Rush with its whole standings; 404 for none |
+
+```json
+{"rush": {"id": 3, "name": "Weekend Rush", "stage": "running",
+          "starts_at": 1797000000, "ends_at": 1797172800, "settled_at": null},
+ "standings": [{"place": 1, "player_id": 12, "name": "Birnen", "wins": 7,
+                "losses": 1, "opponents_elo": 1093.0,
+                "last_win_at": 1797090000}],
+ "players": 23, "me": null, "now": 1797100000}
+```
+
+`rush` is `null` when there is none to show; `players` is how many have a
+row; `me` is the signed-in player's row, `null` without one. Times are Unix
+seconds; `now` is the server's clock, for a countdown. `opponents_elo` is
+rounded. A row's `player_id` is `null` for a
+player deleted since the standings were made final.
+
 ## The admin page
 
 The Events page has the tabs tournaments have (`GET

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH rush AS (INSERT INTO ranked_rushes (name, starts_at, ends_at)\n                       VALUES ('Weekend Rush', now() - interval '1 hour', now() + interval '1 hour')\n                       RETURNING rush_id),\n              played AS (INSERT INTO online_matches (release, mode, best_of, state, home_mii,\n                                                     away_mii, home_captain, away_captain,\n                                                     home_wins, away_wins, winner, started_at,\n                                                     ended_at)\n                         VALUES ('R4QE', 'ranked', 3, 'finished', 'A', 'B', 'mario', 'bowser',\n                                 2, 0, 'home', now() - interval '20 minutes',\n                                 now() - interval '10 minutes')\n                         RETURNING match_id)\n         INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,\n                                         home_captain, away_captain, release, rules, reason, elo,\n                                         elo_at)\n         SELECT match_id, side, profile, match_id, 'A', 'B', 'mario', 'bowser', 'R4QE', 0,\n                'decided', elo, now()\n         FROM played, (VALUES ('home', $1::int, 1100), ('away', $2::int, 1200))\n                      AS sides (side, profile, elo)\n         RETURNING (SELECT rush_id FROM rush)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b572f89e443e9a77ca97c2c4a11cacc1173217b816b82652d6e4f7e9747be230"
+}

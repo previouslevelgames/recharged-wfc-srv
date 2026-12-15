@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO player_identities (provider, external_id, player_id, username)\n             VALUES ('discord', $1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d219a57306e3781fe971ffee26d71e67c0c092f2ce6208bf568f2ed1d21d8aed"
+}

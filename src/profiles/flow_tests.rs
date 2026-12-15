@@ -5471,3 +5471,94 @@ async fn a_one_on_one_ready_check_goes_with_the_accept(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+#[sqlx::test]
+async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
+    let world = World::new(pool);
+    let (_, none) = world
+        .send("GET", "/api/v1/rushes/current", "", Value::Null)
+        .await;
+    assert_eq!(none["rush"], Value::Null);
+
+    // Two signed-in players with Discord, each with a WFC profile: Birnen
+    // beat Kiki, who began at 1200.
+    let mut players = Vec::new();
+    for (n, name) in [(1_i64, "Birnen"), (2, "Kiki")] {
+        let token = world.sign_in(name).await;
+        let id = world.id_of(&token).await;
+        let profile = world.wfc_login(n, &format!("R4QE{n:07}")).await;
+        sqlx::query!(
+            "INSERT INTO player_identities (provider, external_id, player_id, username)
+             VALUES ('discord', $1, $2, $3)",
+            format!("10000000000000000{n}"),
+            id,
+            name.to_lowercase(),
+        )
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO player_wfc_profiles (profile_id, player_id) VALUES ($1, $2)",
+            profile,
+            id,
+        )
+        .execute(&world.pool)
+        .await
+        .unwrap();
+        players.push((token, id, profile));
+    }
+    let id = sqlx::query_scalar!(
+        "WITH rush AS (INSERT INTO ranked_rushes (name, starts_at, ends_at)
+                       VALUES ('Weekend Rush', now() - interval '1 hour', now() + interval '1 hour')
+                       RETURNING rush_id),
+              played AS (INSERT INTO online_matches (release, mode, best_of, state, home_mii,
+                                                     away_mii, home_captain, away_captain,
+                                                     home_wins, away_wins, winner, started_at,
+                                                     ended_at)
+                         VALUES ('R4QE', 'ranked', 3, 'finished', 'A', 'B', 'mario', 'bowser',
+                                 2, 0, 'home', now() - interval '20 minutes',
+                                 now() - interval '10 minutes')
+                         RETURNING match_id)
+         INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,
+                                         home_captain, away_captain, release, rules, reason, elo,
+                                         elo_at)
+         SELECT match_id, side, profile, match_id, 'A', 'B', 'mario', 'bowser', 'R4QE', 0,
+                'decided', elo, now()
+         FROM played, (VALUES ('home', $1::int, 1100), ('away', $2::int, 1200))
+                      AS sides (side, profile, elo)
+         RETURNING (SELECT rush_id FROM rush)",
+        players[0].2,
+        players[1].2,
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap()
+    .unwrap();
+
+    let (status, shown) = world
+        .send("GET", "/api/v1/rushes/current", &players[1].0, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown["rush"]["id"], id);
+    assert_eq!(shown["rush"]["stage"], "running");
+    assert_eq!(shown["players"], 2);
+    assert_eq!(
+        shown["standings"][0],
+        json!({"place": 1, "player_id": players[0].1, "name": "Birnen", "wins": 1,
+               "losses": 0, "opponents_elo": 1200.0,
+               "last_win_at": shown["standings"][0]["last_win_at"]})
+    );
+    assert_eq!(shown["me"]["place"], 2);
+    assert_eq!(shown["me"]["name"], "Kiki");
+
+    let (status, whole) = world
+        .send("GET", &format!("/api/v1/rushes/{id}"), "", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(whole["standings"].as_array().unwrap().len(), 2);
+    assert_eq!(whole["me"], Value::Null);
+    let (status, _) = world
+        .send("GET", "/api/v1/rushes/999", "", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

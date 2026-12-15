@@ -152,6 +152,35 @@ pub async fn all(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     .collect())
 }
 
+pub async fn get(pool: &PgPool, id: i64) -> Result<Option<Rush>, sqlx::Error> {
+    get_in(pool, id, false).await
+}
+
+/// How long the game and the launcher show a Rush after its end.
+const SHOWN_AFTER: Duration = Duration::days(7);
+
+/// The Rush the game and the launcher show now: the one whose standings
+/// are still to be final (running or settling), else the next to start,
+/// else the last that finished within [`SHOWN_AFTER`]; none called off.
+pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
+    let row = sqlx::query_as!(
+        Row,
+        "SELECT rush_id, name, starts_at, ends_at, created_at, cancelled_at, settled_at
+         FROM ranked_rushes
+         WHERE cancelled_at IS NULL
+           AND (settled_at IS NULL OR ends_at > now() - make_interval(secs => $1))
+         ORDER BY (settled_at IS NULL AND starts_at <= now()) DESC,
+                  (starts_at > now()) DESC,
+                  CASE WHEN starts_at > now() THEN starts_at END,
+                  ends_at DESC
+         LIMIT 1",
+        SHOWN_AFTER.as_seconds_f64(),
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| row.rush(OffsetDateTime::now_utc())))
+}
+
 /// Rush `id`, locked for the transaction with `lock`.
 async fn get_in(
     executor: impl sqlx::PgExecutor<'_>,
@@ -593,7 +622,7 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        get_in(pool, id, false).await.unwrap().unwrap()
+        get(pool, id).await.unwrap().unwrap()
     }
 
     fn table(places: &[Place]) -> Vec<(i32, &str, i32, i32, Option<f64>)> {
@@ -761,7 +790,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let finished = get_in(&pool, ended.id, false).await.unwrap().unwrap();
+        let finished = get(&pool, ended.id).await.unwrap().unwrap();
         assert_eq!(finished.stage, Stage::Finished);
         let places = standings(&pool, &finished).await.unwrap();
         assert_eq!(
@@ -773,5 +802,28 @@ mod tests {
             cancel(&pool, ended.id).await.unwrap(),
             Err(Refusal::Stage(Stage::Finished))
         );
+    }
+
+    #[sqlx::test]
+    async fn the_game_shows_the_rush_that_runs_else_the_next_else_the_last(pool: PgPool) {
+        assert_eq!(current(&pool).await.unwrap(), None);
+        let last = rush(&pool, 3.0 * 24.0 * 60.0, -2.0 * 24.0 * 60.0).await;
+        settle_due(&pool).await.unwrap();
+        let shown = |pool: PgPool| async move { current(&pool).await.unwrap().map(|rush| rush.id) };
+        assert_eq!(shown(pool.clone()).await, Some(last.id));
+        let next = create(&pool, &changes("Next", 60, 120))
+            .await
+            .unwrap()
+            .unwrap();
+        create(&pool, &changes("Later", 200, 300))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown(pool.clone()).await, Some(next.id));
+        let running = rush(&pool, 30.0, 30.0).await;
+        assert_eq!(shown(pool.clone()).await, Some(running.id));
+        // One called off is never shown.
+        cancel(&pool, running.id).await.unwrap().unwrap();
+        assert_eq!(shown(pool.clone()).await, Some(next.id));
     }
 }
