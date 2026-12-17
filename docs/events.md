@@ -82,6 +82,7 @@ player's own row comes with one), and answers are not cached.
 | Route | |
 |---|---|
 | `GET /api/v1/rushes/current` | The Rush to show now: the one running or settling, else the next to start, else the last that finished in the past 7 days (none called off); its first 10 places |
+| `GET /api/v1/rushes` | The Rushes the game's LEADERBOARD shows beside RANKED's own: each from its start until a day past its end (none called off), the earliest start first, as `{"rushes": [<rush>, …], "now": …}` |
 | `GET /api/v1/rushes/<id>` | That Rush with its whole standings; 404 for none |
 
 ```json

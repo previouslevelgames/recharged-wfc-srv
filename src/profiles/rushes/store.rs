@@ -209,6 +209,31 @@ pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
     Ok(row.map(|row| row.rush(OffsetDateTime::now_utc())))
 }
 
+/// How long the leaderboards keep a Rush after its end.
+const ON_BOARDS_AFTER: Duration = Duration::days(1);
+
+/// The Rushes the game's leaderboards show beside RANKED's own: each from
+/// its start until [`ON_BOARDS_AFTER`] past its end, none called off; the
+/// earliest start first.
+pub async fn on_boards(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
+    let now = OffsetDateTime::now_utc();
+    Ok(sqlx::query_as!(
+        Row,
+        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+         WHERE r.cancelled_at IS NULL AND r.starts_at <= now()
+           AND r.ends_at > now() - make_interval(secs => $1)
+         ORDER BY r.starts_at, r.rush_id"#,
+        ON_BOARDS_AFTER.as_seconds_f64(),
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| row.rush(now))
+    .collect())
+}
+
 /// Rush `id`, locked for the transaction with `lock`.
 async fn get_in(
     executor: impl sqlx::PgExecutor<'_>,

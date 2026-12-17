@@ -5473,6 +5473,38 @@ async fn a_one_on_one_ready_check_goes_with_the_accept(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn the_leaderboards_show_each_rush_from_its_start_to_a_day_past_its_end(pool: PgPool) {
+    let world = World::new(pool);
+    let (status, none) = world.send("GET", "/api/v1/rushes", "", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(none["rushes"], json!([]));
+    // Still to come, running, ended hours ago, ended two days ago, called off.
+    sqlx::query!(
+        "INSERT INTO ranked_rushes (name, starts_at, ends_at, cancelled_at) VALUES
+           ('Next', now() + interval '1 hour', now() + interval '2 hours', NULL),
+           ('Hot Saturday', now() - interval '1 hour', now() + interval '1 hour', NULL),
+           ('Friday', now() - interval '8 hours', now() - interval '6 hours', NULL),
+           ('Old', now() - interval '3 days', now() - interval '2 days', NULL),
+           ('Off', now() - interval '1 hour', now() + interval '3 hours', now())"
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (status, shown) = world.send("GET", "/api/v1/rushes", "", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<_> = shown["rushes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rush| rush["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["Friday", "Hot Saturday"]);
+    assert_eq!(shown["rushes"][1]["stage"], "running");
+    assert_eq!(shown["rushes"][0]["stage"], "settling");
+    assert!(shown["now"].as_i64().is_some());
+}
+
+#[sqlx::test]
 async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
     let world = World::new(pool);
     let (_, none) = world

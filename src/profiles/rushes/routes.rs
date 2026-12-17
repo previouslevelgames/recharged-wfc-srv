@@ -23,6 +23,18 @@ use crate::profiles::{
 /// The places `GET /api/v1/rushes/current` lists.
 const TOP: usize = 10;
 
+fn rush_view(rush: &Rush) -> Value {
+    json!({
+        "id": rush.id,
+        "name": rush.name,
+        "stage": rush.stage,
+        "starts_at": rush.starts_at.unix_timestamp(),
+        "ends_at": rush.ends_at.unix_timestamp(),
+        "settled_at": rush.settled_at.map(OffsetDateTime::unix_timestamp),
+        "rule_set": rush.rule_set_id.map(|id| json!({ "id": id, "name": rush.rule_set })),
+    })
+}
+
 fn place_view(place: &Place) -> Value {
     json!({
         "place": place.place,
@@ -60,15 +72,7 @@ async fn respond(
                 .iter()
                 .find(|place| place.player_id == Some(player.id))
         });
-        answer["rush"] = json!({
-            "id": rush.id,
-            "name": rush.name,
-            "stage": rush.stage,
-            "starts_at": rush.starts_at.unix_timestamp(),
-            "ends_at": rush.ends_at.unix_timestamp(),
-            "settled_at": rush.settled_at.map(OffsetDateTime::unix_timestamp),
-            "rule_set": rush.rule_set_id.map(|id| json!({ "id": id, "name": rush.rule_set })),
-        });
+        answer["rush"] = rush_view(&rush);
         answer["players"] = json!(standings.len());
         answer["me"] = me.map_or(Value::Null, place_view);
         answer["standings"] = standings
@@ -93,6 +97,22 @@ pub(in crate::profiles) async fn current(
     };
     match store::current(&state.pool).await {
         Ok(rush) => respond(&state, rush, Some(TOP), player.as_ref()).await,
+        Err(error) => database_error(error),
+    }
+}
+
+/// `GET /api/v1/rushes`: the Rushes the game's leaderboards show beside
+/// RANKED's own, from each one's start until a day past its end.
+pub(in crate::profiles) async fn on_boards(State(state): State<Arc<ProfilesState>>) -> Response {
+    match store::on_boards(&state.pool).await {
+        Ok(rushes) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "rushes": rushes.iter().map(rush_view).collect::<Vec<_>>(),
+                "now": OffsetDateTime::now_utc().unix_timestamp(),
+            })),
+        )
+            .into_response(),
         Err(error) => database_error(error),
     }
 }
