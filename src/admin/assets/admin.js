@@ -3943,7 +3943,7 @@ function rulesSummary(rules) {
 
 function renderCompetitive(data, now) {
   if (!data.content) return [unreachable(data.error)];
-  const { rule_sets: ruleSets, totals, matches } = data.content;
+  const { rule_sets: ruleSets, totals, matches, disconnects } = data.content;
   const officialSet = ruleSets.find((set) => set.official);
   editor.load(data.content.choices);
   const sets = card(
@@ -3990,6 +3990,29 @@ function renderCompetitive(data, now) {
       'No matches yet.',
     ),
   );
+  // Marked: broken off behind 3 times or more, at least twice as often as
+  // ahead (a hint to look at, nothing more).
+  const suspect = (player) => player.behind >= 3 && player.behind >= 2 * player.ahead;
+  const broken = card(
+    'RANKED disconnects',
+    'Each player\'s last 20 RANKED matches that a disconnect broke off, which decides nothing, by how they stood then: the broken game\'s score, then the series when it was level, where both games reported the same scores (each game sends its own; Disputed: they disagree). A bad connection breaks off matches won and lost alike; cutting it to escape a loss breaks off mostly lost ones, against many opponents. Who left WFC first is a hint only: a game blocked from its opponent stays logged in. Nothing is penalised.',
+    table(
+      [
+        { label: 'Player', cell: (player) => [h('strong', null, player.name), suspect(player) && [' ', badge('warning', 'Mostly behind')]] },
+        { label: 'RANKED', cell: (player) => count(player.ranked) },
+        { label: 'Broken off', cell: (player) => count(player.broken) },
+        { label: 'Behind', cell: (player) => count(player.behind) },
+        { label: 'Level', cell: (player) => count(player.level) },
+        { label: 'Ahead', cell: (player) => count(player.ahead) },
+        { label: 'Disputed', cell: (player) => count(player.disputed) },
+        { label: 'Left WFC first', cell: (player) => count(player.left_first) },
+        { label: 'Opponents behind', cell: (player) => count(player.opponents) },
+        { label: 'Last', cell: (player) => (player.last_broken_at ? ago(player.last_broken_at, now) : '–') },
+      ],
+      disconnects || [],
+      'No RANKED match broke off lately.',
+    ),
+  );
   return [
     h(
       'div',
@@ -3999,6 +4022,7 @@ function renderCompetitive(data, now) {
       tile('Rule sets', count(ruleSets.length), officialSet ? `RANKED plays by ${officialSet.name}` : 'RANKED plays by the game\'s own rules'),
     ),
     sets,
+    broken,
     played,
   ];
 }

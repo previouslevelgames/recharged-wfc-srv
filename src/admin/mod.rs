@@ -24,6 +24,7 @@ mod deletion;
 mod google;
 mod keys;
 mod leaderboards;
+mod leavers;
 mod logs;
 mod maintenance;
 mod matches;

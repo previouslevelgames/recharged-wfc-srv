@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_match_games (match_id, side, number, home_score, away_score,\n                                                 home_captain, away_captain, stadium, ending,\n                                                 seconds)\n                 VALUES ($1, 'home', 1, 2, 0, 'mario', 'bowser', 'random', $2, 100)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c4b98b5930cb0973b9550a99f5c86eca6776cba15ec1b5dcb9a0c45469351e5e"
+}

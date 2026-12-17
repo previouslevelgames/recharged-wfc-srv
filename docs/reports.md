@@ -768,6 +768,39 @@ does not count. Endings and lengths are each side's own.
 - An end with `abandoned` may come without any game: the session was left
   after the first kickoff.
 
+### RANKED disconnects
+
+As a game a disconnect broke off decides nothing, a player who cuts their
+connection while losing a RANKED match loses nothing (a forfeit from the
+pause menu still does). Who cut it the server can't tell from the reports:
+both games see the connection lost, and a game says only what its side saw.
+So `/admin`'s Competitive page shows, for each player whose RANKED matches a
+disconnect broke off, their last 20 RANKED matches within 90 days (no co-op
+set's, no set's game, a forfeit counted as no break) with:
+
+- how many broke off (a `disconnect` ending on either side; a `desync` is
+  nobody's doing), and how the player stood at the break: **behind**,
+  **level** or **ahead** in the broken game's score, and when it was level
+  in the series (the games played to the end before it). Each game sends its
+  own score, and a game changed to lie could send any: so a break counts so
+  only where the two reports of every game up to it give the same scores,
+  which neither game can make alone, and is **disputed** where they don't (it
+  counts for neither player). A game alone reported counts as it says: the
+  usual case of a game closed, which sends nothing, so the other's report.
+  Behind in the broken game counts even ahead in the series: the break wins
+  that player the series;
+- how many times the player's login left WFC before the opponent's
+  (`online_match_sides.left_at`): a game closed or cut from the network. A
+  hint only, as a game blocked from its opponent stays logged in;
+- how many different opponents the matches broken off while behind were
+  against.
+
+A bad connection breaks off matches won and lost alike, and often against
+the same opponent; cutting it to escape losses breaks off mostly lost ones,
+against many. The page marks *Mostly behind* a player who broke off behind
+3 times or more, at least twice as often as ahead. Nothing is penalised:
+the numbers are there to choose a policy from.
+
 ### When a match is over
 
 A game may never send its end: it crashed, its computer lost the network, or it

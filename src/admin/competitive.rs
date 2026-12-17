@@ -6,7 +6,10 @@ use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
-use super::page::snapshot;
+use super::{
+    leavers::{self, Leaver},
+    page::snapshot,
+};
 use crate::profiles::rules::{self, RuleSet};
 
 /// Matches shown, the latest first.
@@ -17,6 +20,9 @@ pub struct Competitive {
     rule_sets: Vec<RuleSet>,
     totals: Totals,
     matches: Vec<Match>,
+    /// The players whose RANKED matches a disconnect broke off, by how they
+    /// stood then (docs/reports.md, "RANKED disconnects").
+    disconnects: Vec<Leaver>,
     /// What a rule set can hold, for the editor.
     choices: Choices,
 }
@@ -101,6 +107,7 @@ pub async fn read(pool: &PgPool) -> Result<Competitive, sqlx::Error> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    let disconnects = leavers::read(&mut tx).await?;
     tx.commit().await?;
     Ok(Competitive {
         rule_sets,
@@ -113,6 +120,7 @@ pub async fn read(pool: &PgPool) -> Result<Competitive, sqlx::Error> {
             finished: totals.finished,
         },
         matches,
+        disconnects,
         choices: Choices {
             tweaks: &rules::TWEAKS,
             skills: &rules::SKILLS,
