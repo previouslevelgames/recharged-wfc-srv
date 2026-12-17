@@ -4090,8 +4090,9 @@ const editor = {
       ),
     );
     const node = h('section', { class: 'card' }, h('header', { class: 'card-head' }, h('h2', null, set ? `Edit ${set.name}` : 'New rule set'), h('p', null, 'Both games apply these rules; the server pairs two games only once both confirmed them.')), body);
+    // Above the polled page (the rule sets and the many matches under it).
     if (this.node) this.node.replaceWith(node);
-    else document.getElementById('content').append(node);
+    else document.getElementById('body').before(node);
     this.node = node;
   },
 
