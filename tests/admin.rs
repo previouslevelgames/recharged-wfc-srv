@@ -517,31 +517,31 @@ async fn only_an_owner_switches_ranked_by_skill_and_it_needs_profiles(pool: PgPo
     let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
     let app =
         recharged_wfc_srv::App::new(pool.clone()).router(Some(config.clone()), Some(profiles));
-    let off = serde_json::json!({ "enabled": false });
+    let on = serde_json::json!({ "enabled": true });
 
     let mut admin = Browser::new(app.clone());
     sign_in(&mut admin, &google, "second@example.com").await;
-    assert_eq!(admin.put_json(SWITCH, off.clone()).await.0, 403);
+    assert_eq!(admin.put_json(SWITCH, on.clone()).await.0, 403);
 
-    // On until an owner switches it.
+    // Off until an owner switches it on.
     let mut owner = Browser::new(app);
     sign_in(&mut owner, &google, "owner@example.com").await;
     let (_, _, body) = owner.get("/admin/api/settings").await;
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     let state = &data["content"]["ranked_by_skill"];
-    assert_eq!(state["enabled"], true, "{body}");
+    assert_eq!(state["enabled"], false, "{body}");
     assert_eq!(state["switch"], serde_json::Value::Null, "{body}");
 
-    let (status, state) = owner.put_json(SWITCH, off).await;
+    let (status, state) = owner.put_json(SWITCH, on).await;
     assert_eq!(status, 200, "{state}");
-    assert_eq!(state["enabled"], false);
+    assert_eq!(state["enabled"], true);
     assert_eq!(state["switch"]["changed_by"], "owner@example.com");
     let kept: bool =
         sqlx::query_scalar("SELECT enabled FROM switches WHERE name = 'ranked_by_skill'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(!kept);
+    assert!(kept);
 
     // Without profiles there is nothing to switch.
     let bare = recharged_wfc_srv::App::new(pool).router(Some(config), None);

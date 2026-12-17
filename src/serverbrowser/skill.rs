@@ -5,7 +5,7 @@
 //! ELO is the one the server knows, also of a player who hides their
 //! statistics there ([`mariostrikers::elo`]). A game whose player's ELO the
 //! server doesn't know (no key, the site not answered yet) meets anybody.
-//! Owners switch it off on the dashboard's Settings page.
+//! Off until an owner switches it on on the dashboard's Settings page.
 
 use std::{
     collections::HashMap,
@@ -80,11 +80,11 @@ impl SkillGate {
     }
 
     /// For a ranked search by `searcher` among the games of `profiles`
-    /// (searching too): their ELOs and windows. None while an owner has it
-    /// switched off, or when the database fails (the search then lists as
+    /// (searching too): their ELOs and windows. None unless an owner has it
+    /// switched on, or when the database fails (the search then lists as
     /// without it).
     pub async fn skills(&self, searcher: i32, profiles: &[i32]) -> Option<Skills> {
-        match switches::enabled(&self.pool, switches::RANKED_BY_SKILL, true).await {
+        match switches::enabled(&self.pool, switches::RANKED_BY_SKILL, false).await {
             Ok(true) => {}
             Ok(false) => return None,
             Err(error) => {

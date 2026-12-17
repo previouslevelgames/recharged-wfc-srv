@@ -1351,7 +1351,8 @@ mariostrikers.gg profile (yet)", for a game left out so.
 
 ### RANKED by skill
 
-From 1.3.37 RANKED outside a set matches players by skill: a ranked search
+From 1.3.37 RANKED outside a set can match players by skill, once an owner
+switches it on (see below): a ranked search
 by a game in no set lists only the games whose player's ELO on
 mariostrikers.gg (see "mariostrikers.gg") is near its own player's. Two
 games meet when their ELOs are no further apart than the wider of their two
@@ -1369,9 +1370,9 @@ it (see "mariostrikers.gg"). A game whose player's ELO the server doesn't know
 anybody, as before, and so does its search. The games of a set meet as above, whatever their ELOs. The
 server browser's log and `/admin`'s activity say "its player's ELO 1400 is
 more than 100 from the searching player's 1000 (RANKED by skill)" for a game
-left out so. It is on unless an owner switches **RANKED by skill** off on
+left out so. It is off unless an owner switches **RANKED by skill** on on
 `/admin`'s Settings page (`PUT /admin/api/settings/ranked-by-skill` with
-`{"enabled": false}`), which holds across restarts; switched off, RANKED
+`{"enabled": true}`), which holds across restarts; switched off again, RANKED
 lists as without it, from the next search on.
 
 ### RANKED tickets

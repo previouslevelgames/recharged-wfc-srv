@@ -5734,7 +5734,7 @@ function rankedBySkillCard(skill) {
   if (!skill) return null;
   const how = skill.switch
     ? `Switched ${skill.enabled ? 'on' : 'off'} by ${skill.switch.changed_by}, ${dateTime.format(new Date(skill.switch.changed_at))}.`
-    : 'On until an owner switches it off here.';
+    : 'Off until an owner switches it on here.';
   return h(
     'section',
     { class: 'card' },

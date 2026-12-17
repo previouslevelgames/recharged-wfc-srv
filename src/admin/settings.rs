@@ -121,8 +121,8 @@ pub async fn test_sign_in(pool: &PgPool, default: bool) -> Result<TestSignIn, sq
     })
 }
 
-/// RANKED by skill (docs/profiles.md, "RANKED by skill"): on until an owner
-/// switches it off.
+/// RANKED by skill (docs/profiles.md, "RANKED by skill"): off until an owner
+/// switches it on.
 #[derive(Debug, Serialize)]
 pub struct RankedBySkill {
     pub enabled: bool,
@@ -133,7 +133,7 @@ pub struct RankedBySkill {
 pub async fn ranked_by_skill(pool: &PgPool) -> Result<RankedBySkill, sqlx::Error> {
     let switch = switches::get(pool, switches::RANKED_BY_SKILL).await?;
     Ok(RankedBySkill {
-        enabled: switch.as_ref().is_none_or(|switch| switch.enabled),
+        enabled: switch.as_ref().is_some_and(|switch| switch.enabled),
         switch,
     })
 }
