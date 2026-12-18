@@ -768,38 +768,57 @@ does not count. Endings and lengths are each side's own.
 - An end with `abandoned` may come without any game: the session was left
   after the first kickoff.
 
-### RANKED disconnects
+### RANKED suspects
 
-As a game a disconnect broke off decides nothing, a player who cuts their
-connection while losing a RANKED match loses nothing (a forfeit from the
-pause menu still does). Who cut it the server can't tell from the reports:
-both games see the connection lost, and a game says only what its side saw.
-So `/admin`'s Competitive page shows, for each player whose RANKED matches a
-disconnect broke off, their last 20 RANKED matches within 90 days (no co-op
-set's, no set's game, a forfeit counted as no break) with:
+A RANKED match a player is losing can be made to count for nothing three
+ways, and nothing the server is told proves who did it:
 
-- how many broke off (a `disconnect` ending on either side; a `desync` is
-  nobody's doing), and how the player stood at the break: **behind**,
-  **level** or **ahead** in the broken game's score, and when it was level
-  in the series (the games played to the end before it). Each game sends its
-  own score, and a game changed to lie could send any: so a break counts so
-  only where the two reports of every game up to it give the same scores,
-  which neither game can make alone, and is **disputed** where they don't (it
-  counts for neither player). A game alone reported counts as it says: the
-  usual case of a game closed, which sends nothing, so the other's report.
-  Behind in the broken game counts even ahead in the series: the break wins
-  that player the series;
-- how many times the player's login left WFC before the opponent's
-  (`online_match_sides.left_at`): a game closed or cut from the network. A
-  hint only, as a game blocked from its opponent stays logged in;
-- how many different opponents the matches broken off while behind were
-  against.
+- **a disconnect**: a game it broke off decides nothing (above), so cutting
+  the connection while losing loses nothing (a forfeit from the pause menu
+  still does). Both games see the connection lost, and each says only what
+  its side saw;
+- **a desync**: a game out of sync decides nothing either, and a game
+  changed to touch its own state (its score, its time) goes out of sync with
+  the other;
+- **a dispute**: each game sends its own scores, so a game changed to lie
+  can send any; a game the two reports see otherwise is disputed, and so is
+  its match, which goes nowhere ([mariostrikers.gg](#mariostrikersgg), Ranked
+  Rushes).
 
-A bad connection breaks off matches won and lost alike, and often against
-the same opponent; cutting it to escape losses breaks off mostly lost ones,
-against many. The page marks *Mostly behind* a player who broke off behind
-3 times or more, at least twice as often as ahead. Nothing is penalised:
-the numbers are there to choose a policy from.
+So `/admin`'s Competitive page shows, for each player with such a RANKED
+match among their last 20 within 90 days (no co-op set's, no set's game, a
+forfeit's left out: it decides its match), the most marks first:
+
+- the matches a **disconnect** broke off, and how the player stood then:
+  **behind**, **level** or **ahead** in the broken game's score, and when it
+  was level in the series (the games played to the end before it). A break
+  counts so only where the two reports of every game up to it give the same
+  scores, which neither game can make alone (where they don't, the match is
+  disputed). A game alone reported counts as it says: the usual case of a
+  game closed, which sends nothing, so the other's report. Behind in the
+  broken game counts even ahead in the series: the break wins that player
+  the series. With them, how many times the player's login left WFC before
+  the opponent's (`online_match_sides.left_at`: a game closed or cut from
+  the network; a hint only, as a game blocked from its opponent stays
+  logged in), and how many different opponents the matches broken off while
+  behind were against;
+- the matches a **desync** broke off (a game either side saw end in
+  `desync`), behind or ahead at the break as for a disconnect;
+- the **disputed** matches: a game whose two reports give other scores (a
+  game a desync broke off aside: the two games had parted, and each may
+  have seen its own), and how many different opponents they were against.
+  Each side of a dispute claims more for itself, so one dispute tells
+  nothing of who lied; a liar disputes matches against many opponents, each
+  of whom shows the one dispute with them.
+
+Bad luck (a bad connection, a bug that desyncs) breaks off matches won and
+lost alike, and often against the same opponent; escaping losses breaks off
+mostly lost ones, against many. The page marks a player who broke off
+behind 3 times or more, at least twice as often as ahead (*Disconnects
+behind*, *Desyncs behind*), and one who disputed matches against 3
+opponents or more (*Disputes many*). The most marks are the breaks while
+behind and the opponents disputed with. Nothing is penalised: the numbers
+are there to choose a policy from.
 
 ### When a match is over
 

@@ -24,7 +24,6 @@ mod deletion;
 mod google;
 mod keys;
 mod leaderboards;
-mod leavers;
 mod logs;
 mod maintenance;
 mod matches;
@@ -43,6 +42,7 @@ mod sets;
 mod settings;
 mod stats;
 mod streams_page;
+mod suspects;
 mod tournaments;
 
 /// What a spectator's Recharged shows over a match it watches.
