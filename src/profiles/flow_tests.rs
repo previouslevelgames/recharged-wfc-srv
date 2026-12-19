@@ -5577,11 +5577,13 @@ async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
     assert_eq!(
         shown["standings"][0],
         json!({"place": 1, "player_id": players[0].1, "name": "Birnen", "wins": 1,
-               "losses": 0, "opponents_elo": 1200.0,
-               "last_win_at": shown["standings"][0]["last_win_at"]})
+               "losses": 0, "last_win_at": shown["standings"][0]["last_win_at"]})
     );
+    assert!(shown["standings"][0]["last_win_at"].is_i64());
     assert_eq!(shown["me"]["place"], 2);
     assert_eq!(shown["me"]["name"], "Kiki");
+    // No row says the opponents' ELO, which over one match is one player's.
+    assert_eq!(shown["me"].get("opponents_elo"), None);
 
     let (status, whole) = world
         .send("GET", &format!("/api/v1/rushes/{id}"), "", Value::Null)
