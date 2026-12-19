@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM blocks WHERE player_id = $1 AND blocked_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "443dda4c904cfea23b119dce2e3fce9918e1d0d9c6e8dceb49a5eb23b2b7c363"
+}

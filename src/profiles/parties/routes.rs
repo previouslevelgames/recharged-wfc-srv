@@ -474,6 +474,34 @@ impl ProfilesState {
         Ok(())
     }
 
+    /// The refusal of a block between the two members of a party in a set:
+    /// the party keeps its players until the set is over.
+    pub(in crate::profiles) async fn may_part(
+        &self,
+        player_id: i64,
+        other: i64,
+    ) -> Result<(), Response> {
+        if self.parties.partner(player_id) != Some(other) {
+            return Ok(());
+        }
+        match party_in_set(self, player_id).await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(in_set_refusal()),
+            Err(error) => Err(database_error(error)),
+        }
+    }
+
+    /// `player_id` blocked `other`: the invite between them goes, and so does
+    /// the party of the two.
+    pub(in crate::profiles) fn part(&self, player_id: i64, other: i64) {
+        self.parties.decline(player_id, other);
+        if self.parties.partner(player_id) == Some(other)
+            && self.parties.kick(player_id, other).is_err()
+        {
+            self.parties.leave(player_id);
+        }
+    }
+
     /// Says of each of `listed` whether their party is full
     /// ([`Listed::party`]), which [`players::listed`] leaves to this.
     pub(in crate::profiles) fn mark_parties(&self, listed: &mut [Listed]) {
@@ -488,5 +516,6 @@ impl ProfilesState {
         self.mark_parties(&mut lists.friends);
         self.mark_parties(&mut lists.requests);
         self.mark_parties(&mut lists.requests_sent);
+        self.mark_parties(&mut lists.blocked);
     }
 }

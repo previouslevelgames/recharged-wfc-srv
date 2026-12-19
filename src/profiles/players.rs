@@ -1054,6 +1054,9 @@ pub struct Listed {
     /// friends (see [`refuses_challenge`]). Named for Do not disturb, which
     /// refused the same up to 1.3.11.
     pub do_not_disturb: bool,
+    /// The player who asks blocked them (docs/profiles.md, "Blocked
+    /// players").
+    pub blocked: bool,
 }
 
 /// A listed player's set still to be played, or playing (docs/profiles.md,
@@ -1119,9 +1122,9 @@ pub async fn available_count(pool: &PgPool, player_id: i64) -> Result<i64, sqlx:
 
 /// Whether `player_id` takes no challenge from `challenger`: they are
 /// neither friends nor does `player_id` keep a Mii profile of the
-/// challenger's as a Mii friend (docs/profiles.md, "Challenges"). [`listed`]
-/// says the same as `do_not_disturb`. A Discord friendship the server doesn't
-/// know: the challenge says it.
+/// challenger's as a Mii friend (docs/profiles.md, "Challenges"), or one of
+/// them blocked the other. [`listed`] says the same as `do_not_disturb`. A
+/// Discord friendship the server doesn't know: the challenge says it.
 pub async fn refuses_challenge(
     pool: &PgPool,
     player_id: i64,
@@ -1138,6 +1141,9 @@ pub async fn refuses_challenge(
                                   JOIN player_wfc_profiles USING (profile_id)
                                   WHERE friend_profiles.player_id = players.player_id
                                     AND player_wfc_profiles.player_id = $2)
+                  OR EXISTS (SELECT 1 FROM blocks
+                             WHERE (blocks.player_id = players.player_id AND blocks.blocked_id = $2)
+                                OR (blocks.player_id = $2 AND blocks.blocked_id = players.player_id))
                   AS "refuses!"
            FROM players WHERE player_id = $1"#,
         player_id,
@@ -1150,7 +1156,7 @@ pub async fn refuses_challenge(
 
 /// The last 10 players `player_id` played a set against, the latest first:
 /// in a set of parties, the other side's leader and partner. A co-op set
-/// has nobody against them.
+/// has nobody against them. Nobody they blocked.
 pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Listed>, sqlx::Error> {
     let ids = sqlx::query_scalar!(
         r#"SELECT opponent AS "opponent!" FROM (
@@ -1162,6 +1168,7 @@ pub async fn recent_opponents(pool: &PgPool, player_id: i64) -> Result<Vec<Liste
                  AND state IN ('finished', 'disputed') AND NOT coop
            ) AS played
            WHERE opponent IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM blocks WHERE player_id = $1 AND blocked_id = opponent)
            GROUP BY opponent
            ORDER BY max(updated_at) DESC
            LIMIT 10"#,
@@ -1318,7 +1325,15 @@ pub(super) async fn listed(
                                       JOIN player_wfc_profiles USING (profile_id)
                                       WHERE friend_profiles.player_id = players.player_id
                                         AND player_wfc_profiles.player_id = $3)
+                      OR EXISTS (SELECT 1 FROM blocks
+                                 WHERE (blocks.player_id = players.player_id
+                                        AND blocks.blocked_id = $3)
+                                    OR (blocks.player_id = $3
+                                        AND blocks.blocked_id = players.player_id))
                       AS "do_not_disturb!",
+                  EXISTS (SELECT 1 FROM blocks
+                          WHERE blocks.player_id = $3 AND blocks.blocked_id = players.player_id)
+                      AS "blocked!",
                   player_set.state AS "set_state?", player_set.went AS "set_went?",
                   player_set.met AS "set_met?", player_set.challenger AS "set_challenger?",
                   player_set.opponent AS "set_opponent?", player_set.games AS "set_games?",
@@ -1393,7 +1408,8 @@ pub(super) async fn listed(
             friend: row.friend && row.keeps_you,
             request: match (row.friend, row.keeps_you) {
                 (true, false) => Some("sent"),
-                (false, true) => Some("received"),
+                // A blocked player's request stays unseen.
+                (false, true) if !row.blocked => Some("received"),
                 _ => None,
             },
             chat: row.friend && row.keeps_you,
@@ -1410,6 +1426,7 @@ pub(super) async fn listed(
             searching: row.online && row.searching,
             party: false,
             do_not_disturb: row.do_not_disturb,
+            blocked: row.blocked,
             set: row.set_state.filter(|_| row.online).map(|state| ListedSet {
                 stage: match state.as_str() {
                     "challenged" => "invited",

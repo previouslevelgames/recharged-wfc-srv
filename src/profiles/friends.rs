@@ -8,7 +8,10 @@
 use serde::Serialize;
 use sqlx::PgPool;
 
-use super::players::{self, Listed};
+use super::{
+    blocks,
+    players::{self, Listed},
+};
 
 /// Friends and requests sent a player keeps at most together; adding one
 /// more is refused.
@@ -137,9 +140,13 @@ pub struct Lists {
     pub requests: Vec<Listed>,
     /// The requests they sent, the latest first.
     pub requests_sent: Vec<Listed>,
+    /// The players they blocked, by name (docs/profiles.md, "Blocked
+    /// players").
+    pub blocked: Vec<Listed>,
 }
 
-/// `player_id`'s friends and requests.
+/// `player_id`'s friends and requests, and the players they blocked, whose
+/// requests stay unseen.
 pub async fn lists(pool: &PgPool, player_id: i64) -> Result<Lists, sqlx::Error> {
     let friends = sqlx::query_scalar!(
         r#"SELECT friends.friend_id AS "friend_id!"
@@ -163,6 +170,8 @@ pub async fn lists(pool: &PgPool, player_id: i64) -> Result<Lists, sqlx::Error> 
            WHERE request.friend_id = $1
              AND NOT EXISTS (SELECT 1 FROM friends back
                              WHERE back.player_id = $1 AND back.friend_id = request.player_id)
+             AND NOT EXISTS (SELECT 1 FROM blocks
+                             WHERE blocks.player_id = $1 AND blocks.blocked_id = request.player_id)
            ORDER BY request.added_at DESC"#,
         player_id,
     )
@@ -183,6 +192,7 @@ pub async fn lists(pool: &PgPool, player_id: i64) -> Result<Lists, sqlx::Error> 
         friends: players::listed(pool, player_id, &friends).await?,
         requests: players::listed(pool, player_id, &requests).await?,
         requests_sent: players::listed(pool, player_id, &requests_sent).await?,
+        blocked: blocks::list(pool, player_id).await?,
     })
 }
 

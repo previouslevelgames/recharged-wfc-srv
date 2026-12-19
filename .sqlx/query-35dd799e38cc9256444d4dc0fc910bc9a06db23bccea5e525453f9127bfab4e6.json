@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO blocks (player_id, blocked_id)\n         SELECT player_id, $2 FROM blocks WHERE blocked_id = $1 AND player_id <> $2\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "35dd799e38cc9256444d4dc0fc910bc9a06db23bccea5e525453f9127bfab4e6"
+}

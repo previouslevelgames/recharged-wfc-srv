@@ -300,7 +300,7 @@ async fn remove(
     .execute(&mut *conn)
     .await?;
     // The rest is the player's: sign-ins, sessions, the WFC profiles' links,
-    // friends, chats, the search, the sets and their reports.
+    // friends, blocks, chats, the search, the sets and their reports.
     if let Some(player_id) = player_id {
         sqlx::query!("DELETE FROM players WHERE player_id = $1", player_id)
             .execute(&mut *conn)
@@ -393,6 +393,7 @@ mod tests {
              INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, winner) VALUES
                  ('test', 'finished', 1, 2, 'x', '{{}}', 'h', 1);
              INSERT INTO friends (player_id, friend_id) VALUES (1, 2), (2, 1);
+             INSERT INTO blocks (player_id, blocked_id) VALUES (1, 2), (2, 1);
              INSERT INTO friend_profiles (player_id, profile_id) VALUES (1, {retail}), (2, {us}), (2, {retail});
              INSERT INTO chat_messages (sender, recipient, body) VALUES (1, 2, 'hi');
              INSERT INTO player_sessions (token_hash, player_id, expires_at)
@@ -492,6 +493,7 @@ mod tests {
         for table in [
             "matches",
             "friends",
+            "blocks",
             "chat_messages",
             "player_sessions",
             "player_wfc_profiles WHERE player_id = 1",

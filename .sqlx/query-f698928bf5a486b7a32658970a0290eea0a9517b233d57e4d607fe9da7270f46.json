@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM friends USING blocks\n         WHERE (friends.player_id = $1 OR friends.friend_id = $1)\n           AND ((blocks.player_id = friends.player_id AND blocks.blocked_id = friends.friend_id)\n                OR (blocks.player_id = friends.friend_id AND blocks.blocked_id = friends.player_id))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f698928bf5a486b7a32658970a0290eea0a9517b233d57e4d607fe9da7270f46"
+}

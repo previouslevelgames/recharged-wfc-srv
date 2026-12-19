@@ -464,8 +464,44 @@ player who asks, `received` by them, `null` for none), from 1.3.12.
 
 | Route | |
 |---|---|
-| `POST /api/v1/friends` | `{"player_id": <id>}`, or `{"name": "<Discord username>"}` instead (a Mii player only by id): accepts their request, or sends them one, and answers `{"friends": [...], "requests": [...], "requests_sent": [...]}` as in `GET /api/v1/players`. A friend or a request sent already changes nothing. 400 for yourself, 404 for nobody of that name, 409 with 200 friends and requests or 30 requests waiting. Up to 1.3.11 it added them, and the answer had `friends` only. |
+| `POST /api/v1/friends` | `{"player_id": <id>}`, or `{"name": "<Discord username>"}` instead (a Mii player only by id): accepts their request, or sends them one, and answers `{"friends": [...], "requests": [...], "requests_sent": [...]}` as in `GET /api/v1/players`. A friend or a request sent already changes nothing. 400 for yourself, 404 for nobody of that name, 409 with 200 friends and requests or 30 requests waiting, or for a player they blocked (see "Blocked players"). The answer has `blocked` too, from 1.3.41. Up to 1.3.11 it added them, and the answer had `friends` only. |
 | `DELETE /api/v1/friends/<id>` | Ends what is between the two: the friendship (for both), the request sent (taken back) or the one received (declined). Nothing is no error. The answer as above. |
+
+### Blocked players
+
+A player can block another: no friend requests, party invites or challenges
+from them any more. The list is kept on the server like the friends, at most
+200 players. From 1.3.41.
+
+Blocking ends what is between the two: the friendship or a friend request
+either way, the Mii friends of the player that are the other's WFC profiles,
+a party invite or the party of the two, and a challenge that still waits for
+its answer (`declined` by the player who blocks, or their own `cancelled`). A
+set already accepted goes on. While it blocks:
+
+- Their friend request is sent as any other, but the player doesn't see it. It
+  waits its 30 days, and shows if they are unblocked by then.
+- Neither challenges the other, nor asks for a rematch, whether they are
+  Discord friends or keep a Mii friend; a search for a random opponent never
+  pairs them.
+- They can't be friends, so neither invites the other to a party or writes
+  them.
+- `recent` in `GET /api/v1/players` leaves them out for the player who blocked
+  them.
+
+Nobody is told that they are blocked: the friendship is gone, and
+`do_not_disturb` is `true` for them as for a stranger. Discord's own friends
+list stays as it is. RANKED, tournaments and the game's own friend rooms don't
+look at the list.
+
+`GET /api/v1/players` has the player's `blocked` players by name, and the
+answers about friends too; every listed player has `blocked` (the player who
+asks blocked them). Unblocked, two players are strangers again.
+
+| Route | |
+|---|---|
+| `POST /api/v1/blocks` | `{"player_id": <id>}`: blocks that player, and answers `{"friends": [...], "requests": [...], "requests_sent": [...], "blocked": [...]}`. Blocked already changes nothing. 400 for yourself, 404 for no such player, 409 with 200 blocked, or (`in_set`) while the party of the two plays a set. |
+| `DELETE /api/v1/blocks/<id>` | Blocks them no longer. Nothing is no error. The answer as above. |
 
 ### Finding a player
 
@@ -509,9 +545,13 @@ friends (see "Discord friends"), so for those it takes the challenger's word:
 player in the lists says it as the player who asks sees it: `do_not_disturb`
 is `true` when they would refuse that player's challenge now (named for Do not
 disturb, see "Available for random games"). A rematch of a set that ended, a
-search's challenge and a tournament's sets don't ask. From 1.3.12; from 1.3.3
-up to 1.3.11 a player available for random games or searching took anybody's
-challenge, and the others only their own friends'.
+search's challenge and a tournament's sets don't ask whether they are friends.
+From 1.3.12; from 1.3.3 up to 1.3.11 a player available for random games or
+searching took anybody's challenge, and the others only their own friends'.
+
+When one of the two blocked the other, no challenge or rematch between them
+goes, and a search doesn't pair them; a tournament's sets are played all the
+same (see "Blocked players").
 
 ## Parties
 
@@ -1042,8 +1082,9 @@ profile's page (owners only):
 - **Keep this player and merge another…**, in two asks as the leaderboard wipe
   (`POST /admin/api/players/merge` with `{"from", "into"}` answers what it
   moves, the phrase and a token; `.../merge/confirm` with them merges): the
-  WFC profiles, sets and reports, chats, friends and Mii friends and the
-  sessions (their launchers stay signed in) become `into`'s, and so do the
+  WFC profiles, sets and reports, chats, friends, Mii friends and blocked
+  players and the sessions (their launchers stay signed in) become `into`'s
+  (a friend of one whom the other blocked is no friend then), and so do the
   accounts `from` signs in with that `into` has none of; the sets with both
   of them go (against each other, or in one party), and `from` is gone.
   Refused while either has a set to play, and for two players who both sign
@@ -1060,7 +1101,7 @@ profiles have on the boards: the `scores` of every category and the
 `past_scores` of ended seasons and days. With them go the online matches the
 profiles reported (both sides), the Mii friends of the profiles (the
 player's own and other players'), and the player's sign-ins, sessions (their
-launchers are signed out), friends, chats, search and sets (for their
+launchers are signed out), friends, blocks, chats, search and sets (for their
 opponents too; a set they played as a partner stays, without them). A
 profile no player plays for loses only its own rows.
 Refused while the player has a set to play or a profile an online match in
@@ -1154,7 +1195,7 @@ by other rules" for a game left out so.
 
 | Route | |
 |---|---|
-| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side; no co-op set), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game", "coop"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's; in a co-op set the other player of the party), the games of its series, the game their game plays or last played, `null` when it doesn't say, and from 1.3.31 whether it is a co-op set, see "Co-op against the CPU"). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
+| `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "blocked": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side; no co-op set), the player's friends and friend requests (see "Friends"), from 1.3.41 the players they blocked (see "Blocked players"), and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game", "coop"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's; in a co-op set the other player of the party), the games of its series, the game their game plays or last played, `null` when it doesn't say, and from 1.3.31 whether it is a co-op set, see "Co-op against the CPU"). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"), from 1.3.41 `blocked` (the player blocked them). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
 | `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). `"uneven": true`: the game plays two against one, from 1.3.39, also in the accept, the rematch and `…/ready-check` (see "Two against one"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null` (a partner's too, see "Sets of a party"); the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
