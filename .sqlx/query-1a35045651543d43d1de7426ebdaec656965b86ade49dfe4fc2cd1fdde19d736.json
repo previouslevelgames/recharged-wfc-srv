@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rush_id FROM ranked_rushes WHERE rush_id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rush_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1a35045651543d43d1de7426ebdaec656965b86ade49dfe4fc2cd1fdde19d736"
+}

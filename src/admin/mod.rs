@@ -1869,8 +1869,7 @@ async fn switch_ranked_by_skill(
     )
     .await;
     if let Err(failure) = switched {
-        warn!(target: "admin", error = %failure, "database error");
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+        return tournaments::database(failure);
     }
     if form.enabled {
         info!(target: "admin", email = %owner.email, "RANKED by skill switched on");
@@ -1879,10 +1878,7 @@ async fn switch_ranked_by_skill(
     }
     match settings::ranked_by_skill(&state.pool).await {
         Ok(ranked_by_skill) => Json(ranked_by_skill).into_response(),
-        Err(failure) => {
-            warn!(target: "admin", error = %failure, "database error");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
-        }
+        Err(failure) => tournaments::database(failure),
     }
 }
 

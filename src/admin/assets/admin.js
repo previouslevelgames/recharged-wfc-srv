@@ -4203,9 +4203,15 @@ function setStatus(status, text, tone) {
 
 /** A tournament's action, then the page again (`after`, if given: the tab
  * it goes to); errors in its status line. */
-async function tournamentAction(id, method, path, body, confirmText, after) {
+function tournamentAction(id, method, path, body, confirmText, after) {
+  return statusAction(`tournament-status-${id}`, method, path, body, confirmText, after);
+}
+
+/** An action, then the page again (`after`, if given, instead); errors in
+ * the status line `statusId`. */
+async function statusAction(statusId, method, path, body, confirmText, after) {
   if (confirmText && !window.confirm(confirmText)) return;
-  const status = document.getElementById(`tournament-status-${id}`);
+  const status = document.getElementById(statusId);
   try {
     await send(method, path, body);
     if (status) setStatus(status, '');
@@ -4701,13 +4707,12 @@ function renderTournament(tournament) {
   const waiting = registration && tournament.invites.length ? ` (${integer.format(tournament.invites.length)} waiting)` : '';
   const limit = tournament.max_entrants ? ` of ${integer.format(tournament.max_entrants)}` : '';
   // Its schedule while it matters: when entries close, when games begin.
-  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
   const past = (seconds) => seconds * 1000 <= Date.now();
   const closes = registration && tournament.registration_ends_at;
   const starts = (registration || running) && tournament.starts_at && !past(tournament.starts_at);
   const schedule = [
-    closes && ` · Entries ${past(closes) ? 'closed' : 'close'} ${at(closes)}`,
-    starts && ` · Games from ${at(tournament.starts_at)}`,
+    closes && ` · Entries ${past(closes) ? 'closed' : 'close'} ${timeAt(closes)}`,
+    starts && ` · Games from ${timeAt(tournament.starts_at)}`,
   ].filter(Boolean).join('');
   const node = card(
     [tournament.name, ' ', tournamentBadges(tournament)],
@@ -4730,7 +4735,6 @@ function renderTournament(tournament) {
  * list (`opened`, as the server sends it), and closes it again. */
 function renderArchive(archived, opened) {
   if (!archived.length) return [h('p', { class: 'empty' }, 'Nothing archived: a draft, or one that is over, goes here from its menu.')];
-  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
   const lines = h(
     'section',
     { class: 'card' },
@@ -4749,8 +4753,8 @@ function renderArchive(archived, opened) {
           FORMAT_NAMES[tournament.format] || tournament.format,
           plural(tournament.entrants, 'entrant', 'entrants'),
           tournament.winner && `won by ${tournament.winner}`,
-          tournament.ended_at ? `ended ${at(tournament.ended_at)}` : `made ${at(tournament.created_at)}`,
-          `archived ${at(tournament.archived_at)}`,
+          tournament.ended_at ? `ended ${timeAt(tournament.ended_at)}` : `made ${timeAt(tournament.created_at)}`,
+          `archived ${timeAt(tournament.archived_at)}`,
         ];
         return h(
           'li',
@@ -5282,6 +5286,16 @@ function renderEvents(data) {
   return [tournamentTabs.render(tab, all), ...shown];
 }
 
+/** Unix seconds as the page shows a time. */
+function timeAt(seconds) {
+  return dateTime.format(new Date(seconds * 1000));
+}
+
+/** A datetime-local input's value as Unix seconds; empty: null. */
+function unixSeconds(input) {
+  return input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null;
+}
+
 /** Unix seconds as a datetime-local input's value, in this browser's time
  * zone; none: empty. */
 function localTime(seconds) {
@@ -5327,7 +5341,6 @@ function tournamentFields(ruleSets, series, current) {
   rules.addEventListener('change', noteRules);
   noteRules();
   // A local date and time as Unix seconds; empty: none.
-  const seconds = (input) => (input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null);
   return {
     nodes: [
       field('Name', name),
@@ -5351,8 +5364,8 @@ function tournamentFields(ruleSets, series, current) {
       semifinals_best_of: Number(semifinals.value),
       finals_best_of: Number(finals.value),
       max_entrants: max.value ? Number(max.value) : null,
-      registration_ends_at: seconds(closes),
-      starts_at: seconds(starts),
+      registration_ends_at: unixSeconds(closes),
+      starts_at: unixSeconds(starts),
     }),
     clear() {
       for (const input of [name, closes, starts]) input.value = '';
@@ -5525,7 +5538,6 @@ function rushFields(ruleSets, current) {
     { class: 'editor-note' },
     'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses, then the higher average ELO of the opponents met, then the earlier last win. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
-  const seconds = (input) => (input.value ? Math.floor(new Date(input.value).getTime() / 1000) : null);
   return {
     nodes: [
       field('Name', name),
@@ -5535,8 +5547,8 @@ function rushFields(ruleSets, current) {
     ],
     values: () => ({
       name: name.value,
-      starts_at: started ? current.starts_at : seconds(starts),
-      ends_at: ended ? current.ends_at : seconds(ends),
+      starts_at: started ? current.starts_at : unixSeconds(starts),
+      ends_at: ended ? current.ends_at : unixSeconds(ends),
       rule_set_id: started ? current.rule_set_id : rules.value === '' ? null : Number(rules.value),
     }),
     clear() {
@@ -5548,16 +5560,8 @@ function rushFields(ruleSets, current) {
 }
 
 /** A Rush's action, then the page again; errors in its status line. */
-async function rushAction(rush, path, confirmText) {
-  if (confirmText && !window.confirm(confirmText)) return;
-  const status = document.getElementById(`rush-status-${rush.id}`);
-  try {
-    await send('POST', `/admin/api/rushes/${rush.id}/${path}`);
-    if (status) setStatus(status, '');
-    poll();
-  } catch (error) {
-    if (status) setStatus(status, error.message, 'critical');
-  }
+function rushAction(rush, path, confirmText) {
+  return statusAction(`rush-status-${rush.id}`, 'POST', `/admin/api/rushes/${rush.id}/${path}`, undefined, confirmText);
 }
 
 /** A Rush's menu: Edit… always (what its stage lets change), Call off…
@@ -5590,7 +5594,6 @@ function rushMenu(rush) {
 /** A Rush's card: its stage, its times and its standings. */
 function renderRush(rush) {
   const [text, tone] = RUSH_STAGES[rush.stage] || [rush.stage, null];
-  const at = (seconds) => dateTime.format(new Date(seconds * 1000));
   const winner = rush.stage === 'finished' && rush.standings.length ? ` · Won by ${rush.standings[0].name}` : '';
   const left = rush.stage === 'running' ? ` · ${duration(rush.ends_at - Date.now() / 1000)} left` : '';
   const standings = table(
@@ -5607,14 +5610,14 @@ function renderRush(rush) {
         num: true,
         cell: (place) => (place.opponents_elo == null ? '–' : integer.format(Math.round(place.opponents_elo))),
       },
-      { label: 'Last win', cell: (place) => (place.last_win_at == null ? '–' : at(place.last_win_at)) },
+      { label: 'Last win', cell: (place) => (place.last_win_at == null ? '–' : timeAt(place.last_win_at)) },
     ],
     rush.standings,
     rush.stage === 'scheduled' ? 'It has not started yet.' : 'No RANKED result counts yet.',
   );
   const node = card(
     [rush.name, ' ', badge(tone, text), ' ', badge(null, 'Ranked Rush')],
-    `${at(rush.starts_at)} – ${at(rush.ends_at)} · ${rush.rule_set || 'Official RANKED rules'}${left}${winner}`,
+    `${timeAt(rush.starts_at)} – ${timeAt(rush.ends_at)} · ${rush.rule_set || 'Official RANKED rules'}${left}${winner}`,
     standings,
     [h('span', { class: 'editor-status', id: `rush-status-${rush.id}`, role: 'status' })],
   );

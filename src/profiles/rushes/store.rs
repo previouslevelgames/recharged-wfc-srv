@@ -126,10 +126,15 @@ pub struct Place {
     pub wins: i32,
     pub losses: i32,
     /// The average ELO the opponents met had as each match began
-    /// (docs/reports.md, "ELO at the start").
+    /// (docs/reports.md, "ELO at the start"), told rounded.
+    #[serde(serialize_with = "rounded")]
     pub opponents_elo: Option<f64>,
     #[serde(with = "time::serde::timestamp::option")]
     pub last_win_at: Option<OffsetDateTime>,
+}
+
+fn rounded<S: serde::Serializer>(elo: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(&elo.map(f64::round), serializer)
 }
 
 /// A Rush's name, times and rules as an admin gives them.
@@ -179,8 +184,32 @@ pub async fn all(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     .collect())
 }
 
-pub async fn get(pool: &PgPool, id: i64) -> Result<Option<Rush>, sqlx::Error> {
-    get_in(pool, id, false).await
+pub async fn get(
+    executor: impl sqlx::PgExecutor<'_>,
+    id: i64,
+) -> Result<Option<Rush>, sqlx::Error> {
+    let row = sqlx::query_as!(
+        Row,
+        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
+                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
+         WHERE r.rush_id = $1"#,
+        id,
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| row.rush(OffsetDateTime::now_utc())))
+}
+
+/// Rush `id`, locked for the transaction.
+async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<Rush>, sqlx::Error> {
+    sqlx::query!(
+        "SELECT rush_id FROM ranked_rushes WHERE rush_id = $1 FOR UPDATE",
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    get(conn, id).await
 }
 
 /// How long the game and the launcher show a Rush after its end.
@@ -190,23 +219,23 @@ const SHOWN_AFTER: Duration = Duration::days(7);
 /// are still to be final (running or settling), else the next to start,
 /// else the last that finished within [`SHOWN_AFTER`]; none called off.
 pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
-    let row = sqlx::query_as!(
-        Row,
-        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
-         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
-         WHERE r.cancelled_at IS NULL
-           AND (r.settled_at IS NULL OR r.ends_at > now() - make_interval(secs => $1))
-         ORDER BY (r.settled_at IS NULL AND r.starts_at <= now()) DESC,
-                  (r.starts_at > now()) DESC,
-                  CASE WHEN r.starts_at > now() THEN r.starts_at END,
-                  r.ends_at DESC
-         LIMIT 1"#,
-        SHOWN_AFTER.as_seconds_f64(),
-    )
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|row| row.rush(OffsetDateTime::now_utc())))
+    let now = OffsetDateTime::now_utc();
+    Ok(all(pool)
+        .await?
+        .into_iter()
+        .filter(|rush| {
+            rush.stage != Stage::Cancelled
+                && (rush.settled_at.is_none() || rush.ends_at > now - SHOWN_AFTER)
+        })
+        .min_by_key(|rush| {
+            let to_come = rush.starts_at > now;
+            (
+                !(rush.settled_at.is_none() && !to_come),
+                !to_come,
+                to_come.then_some(rush.starts_at),
+                std::cmp::Reverse(rush.ends_at),
+            )
+        }))
 }
 
 /// How long the leaderboards keep a Rush after its end.
@@ -217,53 +246,17 @@ const ON_BOARDS_AFTER: Duration = Duration::days(1);
 /// earliest start first.
 pub async fn on_boards(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     let now = OffsetDateTime::now_utc();
-    Ok(sqlx::query_as!(
-        Row,
-        r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
-         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
-         WHERE r.cancelled_at IS NULL AND r.starts_at <= now()
-           AND r.ends_at > now() - make_interval(secs => $1)
-         ORDER BY r.starts_at, r.rush_id"#,
-        ON_BOARDS_AFTER.as_seconds_f64(),
-    )
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .map(|row| row.rush(now))
-    .collect())
-}
-
-/// Rush `id`, locked for the transaction with `lock`.
-async fn get_in(
-    executor: impl sqlx::PgExecutor<'_>,
-    id: i64,
-    lock: bool,
-) -> Result<Option<Rush>, sqlx::Error> {
-    let row = if lock {
-        sqlx::query_as!(
-            Row,
-            r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                    r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
-             FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
-             WHERE r.rush_id = $1 FOR UPDATE OF r"#,
-            id,
-        )
-        .fetch_optional(executor)
+    let mut shown: Vec<Rush> = all(pool)
         .await?
-    } else {
-        sqlx::query_as!(
-            Row,
-            r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                    r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
-             FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
-             WHERE r.rush_id = $1"#,
-            id,
-        )
-        .fetch_optional(executor)
-        .await?
-    };
-    Ok(row.map(|row| row.rush(OffsetDateTime::now_utc())))
+        .into_iter()
+        .filter(|rush| {
+            rush.stage != Stage::Cancelled
+                && rush.starts_at <= now
+                && rush.ends_at > now - ON_BOARDS_AFTER
+        })
+        .collect();
+    shown.sort_by_key(|rush| (rush.starts_at, rush.id));
+    Ok(shown)
 }
 
 /// Takes the Rushes' table for a change: two changes at once could each
@@ -386,7 +379,7 @@ pub async fn create(
     )
     .fetch_one(&mut *tx)
     .await?;
-    let rush = get_in(&mut *tx, id, false).await?;
+    let rush = get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok(rush.ok_or(Refusal::NotFound))
 }
@@ -400,7 +393,7 @@ pub async fn update(
 ) -> Result<Result<Rush, Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     lock(&mut tx).await?;
-    let Some(rush) = get_in(&mut *tx, id, true).await? else {
+    let Some(rush) = get_locked(&mut tx, id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
     let now = OffsetDateTime::now_utc();
@@ -455,7 +448,7 @@ pub async fn update(
     )
     .execute(&mut *tx)
     .await?;
-    let rush = get_in(&mut *tx, id, false).await?;
+    let rush = get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok(rush.ok_or(Refusal::NotFound))
 }
@@ -463,7 +456,7 @@ pub async fn update(
 /// Calls Rush `id` off, before its start or while it runs.
 pub async fn cancel(pool: &PgPool, id: i64) -> Result<Result<(), Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let Some(rush) = get_in(&mut *tx, id, true).await? else {
+    let Some(rush) = get_locked(&mut tx, id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
     if !matches!(rush.stage, Stage::Scheduled | Stage::Running) {
@@ -483,7 +476,7 @@ pub async fn cancel(pool: &PgPool, id: i64) -> Result<Result<(), Refusal>, sqlx:
 /// first).
 pub async fn delete(pool: &PgPool, id: i64) -> Result<Result<Rush, Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let Some(rush) = get_in(&mut *tx, id, true).await? else {
+    let Some(rush) = get_locked(&mut tx, id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
     if rush.stage == Stage::Running {
@@ -521,10 +514,7 @@ async fn live(
         r#"WITH results AS (
                SELECT * FROM ranked_results r
                WHERE r.started_at >= $1 AND r.started_at < $2
-                 AND ($3::bigint IS NULL
-                      OR EXISTS (SELECT 1 FROM online_match_sides s
-                                 WHERE s.match_id = r.match_id AND s.side = 'home'
-                                   AND s.rules = $3))
+                 AND ($3::bigint IS NULL OR r.rules = $3)
            ), games AS (
                SELECT home_player AS player, winner = 'home' AS won, away_elo AS opponent_elo,
                       ended_at

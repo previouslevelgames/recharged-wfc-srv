@@ -185,7 +185,7 @@ pub fn disputed(games: &[Game]) -> bool {
 /// first ([`Suspect::marks`]).
 pub async fn read(conn: &mut PgConnection) -> Result<Vec<Suspect>, sqlx::Error> {
     // Each player's RANKED matches, the latest first: no co-op set's, no
-    // game of a set those two played then (as ranked_results leaves out).
+    // set's game (as ranked_results leaves out).
     let sides = sqlx::query!(
         r#"WITH sides AS (
              SELECT p.player_id, pl.display_name AS name, m.match_id, s.side, m.started_at,
@@ -201,13 +201,7 @@ pub async fn read(conn: &mut PgConnection) -> Result<Vec<Suspect>, sqlx::Error> 
              LEFT JOIN player_wfc_profiles op ON op.profile_id = o.profile_id
              WHERE m.mode = 'ranked' AND m.started_at > now() - interval '90 days'
                AND NOT coop_online_match(m.match_id)
-               AND NOT EXISTS (
-                   SELECT 1 FROM matches played
-                   WHERE played.playing_at IS NOT NULL
-                     AND p.player_id IN (played.home, played.away, played.home_partner, played.away_partner)
-                     AND op.player_id IN (played.home, played.away, played.home_partner, played.away_partner)
-                     AND played.playing_at <= coalesce(m.ended_at, now())
-                     AND (played.state = 'accepted' OR played.updated_at >= m.started_at)))
+               AND NOT set_online_match(m.match_id))
            SELECT player_id AS "player_id!", name AS "name!", match_id AS "match_id!",
                   side AS "side!", started_at AS "started_at!", "forfeited!", left_at,
                   opponent_left_at, "opponent?"

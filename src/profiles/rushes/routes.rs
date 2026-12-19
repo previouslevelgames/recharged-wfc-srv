@@ -14,7 +14,7 @@ use axum::{
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use super::store::{self, Place, Rush};
+use super::store::{self, Rush};
 use crate::profiles::{
     ProfilesState, database_error, json_error, players::Player,
     tournaments::routes::maybe_signed_in,
@@ -32,18 +32,6 @@ fn rush_view(rush: &Rush) -> Value {
         "ends_at": rush.ends_at.unix_timestamp(),
         "settled_at": rush.settled_at.map(OffsetDateTime::unix_timestamp),
         "rule_set": rush.rule_set_id.map(|id| json!({ "id": id, "name": rush.rule_set })),
-    })
-}
-
-fn place_view(place: &Place) -> Value {
-    json!({
-        "place": place.place,
-        "player_id": place.player_id,
-        "name": place.name,
-        "wins": place.wins,
-        "losses": place.losses,
-        "opponents_elo": place.opponents_elo.map(f64::round),
-        "last_win_at": place.last_win_at.map(OffsetDateTime::unix_timestamp),
     })
 }
 
@@ -74,12 +62,8 @@ async fn respond(
         });
         answer["rush"] = rush_view(&rush);
         answer["players"] = json!(standings.len());
-        answer["me"] = me.map_or(Value::Null, place_view);
-        answer["standings"] = standings
-            .iter()
-            .take(top.unwrap_or(usize::MAX))
-            .map(place_view)
-            .collect();
+        answer["me"] = json!(me);
+        answer["standings"] = json!(&standings[..top.unwrap_or(usize::MAX).min(standings.len())]);
     }
     ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }

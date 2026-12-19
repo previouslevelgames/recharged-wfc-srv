@@ -616,12 +616,7 @@ pub(super) async fn profile_standing(
     let look = discord
         .as_ref()
         .map(|discord| mariostrikers::look(&discord.discord_id))
-        .unwrap_or_else(|| Look {
-            standing: None,
-            elo: None,
-            known: true,
-            ranked: RankedProfile::Ready,
-        });
+        .unwrap_or_else(Look::nothing);
     let own = match players::wfc_profiles(&state.pool, player.id).await {
         Ok(profiles) => profiles
             .iter()

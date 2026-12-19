@@ -414,14 +414,21 @@ pub struct Look {
     pub ranked: RankedProfile,
 }
 
+impl Look {
+    /// Of a player the site has nothing of, known so.
+    pub fn nothing() -> Look {
+        Look {
+            standing: None,
+            elo: None,
+            known: true,
+            ranked: RankedProfile::Ready,
+        }
+    }
+}
+
 /// [`Look`] of the Discord account `discord_id`.
 pub fn look(discord_id: &str) -> Look {
-    let nothing = Look {
-        standing: None,
-        elo: None,
-        known: true,
-        ranked: RankedProfile::Ready,
-    };
+    let nothing = Look::nothing();
     // A Discord account id is digits, which go into the site's paths.
     if discord_id.is_empty() || !discord_id.bytes().all(|byte| byte.is_ascii_digit()) {
         return nothing;

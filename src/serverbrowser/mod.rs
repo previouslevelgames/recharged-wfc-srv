@@ -165,14 +165,7 @@ async fn discord_players(
     master: &Master,
     request: &[u8],
 ) -> Option<RankedPlayers> {
-    if request.get(2) != Some(&LIST_REQUEST) {
-        return None;
-    }
-    let list = ListRequest::parse(request)?;
-    let searcher = searcher(&list.filter)?;
-    if !is_ranked_search(&list.filter) {
-        return None;
-    }
+    let searcher = ranked_search(request)?;
     let mut profiles: Vec<i32> = master
         .sessions()
         .iter()
@@ -187,14 +180,7 @@ async fn discord_players(
 /// For a ranked search by a game: its player's and the searching games'
 /// players' ELOs, and their searches' windows. None for any other request.
 async fn ranked_skills(gate: &SkillGate, master: &Master, request: &[u8]) -> Option<Skills> {
-    if request.get(2) != Some(&LIST_REQUEST) {
-        return None;
-    }
-    let list = ListRequest::parse(request)?;
-    let searcher = searcher(&list.filter)??;
-    if !is_ranked_search(&list.filter) {
-        return None;
-    }
+    let searcher = ranked_search(request)??;
     let mut profiles: Vec<i32> = master
         .sessions()
         .iter()
@@ -214,6 +200,19 @@ async fn ranked_skills(gate: &SkillGate, master: &Master, request: &[u8]) -> Opt
 struct Steer {
     players: Option<RankedPlayers>,
     skills: Option<Skills>,
+}
+
+/// For a ranked search ([`is_ranked_search`]), its searcher as [`searcher`]
+/// says; None for any other request.
+fn ranked_search(request: &[u8]) -> Option<Option<i32>> {
+    if request.get(2) != Some(&LIST_REQUEST) {
+        return None;
+    }
+    let list = ListRequest::parse(request)?;
+    if !is_ranked_search(&list.filter) {
+        return None;
+    }
+    searcher(&list.filter)
 }
 
 /// A search for anybody searching like the game (`dwc_mtype = 0`), as
