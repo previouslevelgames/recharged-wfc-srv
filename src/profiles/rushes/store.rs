@@ -230,7 +230,7 @@ pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
         .min_by_key(|rush| {
             let to_come = rush.starts_at > now;
             (
-                !(rush.settled_at.is_none() && !to_come),
+                rush.settled_at.is_some() || to_come,
                 !to_come,
                 to_come.then_some(rush.starts_at),
                 std::cmp::Reverse(rush.ends_at),
