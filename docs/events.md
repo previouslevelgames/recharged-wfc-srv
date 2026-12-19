@@ -9,7 +9,8 @@ there): tournaments ([tournaments.md](tournaments.md)) and Ranked Rushes.
 A Ranked Rush is a span of time in which RANKED makes a standings table of
 its own. Players play RANKED as always, by the official rules, with whoever
 the search finds: nobody joins a Rush, and every RANKED result that counts
-counts for it. Whoever leads the table when it ends wins it.
+counts for it. Whoever leads the table when it ends wins it; players level
+at the top play a [tiebreaker](#tiebreakers).
 
 A result counts when mariostrikers.gg would rate it (the database's view
 `ranked_results`, see [reports.md](reports.md#mariostrikersgg)): a
@@ -20,17 +21,14 @@ match counts for the Rush its start (`started_at`, its first kickoff) falls
 in: from `starts_at`, before `ends_at`. A match that began before the end
 counts however late it ends; one that began after it doesn't.
 
-Each player's row has their `wins`, `losses` and the average ELO of the
-opponents they met (`opponents_elo`): the ELO each opponent had on
-mariostrikers.gg as their game began the match
-([reports.md](reports.md#elo-at-the-start)), so the match's own rating
-doesn't count. The table goes by:
+The table goes by wins, more first, then by losses, fewer first. Players
+level on both share their `place`, and the next one counts them all: 1, 1, 3.
 
-1. wins, more first;
-2. losses, fewer first;
-3. the opponents' average ELO, higher first;
-4. the last win, earlier first: of two players level on all that, the one
-   who got there first leads.
+A row also has the average ELO of the opponents its player met
+(`opponents_elo`): the ELO each opponent had on mariostrikers.gg as their game
+began the match ([reports.md](reports.md#elo-at-the-start)), so the match's
+own rating doesn't count. It and the last win decide nothing, only the order
+the players of a shared place are listed in.
 
 Two Rushes never overlap (one called off is in nobody's way), so a match
 counts for one Rush at most.
@@ -54,6 +52,17 @@ keeps their place by the name they had. For a Rush from 20:00 to 22:00, a
 match that began at 21:55 and ends at 22:12 counts, and the Rush is final
 within a minute of 22:12; a match that began at 22:01 doesn't count and
 isn't waited for.
+
+### Tiebreakers
+
+Players who share a place in the final standings play a match for it, e.g. a
+private one: what they play after the Rush's end doesn't count for it. An
+admin then marks its winner (**Won it** on the Events page, for the first
+three places), who keeps the place alone; the others share the next. Of four
+players level at the top who played two semifinals and a final, marking the
+final's winner and then its loser gives the places 1, 2, 3 and 3. **Undo
+tiebreakers** takes them all back. Standings may be published with a shared
+place, and a tiebreaker marked after that.
 
 ### Publishing the standings
 
@@ -126,8 +135,10 @@ on `ended`; Rushes have no drafts and no archive.
 
 The page's **New event** card makes either kind: a tournament (a draft) or
 a Rush. Each Rush is a card with its stage, its times and its standings
-table; its menu has **Edit…**, **Call off…**, **Unpublish** and **Delete…**.
-Once its standings are final, it has **Publish standings**.
+table; its menu has **Edit…**, **Call off…**, **Undo tiebreakers**,
+**Unpublish** and **Delete…**. Once its standings are final, it has **Won it**
+beside the players who share one of the first three places, and **Publish
+standings**.
 
 An admin makes a Rush (`POST /admin/api/rushes` with `name`, 1 to 64
 characters, `starts_at`, Unix seconds or `null` for at once, `ends_at`, and
@@ -140,6 +151,10 @@ another Rush (409, naming it). Once it runs, its start and rules stay and
 its end may move, but not into the past; once it ended, only its name
 changes.
 
+`POST …/<id>/tiebreak` with `{"winner": <player_id>}` gives that player the
+place they share alone (409 when they share it with nobody), `null` takes
+every tiebreaker back (409 before the standings are final).
+
 `POST …/<id>/publish` with `{"published": true}` makes its final standings
 public, `false` takes them back (409 before they are final).
 
@@ -148,4 +163,4 @@ public, `false` takes them back (409 before they are final).
 | Table | |
 |---|---|
 | `ranked_rushes` | each Rush: name, times, rule set, when it was called off, settled or published |
-| `ranked_rush_places` | a settled Rush's standings, first place first |
+| `ranked_rush_places` | a settled Rush's standings: each row's `position` when they were made final, and the `place` it shares or has alone |

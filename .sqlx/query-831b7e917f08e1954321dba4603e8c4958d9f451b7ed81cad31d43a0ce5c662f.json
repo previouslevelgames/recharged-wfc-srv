@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rush_places p SET place = shared.place\n             FROM (SELECT position, rank() OVER (ORDER BY wins DESC, losses)::int AS place\n                   FROM ranked_rush_places WHERE rush_id = $1) shared\n             WHERE p.rush_id = $1 AND p.position = shared.position",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "831b7e917f08e1954321dba4603e8c4958d9f451b7ed81cad31d43a0ce5c662f"
+}

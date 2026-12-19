@@ -5536,7 +5536,7 @@ function rushFields(ruleSets, current) {
   const note = h(
     'p',
     { class: 'editor-note' },
-    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses, then the higher average ELO of the opponents met, then the earlier last win. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
+    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
   return {
     nodes: [
@@ -5565,10 +5565,15 @@ function rushAction(rush, path, confirmText, body, after) {
 }
 
 /** A Rush's menu: Edit… always (what its stage lets change), Call off…
- * before its end, Unpublish once its standings are public, Delete… but while
- * it runs. */
+ * before its end, Undo tiebreakers once one is marked, Unpublish once its
+ * standings are public, Delete… but while it runs. */
 function rushMenu(rush) {
   const open = ['scheduled', 'running'].includes(rush.stage);
+  // Level on wins and losses, but not in their place.
+  const broken = rush.standings.some((row, index) => {
+    const above = rush.standings[index - 1];
+    return above && above.wins === row.wins && above.losses === row.losses && above.place !== row.place;
+  });
   return actionMenus.build(`rush-${rush.id}`, `More for ${rush.name}`, [
     {
       label: 'Edit…',
@@ -5580,6 +5585,11 @@ function rushMenu(rush) {
       note: 'Nobody wins it',
       tone: 'danger',
       action: () => rushAction(rush, 'cancel', `Call ${rush.name} off? Nobody wins it.`),
+    },
+    broken && {
+      label: 'Undo tiebreakers',
+      note: 'Level players share their place again',
+      action: () => rushAction(rush, 'tiebreak', null, { winner: null }),
     },
     rush.published_at != null && {
       label: 'Unpublish',
@@ -5598,12 +5608,17 @@ function rushMenu(rush) {
 }
 
 /** A Rush's card: its stage, its times and its standings. Those are for the
- * admins alone until they are final and one publishes them. */
+ * admins alone until they are final and one publishes them. Once final, who
+ * won the tiebreaker of one of the first three places is marked in them. */
 function renderRush(rush) {
   const published = rush.published_at != null;
   const publishable = rush.stage === 'finished' && !published;
+  const sharing = (place) => rush.standings.filter((other) => other.place === place);
+  const tied = (row) => rush.stage === 'finished' && row.place <= 3 && sharing(row.place).length > 1;
+  const first = new Intl.ListFormat('en').format(sharing(1).map((row) => row.name));
+  const firstShared = sharing(1).length > 1;
   const [text, tone] = publishable ? ['To publish', 'warning'] : RUSH_STAGES[rush.stage] || [rush.stage, null];
-  const winner = published && rush.standings.length ? ` · Won by ${rush.standings[0].name}` : '';
+  const winner = published && first ? (firstShared ? ` · ${first} share first place` : ` · Won by ${first}`) : '';
   const left = rush.stage === 'running' ? ` · ${duration(rush.ends_at - Date.now() / 1000)} left` : '';
   const standings = table(
     [
@@ -5614,13 +5629,31 @@ function renderRush(rush) {
       },
       { label: 'Wins', num: true, cell: (place) => integer.format(place.wins) },
       { label: 'Losses', num: true, cell: (place) => integer.format(place.losses) },
+      rush.standings.some(tied) && {
+        label: 'Tiebreaker',
+        class: 'actions',
+        cell: (place) =>
+          tied(place) &&
+          place.player_id != null &&
+          h(
+            'button',
+            {
+              class: 'button',
+              type: 'button',
+              title: `${place.name} gets place ${place.place} alone`,
+              'aria-label': `${place.name} won the tiebreaker`,
+              onclick: () => rushAction(rush, 'tiebreak', null, { winner: place.player_id }),
+            },
+            'Won it',
+          ),
+      },
       {
         label: "Opponents' ELO",
         num: true,
         cell: (place) => (place.opponents_elo == null ? '–' : integer.format(Math.round(place.opponents_elo))),
       },
       { label: 'Last win', cell: (place) => (place.last_win_at == null ? '–' : timeAt(place.last_win_at)) },
-    ],
+    ].filter(Boolean),
     rush.standings,
     rush.stage === 'scheduled' ? 'It has not started yet.' : 'No RANKED result counts yet.',
   );
@@ -5634,6 +5667,9 @@ function renderRush(rush) {
     `${timeAt(rush.starts_at)} – ${timeAt(rush.ends_at)} · ${rush.rule_set || 'Official RANKED rules'}${left}${winner}`,
     standings,
     [
+      publishable &&
+        firstShared &&
+        warningNote('First place is shared: ', `${first} are level on wins and losses. Once they played a tiebreaker, press “Won it” beside its winner.`),
       h(
         'div',
         { class: 'editor-actions' },
@@ -5644,7 +5680,14 @@ function renderRush(rush) {
               class: 'button primary',
               type: 'button',
               title: 'The game shows the standings',
-              onclick: () => rushAction(rush, 'publish', null, { published: true }, () => tournamentTabs.go('ended')),
+              onclick: () =>
+                rushAction(
+                  rush,
+                  'publish',
+                  firstShared && `${first} share first place. Publish without a tiebreaker?`,
+                  { published: true },
+                  () => tournamentTabs.go('ended'),
+                ),
             },
             'Publish standings',
           ),

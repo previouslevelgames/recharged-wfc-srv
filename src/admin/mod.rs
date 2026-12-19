@@ -295,6 +295,7 @@ pub(crate) fn router(
         .route("/admin/api/rushes", post(rushes::create))
         .route("/admin/api/rushes/{id}/settings", post(rushes::update))
         .route("/admin/api/rushes/{id}/cancel", post(rushes::cancel))
+        .route("/admin/api/rushes/{id}/tiebreak", post(rushes::tiebreak))
         .route("/admin/api/rushes/{id}/publish", post(rushes::publish))
         .route("/admin/api/rushes/{id}/delete", post(rushes::delete))
         .route("/admin/api/logs", get(api_logs))

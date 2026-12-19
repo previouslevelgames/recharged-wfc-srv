@@ -2,7 +2,8 @@
 //! changed and called off by admins, their standings read from the RANKED
 //! results that count (the view `ranked_results`) of the matches that began
 //! while they ran, made final once those matches are all over, and public
-//! once an admin publishes them.
+//! once an admin publishes them. Players level on wins and losses share
+//! their place, until an admin says who won their tiebreaker.
 
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
@@ -121,11 +122,11 @@ impl Row {
 }
 
 /// A player's place in a Rush's standings: by wins (more first), then losses
-/// (fewer first), then the average ELO of the opponents met (higher first),
-/// then the last win (earlier first).
+/// (fewer first). Those level on both share it, listed by the average ELO of
+/// the opponents met (higher first), then the last win (earlier first).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Place {
-    /// From 1.
+    /// From 1; after a shared one, as if each had their own (1, 1, 3).
     pub place: i32,
     /// None: deleted since the standings were made final.
     pub player_id: Option<i64>,
@@ -167,6 +168,8 @@ pub enum Refusal {
     Times(&'static str),
     /// Its rule set doesn't do: why.
     Rules(&'static str),
+    /// The player shares their place with nobody.
+    NotShared,
 }
 
 /// Whole seconds, as the dashboard gives and shows times.
@@ -525,6 +528,50 @@ pub async fn publish(
     Ok(Ok(()))
 }
 
+/// Player `winner` won the tiebreaker of those they share a place with in the
+/// final standings of Rush `id`: they keep it alone, the others share the
+/// next. None: takes every tiebreaker back.
+pub async fn tiebreak(
+    pool: &PgPool,
+    id: i64,
+    winner: Option<i64>,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(rush) = get_locked(&mut tx, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if rush.stage != Stage::Finished {
+        return Ok(Err(Refusal::Stage(rush.stage)));
+    }
+    if winner.is_some() {
+        let others = sqlx::query!(
+            "UPDATE ranked_rush_places other SET place = other.place + 1
+             FROM ranked_rush_places won
+             WHERE won.rush_id = $1 AND won.player_id = $2 AND other.rush_id = won.rush_id
+               AND other.place = won.place AND other.position <> won.position",
+            id,
+            winner,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if others.rows_affected() == 0 {
+            return Ok(Err(Refusal::NotShared));
+        }
+    } else {
+        sqlx::query!(
+            "UPDATE ranked_rush_places p SET place = shared.place
+             FROM (SELECT position, rank() OVER (ORDER BY wins DESC, losses)::int AS place
+                   FROM ranked_rush_places WHERE rush_id = $1) shared
+             WHERE p.rush_id = $1 AND p.position = shared.position",
+            id,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Ok(()))
+}
+
 /// The standings of `rush`: final once it is settled, else as its matches
 /// stand now (none before its start).
 pub async fn standings(pool: &PgPool, rush: &Rush) -> Result<Vec<Place>, sqlx::Error> {
@@ -572,26 +619,29 @@ async fn live(
     )
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .zip(1..)
-        .map(|(row, place)| Place {
-            place,
+    let mut places: Vec<Place> = Vec::with_capacity(rows.len());
+    for (row, position) in rows.into_iter().zip(1..) {
+        let level = places
+            .last()
+            .filter(|above| (above.wins, above.losses) == (row.wins, row.losses));
+        places.push(Place {
+            place: level.map_or(position, |above| above.place),
             player_id: Some(row.player),
             name: row.name,
             wins: row.wins,
             losses: row.losses,
             opponents_elo: row.opponents_elo,
             last_win_at: row.last_win_at,
-        })
-        .collect())
+        });
+    }
+    Ok(places)
 }
 
 async fn final_places(pool: &PgPool, id: i64) -> Result<Vec<Place>, sqlx::Error> {
     sqlx::query_as!(
         Place,
         "SELECT place, player_id, name, wins, losses, opponents_elo, last_win_at
-         FROM ranked_rush_places WHERE rush_id = $1 ORDER BY place",
+         FROM ranked_rush_places WHERE rush_id = $1 ORDER BY place, position",
         id,
     )
     .fetch_all(pool)
@@ -620,13 +670,14 @@ pub async fn settle_due(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
     for rush in due {
         let key = ranked_key(rush.rules.as_deref());
         let places = live(&mut *tx, rush.starts_at, rush.ends_at, key).await?;
-        for place in &places {
+        for (place, position) in places.iter().zip(1..) {
             sqlx::query!(
                 "INSERT INTO ranked_rush_places
-                     (rush_id, place, player_id, name, wins, losses, opponents_elo,
+                     (rush_id, position, place, player_id, name, wins, losses, opponents_elo,
                       last_win_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 rush.rush_id,
+                position,
                 place.place,
                 place.player_id,
                 place.name,
@@ -777,6 +828,18 @@ mod tests {
         get(pool, id).await.unwrap().unwrap()
     }
 
+    /// Settles Rush `id`, which a change refused just before may still lock
+    /// for a moment ([`settle_due`] skips it then).
+    async fn settle(pool: &PgPool, id: i64) {
+        for _ in 0..500 {
+            if settle_due(pool).await.unwrap() == [id] {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("Rush {id} not settled");
+    }
+
     fn table(places: &[Place]) -> Vec<(i32, &str, i32, i32, Option<f64>)> {
         places
             .iter()
@@ -785,7 +848,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn standings_go_by_wins_losses_opponents_elo_and_the_first_to_win(pool: PgPool) {
+    async fn standings_go_by_wins_and_losses_and_level_players_share_a_place(pool: PgPool) {
         let p = players(&pool, 6).await;
         let rush = rush(&pool, 60.0, 60.0).await;
         assert_eq!(rush.stage, Stage::Running);
@@ -816,9 +879,9 @@ mod tests {
             table(&places),
             [
                 (1, "P1", 2, 0, Some(1000.0)),
-                (2, "P2", 2, 0, Some(950.0)),
+                (1, "P2", 2, 0, Some(950.0)),
                 (3, "P5", 1, 0, Some(1000.0)),
-                (4, "P4", 1, 0, Some(1000.0)),
+                (3, "P4", 1, 0, Some(1000.0)),
                 (5, "P3", 1, 1, Some(1000.0)),
                 (6, "P6", 0, 6, Some(1000.0)),
             ]
@@ -1023,7 +1086,7 @@ mod tests {
             publish(&pool, ended.id, true).await.unwrap(),
             Err(Refusal::Stage(Stage::Settling))
         );
-        assert_eq!(settle_due(&pool).await.unwrap(), [ended.id]);
+        settle(&pool, ended.id).await;
         let published_at =
             |pool: PgPool| async move { get(&pool, ended.id).await.unwrap().unwrap().published_at };
         assert_eq!(published_at(pool.clone()).await, None);
@@ -1036,6 +1099,61 @@ mod tests {
         assert_eq!(published_at(pool.clone()).await, first);
         publish(&pool, ended.id, false).await.unwrap().unwrap();
         assert_eq!(published_at(pool.clone()).await, None);
+    }
+
+    #[sqlx::test]
+    async fn a_tiebreaker_s_winner_keeps_the_shared_place_alone(pool: PgPool) {
+        // P1 to P4 beat P5 once each; P5 beat P6.
+        let p = players(&pool, 6).await;
+        let ended = rush(&pool, 60.0, -5.0).await;
+        for winner in 0..4 {
+            won(&pool, (p[winner], p[4]), 1000, 50.0 - winner as f64).await;
+        }
+        won(&pool, (p[4], p[5]), 1000, 40.0).await;
+        let id: Vec<Option<i64>> =
+            sqlx::query_scalar!("SELECT player_id FROM players ORDER BY display_name")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(Some)
+                .collect();
+        assert_eq!(
+            tiebreak(&pool, ended.id, id[2]).await.unwrap(),
+            Err(Refusal::Stage(Stage::Settling))
+        );
+        settle(&pool, ended.id).await;
+        let shown = |pool: PgPool| async move {
+            let places = final_places(&pool, ended.id).await.unwrap();
+            places
+                .iter()
+                .map(|place| format!("{} {}", place.place, place.name))
+                .collect::<Vec<_>>()
+        };
+        let level = ["1 P1", "1 P2", "1 P3", "1 P4", "5 P5", "6 P6"];
+        assert_eq!(shown(pool.clone()).await, level);
+
+        // P3 wins the final against P2, who is second; the semifinals' other
+        // two stay level.
+        tiebreak(&pool, ended.id, id[2]).await.unwrap().unwrap();
+        assert_eq!(
+            shown(pool.clone()).await,
+            ["1 P3", "2 P1", "2 P2", "2 P4", "5 P5", "6 P6"]
+        );
+        tiebreak(&pool, ended.id, id[1]).await.unwrap().unwrap();
+        assert_eq!(
+            shown(pool.clone()).await,
+            ["1 P3", "2 P2", "3 P1", "3 P4", "5 P5", "6 P6"]
+        );
+        // Nobody else has P3's place, nor P5's.
+        for alone in [id[2], id[4], Some(i64::MAX)] {
+            assert_eq!(
+                tiebreak(&pool, ended.id, alone).await.unwrap(),
+                Err(Refusal::NotShared)
+            );
+        }
+        tiebreak(&pool, ended.id, None).await.unwrap().unwrap();
+        assert_eq!(shown(pool.clone()).await, level);
     }
 
     #[sqlx::test]
