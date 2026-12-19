@@ -252,12 +252,12 @@ impl Pairings {
         self.ready(match_id, Seat::leader(side), [1, 1], profile_id, game)
     }
 
-    /// The leader of side `side` took back Ready to play! for `match_id`:
-    /// their game is not ready until it says so again.
-    pub fn unready(&self, match_id: i64, side: usize) {
+    /// The player of `seat` took back Ready to play! for `match_id`: their
+    /// game is not ready until it says so again.
+    pub fn unready(&self, match_id: i64, seat: Seat) {
         let mut matches = self.matches.lock().unwrap();
         if let Some(set) = matches.get_mut(&match_id) {
-            set.seats[side][0].ready = None;
+            set.seats[seat.side][usize::from(seat.partner)].ready = None;
             if set
                 .seats
                 .iter()
@@ -413,11 +413,11 @@ mod tests {
     fn a_game_taken_back_is_not_ready() {
         let pairings = Pairings::default();
         pairings.ready_one_on_one(7, 0, 1, "R4QE");
-        pairings.unready(7, 0);
+        pairings.unready(7, Seat::leader(0));
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
         assert_eq!(pairings.ready_one_on_one(7, 1, 2, "R4QE"), Pairing::Waiting);
         assert_eq!(pairings.ready_one_on_one(7, 0, 1, "R4QE"), Pairing::Paired);
-        pairings.unready(7, 1);
+        pairings.unready(7, Seat::leader(1));
         assert_eq!(pairings.pairing(7), Pairing::Waiting);
         assert_eq!(pairings.visible_to(1), Visible::Nobody);
     }
@@ -519,7 +519,7 @@ mod tests {
 
         // Bowser takes back Ready to play!: nobody sees anybody, and his
         // partner's game is still the set's.
-        pairings.unready(7, 1);
+        pairings.unready(7, Seat::leader(1));
         assert_eq!(pairings.pairing(7), Pairing::Waiting);
         assert_eq!(pairings.visible_to(4), Visible::Nobody);
         assert_eq!(
@@ -596,6 +596,29 @@ mod tests {
                 .unwrap()
                 .ready
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_partner_taken_back_is_not_ready() {
+        let pairings = Pairings::default();
+        let games = [2, 2];
+        for (seat, profile_id) in [
+            (Seat::leader(0), 1),
+            (Seat::partner(0), 3),
+            (Seat::leader(1), 2),
+            (Seat::partner(1), 4),
+        ] {
+            pairings.ready(7, seat, games, profile_id, "R4QE");
+        }
+        pairings.unready(7, Seat::partner(0));
+        assert_eq!(pairings.pairing(7), Pairing::Waiting);
+        assert_eq!(pairings.visible_to(3), Visible::Everyone);
+        // His leader's game is still the set's.
+        assert_eq!(pairings.visible_to(1), Visible::Nobody);
+        assert_eq!(
+            pairings.ready(7, Seat::partner(0), games, 3, "R4QE"),
+            Pairing::Paired
         );
     }
 }

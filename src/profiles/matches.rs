@@ -1298,7 +1298,10 @@ pub async fn call_off_ready_check(pool: &PgPool, match_id: i64) -> Result<bool, 
 /// they met, and no series was reported): a game that stopped on its way to
 /// the match (a popup during the search or the draft) lets the other games
 /// leave their search at once. Only the two leaders have a Ready to play!:
-/// a partner's set goes with their leader's.
+/// a partner's set goes with their leader's. But a set needs every game, so a
+/// partner whose game stopped takes their side's back, once the set went: the
+/// games that leave a set called off all say so, and one that is late must
+/// not undo the leader's next Ready to play!.
 pub async fn ready_to_play(
     pool: &PgPool,
     match_id: i64,
@@ -1309,18 +1312,22 @@ pub async fn ready_to_play(
     // readiness is written out for go_at.
     let moved = sqlx::query!(
         "UPDATE matches SET
-             home_ready_at = CASE WHEN home = $2
+             home_ready_at = CASE WHEN home = $2 OR home_partner = $2
                                   THEN CASE WHEN $3 THEN coalesce(home_ready_at, now()) END
                                   ELSE home_ready_at END,
-             away_ready_at = CASE WHEN away = $2
+             away_ready_at = CASE WHEN away = $2 OR away_partner = $2
                                   THEN CASE WHEN $3 THEN coalesce(away_ready_at, now()) END
                                   ELSE away_ready_at END,
-             go_at = CASE WHEN (CASE WHEN home = $2 THEN $3 ELSE home_ready_at IS NOT NULL END)
-                           AND (CASE WHEN away = $2 THEN $3 ELSE away_ready_at IS NOT NULL END)
+             go_at = CASE WHEN (CASE WHEN home = $2 OR home_partner = $2
+                                     THEN $3 ELSE home_ready_at IS NOT NULL END)
+                           AND (CASE WHEN away = $2 OR away_partner = $2
+                                     THEN $3 ELSE away_ready_at IS NOT NULL END)
                           THEN coalesce(go_at, now()) END,
              playing_at = NULL,
              updated_at = now()
-         WHERE match_id = $1 AND (home = $2 OR away = $2)
+         WHERE match_id = $1
+           AND (home = $2 OR away = $2
+                OR NOT $3 AND go_at IS NOT NULL AND (home_partner = $2 OR away_partner = $2))
            AND state = 'accepted'
            AND (playing_at IS NULL
                 OR NOT $3
@@ -1339,10 +1346,15 @@ pub async fn ready_to_play(
     .execute(pool)
     .await?
     .rows_affected();
-    let Some(found) = get(pool, match_id, player_id).await? else {
+    let Some(found) = get_member(pool, match_id, player_id).await? else {
         return Ok(Err(Refusal::NotFound));
     };
-    if moved == 0 {
+    let partner = found.is_partner(player_id);
+    if partner && ready {
+        return Ok(Err(Refusal::NotFound));
+    }
+    // A partner's set that waits for its leaders already stays as it is.
+    if moved == 0 && !(partner && found.stage() == "open") {
         return Ok(Err(Refusal::State(found.stage().into())));
     }
     Ok(Ok(found))
@@ -2518,6 +2530,83 @@ mod tests {
             ready_to_play(&pool, found.id, bowser, false).await.unwrap(),
             Err(Refusal::State("playing".into()))
         );
+    }
+
+    #[sqlx::test]
+    async fn a_partners_game_that_stops_sets_the_set_back_until_a_game_began(pool: PgPool) {
+        let (found, mario, bowser) = playing_set(&pool).await;
+        let (peach, toad) = (player(&pool, "Peach").await, player(&pool, "Toad").await);
+        let partner = async |player_id: Option<i64>| {
+            sqlx::query!(
+                "UPDATE matches SET home_partner = $2 WHERE match_id = $1",
+                found.id,
+                player_id,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        // In a set of two nobody else has a say.
+        assert_eq!(
+            ready_to_play(&pool, found.id, peach, false).await.unwrap(),
+            Err(Refusal::NotFound)
+        );
+        partner(Some(peach)).await;
+        for (player_id, ready) in [(peach, true), (toad, false), (toad, true)] {
+            assert_eq!(
+                ready_to_play(&pool, found.id, player_id, ready)
+                    .await
+                    .unwrap(),
+                Err(Refusal::NotFound)
+            );
+        }
+        let stage = async || {
+            let found = get(&pool, found.id, bowser).await.unwrap().unwrap();
+            (
+                found.stage(),
+                found.ready_at.map(|ready_at| ready_at.is_some()),
+            )
+        };
+        assert_eq!(stage().await, ("playing", [true, true]));
+
+        // Peach's game stopped before a game of the set began: her side's
+        // Ready to play!, Mario's, is taken back.
+        ready_to_play(&pool, found.id, peach, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stage().await, ("open", [false, true]));
+        // Again, after Mario is ready anew but Bowser isn't: it stays.
+        ready_to_play(&pool, found.id, bowser, false)
+            .await
+            .unwrap()
+            .unwrap();
+        ready_to_play(&pool, found.id, mario, true)
+            .await
+            .unwrap()
+            .unwrap();
+        ready_to_play(&pool, found.id, peach, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stage().await, ("open", [true, false]));
+
+        // The set plays, and a game of it began: the sweep and the reports
+        // end it, as with a leader's game.
+        ready_to_play(&pool, found.id, bowser, true)
+            .await
+            .unwrap()
+            .unwrap();
+        game_ready(&pool, found.id, Seat::leader(0), true)
+            .await
+            .unwrap();
+        let profile = game_profile(&pool, bowser, 1).await;
+        match_started(&pool, profile, 0.0).await;
+        assert_eq!(
+            ready_to_play(&pool, found.id, peach, false).await.unwrap(),
+            Err(Refusal::State("playing".into()))
+        );
+        assert_eq!(stage().await, ("playing", [true, true]));
     }
 
     #[sqlx::test]

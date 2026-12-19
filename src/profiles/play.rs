@@ -1242,7 +1242,8 @@ pub(super) struct ReadyToPlay {
 
 /// The player presses (or takes back) Ready to play! in the launcher. Once
 /// both are, the set's stage is `go` and both launchers start their games.
-/// A partner has none: their leader's counts for their side.
+/// A partner has none: their leader's counts for their side, and they only
+/// take it back, when their game stopped.
 pub(super) async fn ready_to_play(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -1258,13 +1259,14 @@ pub(super) async fn ready_to_play(
     }
     match matches::ready_to_play(&state.pool, id, player.id, request.ready).await {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = id, player_id = player.id, ready = request.ready, stage = found.stage(), "ready to play");
+            let partner = found.is_partner(player.id);
+            info!(target: "profiles", match_id = id, player_id = player.id, partner, ready = request.ready, stage = found.stage(), "ready to play");
             // Taken back: the player's game, which may have said it is ready
             // a moment ago, must not pair the set with the opponent's.
             if !request.ready
-                && let Some(side) = found.side(player.id)
+                && let Some(side) = found.member_side(player.id)
             {
-                state.pairings.unready(id, side);
+                state.pairings.unready(id, Seat { side, partner });
             }
             state.respond(StatusCode::OK, &found, &player).await
         }

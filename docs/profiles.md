@@ -671,7 +671,12 @@ for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
   and `forfeited_by` are as their leader sees them. `team` names the others.
 - A partner has no Ready to play! of their own: their game says it is ready
   as the leaders' games do, for their own seat (see "Meeting in RANKED").
-  The set plays once all its games are ready.
+  The set plays once all its games are ready. From 1.3.41 a partner takes
+  their side's back (`{"ready": false}`): their game stopped on its way to
+  the match or left its search, so the set waits for Ready to play! again and
+  the other games leave their search (see "Sets"). It only does so for a set
+  that goes or plays, with no game of it begun; one that is `open` already
+  stays as it is. `{"ready": true}` is refused (`not_leader`).
 - While a party's set is open, goes or plays, the party stays as it is: its
   leader neither hands over nor takes the other member out, and neither
   member leaves (`in_set`, 409). Nobody changes their local player 2 then
