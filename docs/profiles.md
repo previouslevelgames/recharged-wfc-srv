@@ -590,7 +590,7 @@ A refusal is `{"error": "<a sentence for the player>", "code": "<code>"}`:
 | `invite_gone` | 404 | The accept of an invite that ran out, was declined or taken back |
 | `not_leader` | 403 | The other member hands over, takes out, or does what the leader does for the party: a challenge, a search, an answer, Ready to play!, a rematch, a call-off, a report or a forfeit (see "Sets of a party") |
 | `not_member` | 404 | Handing over to, or taking out, a player who isn't the other member, or without a party |
-| `party_shape` | 409 | A challenge, accept or rematch with another number of players on each side: two against one (see "Sets of a party") |
+| `party_shape` | 409 | Two against one with a game that didn't say it plays that, or the accept of a challenge between as many players that would be two against one now (see "Two against one"); a co-op set without a party of two |
 | `in_set` | 409 | Handing over, taking out or leaving while the party's set is open, goes or plays; leaving with a local player 2 then too (see "Sets of a party") |
 
 The lists show every player's `party` (see "Matches"): while online, their
@@ -601,7 +601,7 @@ invites either way.
 
 ### Sets of a party
 
-Both sides of a set have as many players: two or one. Two are a party of
+Each side of a set has two players or one. Two are a party of
 two, whose members play from their own computers, or a player with a local
 player 2 at theirs. Each computer runs its own game, so 2 to 4 games meet
 for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
@@ -610,7 +610,8 @@ for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
 |---|---|
 | A party of two against a party of two | 4 |
 | A party of two against a player with a local player 2 | 3 |
-| A player with a local player 2 against another | 2 |
+| A party of two against one alone | 3 |
+| A player with a local player 2 against another, or against one alone | 2 |
 | One against one | 2 |
 
 - The leaders play the set for their sides (`home` and `away` are the
@@ -618,15 +619,12 @@ for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
   they press Ready to play!, call the set off, ask for a rematch, report and
   forfeit. The other member is refused all that (`not_leader`, 403), and a
   challenge of them instead of their leader too (`in_party`, 409).
-- Two players against one are refused: the challenge, the accept and the
-  rematch (`party_shape`, 409). A party searches no random opponent
-  (`in_party`, 409; the other member's search `not_leader`; see "Random
-  opponents").
+- A party searches no random opponent (`in_party`, 409; the other member's
+  search `not_leader`; see "Random opponents").
 - The challenge keeps each side's partner as the parties stand then
   (`matches.home_partner`, `away_partner`), so that the challenged party's
   partner sees it too. The accept takes them again as the parties stand
-  then, and so do a rematch and its accept: a side that no longer fits is
-  refused (`party_shape`).
+  then, and so do a rematch and its accept.
 - A partner sees the set from their side, in `GET /api/v1/matches/current`
   and `GET /api/v1/matches/<id>` (see "Matches"): `side` is their leader's,
   `opponent` the other side's leader, and `first_pick`, `winner`, `games`
@@ -644,6 +642,24 @@ for a set in RANKED (from 1.3.30; 1.3.29 refused a set with a party of two):
   reports settle it (see "Results"). A playing set with a partner's game
   quiet for 60 seconds and no report was broken off, as with a leader's
   game (see "Sets").
+
+### Two against one
+
+From 1.3.39 two players play one alone: a party of two from their two
+computers, or a player with a local player 2. Only sets of a challenge or a
+rematch; a search and a tournament set have as many players on both sides.
+
+- Older games would look for an opponent with as many players and never meet
+  theirs. So every computer's game says that it plays two against one,
+  `"uneven": true`, in the challenge, the accept, the rematch and the READY
+  of a ready check. Without it such a set is refused (`party_shape`, 409), as
+  every one was up to 1.3.38.
+- The set says `uneven` (`matches.uneven`). The accept takes the players as
+  the parties stand then, as its partners: one against one when a local
+  player 2 went. But a challenge between as many players doesn't become two
+  against one (`party_shape`): its challenger's game may not play that.
+- Otherwise it is a set as any: it counts where a set with two on each side
+  does.
 
 ### Co-op against the CPU
 
@@ -709,8 +725,8 @@ a set without seeing it first:
   `cancelled`); `ended_by` says who.
 - Unanswered for 60 seconds it expires (`expired`). It also ends
   (`cancelled`, nobody's) when its parties change before it goes: a partner
-  leaves or is taken out, or a side's players are no longer as many as the
-  other's. A READY then is refused (`party_shape`, 409); a co-op set's
+  leaves or is taken out, or a local player 2 comes or goes on one side
+  only. A READY then is refused (`party_shape`, 409); a co-op set's
   partner without Recharged open too (`partner_offline`).
 - 409 for an answer to a set without a ready check, or to one that no longer
   waits; 403 for a stadium from anybody but the challenged leader whose turn
@@ -1140,11 +1156,11 @@ by other rules" for a game left out so.
 |---|---|
 | `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side; no co-op set), the player's friends and friend requests (see "Friends") and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game", "coop"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's; in a co-op set the other player of the party), the games of its series, the game their game plays or last played, `null` when it doesn't say, and from 1.3.31 whether it is a co-op set, see "Co-op against the CPU"). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
-| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
+| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). `"uneven": true`: the game plays two against one, from 1.3.39, also in the accept, the rematch and `…/ready-check` (see "Two against one"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null` (a partner's too, see "Sets of a party"); the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
 | `GET /api/v1/matches/<id>` | The match `<id>` as the player sees it, one of its leaders or partners (from 1.3.30); 404 for one not theirs |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
-| `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns" |
+| `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns"; `"uneven": true` as in a challenge |
 | `POST /api/v1/matches/<id>/cancel` | Either player (of a set of parties, either leader), before the result |
 | `POST /api/v1/matches/<id>/ready-check` | `{"ready": true}` or `false`: the player's computer answers the set's ready check, from 1.3.33; see "Ready checks" |
 | `POST /api/v1/matches/<id>/ready-to-play` | `{"ready": true}` or `false`: the launcher's Ready to play!, see "Sets" |
@@ -1168,11 +1184,14 @@ A match as the player sees it:
  "opponent_online": true, "go_at": null, "playing_at": null, "rematch_of": null,
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
  "tournament": null, "local_players": {"you": 1, "opponent": 1},
- "coop": false, "coop_result": null, "ready_check": null}
+ "uneven": false, "coop": false, "coop_result": null, "ready_check": null}
 ```
 
 `local_players` are the players at each side's computer: 2 with a local
 player 2, else 1 (see "Parties").
+
+`uneven` marks a set of two against one, from 1.3.39 (see "Two against
+one").
 
 `coop` marks a co-op set, from 1.3.31, and `coop_result` is a finished one's
 `players`, `cpu` or `draw`, else `null` (see "Co-op against the CPU").
@@ -1194,8 +1213,7 @@ is the other player of their party (a partner's is their leader), and
 `opponent_partner` the other side's partner, each as `opponent` is, with
 `online`; a side with a local player 2 has none. `games` counts the games that
 meet for the set, 3 or 4. A set without a party of two has no `team`: one
-against one, or two players with a local player 2 each, which
-`local_players` shows.
+against one, or players with a local player 2, which `local_players` shows.
 
 `opponent.mariostrikers` and `you_mariostrikers` are the two players' ranks
 and titles on mariostrikers.gg (see "mariostrikers.gg"), from 1.3.8: the

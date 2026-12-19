@@ -20,7 +20,7 @@ use std::{
 use time::OffsetDateTime;
 use tracing::info;
 
-use super::search::Shapes;
+use super::{matches::Side, search::Shapes};
 
 /// An invite waits this long for its answer.
 pub const INVITE_SECS: u64 = 60;
@@ -257,6 +257,14 @@ impl Parties {
     /// local player 2, else 1.
     pub fn team_size(&self, player_id: i64) -> u8 {
         if self.store().full(player_id) { 2 } else { 1 }
+    }
+
+    /// `player_id`'s side of a set: their partner, and how many they are.
+    pub fn side(&self, player_id: i64) -> Side {
+        Side {
+            partner: self.partner(player_id),
+            players: self.team_size(player_id),
+        }
     }
 
     /// Whether a local player 2 plays with `player_id`.
