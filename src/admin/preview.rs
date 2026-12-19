@@ -52,8 +52,8 @@ async fn preview_the_dashboard(pool: PgPool) {
     serve(pool, true).await;
 }
 
-/// Ranked Rushes: one running with its standings, one finished last week
-/// (settled at once) and one next week. Their players
+/// Ranked Rushes: one running with its standings, one to publish, one
+/// published last week and one in two weeks. Their players
 /// signed in with Discord; each played RANKED against the others.
 async fn seed_rushes(pool: &PgPool) {
     let names = ["Kiki", "Lumi", "Toadette99", "Rex", "Mona", "Pyro"];
@@ -85,12 +85,17 @@ async fn seed_rushes(pool: &PgPool) {
         .unwrap();
         profiles.push(profile);
     }
-    // (winner, loser, the loser's ELO, hours ago): last week's, then this
-    // Rush's.
-    let played: [(usize, usize, i32, f64); 14] = [
+    // (winner, loser, the loser's ELO, hours ago): last week's, the one to
+    // publish, then the running Rush's.
+    let played: [(usize, usize, i32, f64); 19] = [
         (3, 0, 1210, 170.0),
         (3, 1, 980, 168.0),
         (2, 3, 1180, 166.0),
+        (0, 2, 1110, 89.0),
+        (0, 3, 1190, 88.0),
+        (1, 4, 930, 87.0),
+        (1, 5, 870, 86.0),
+        (4, 5, 865, 85.0),
         (0, 1, 990, 40.0),
         (0, 2, 1105, 36.0),
         (0, 4, 1020, 30.0),
@@ -141,13 +146,27 @@ async fn seed_rushes(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO ranked_rushes (name, starts_at, ends_at) VALUES
              ('December Rush', now() - interval '8 days', now() - interval '6 days'),
+             ('Hot Saturday', now() - interval '90 hours', now() - interval '84 hours'),
              ('Weekend Rush', now() - interval '2 days', now() + interval '1 day 3 hours'),
              ('New Year Rush', now() + interval '14 days', now() + interval '16 days')",
     )
     .execute(pool)
     .await
     .unwrap();
+    // The made-up RANKED matches of days ago still in progress would keep the
+    // ended Rushes from being final.
+    sqlx::query(
+        "UPDATE online_matches SET state = 'abandoned'
+         WHERE mode = 'ranked' AND state = 'in_progress' AND started_at < now() - interval '1 day'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     crate::profiles::rushes::store::settle_due(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ranked_rushes SET published_at = settled_at WHERE name = 'December Rush'")
+        .execute(pool)
         .await
         .unwrap();
 }

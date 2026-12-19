@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use super::{
     Config,
     parties::{self, Parties},
-    router_with,
+    router_with, rushes,
 };
 use crate::{
     accounts,
@@ -5478,14 +5478,18 @@ async fn the_leaderboards_show_each_rush_from_its_start_to_a_day_past_its_end(po
     let (status, none) = world.send("GET", "/api/v1/rushes", "", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(none["rushes"], json!([]));
-    // Still to come, running, ended hours ago, ended two days ago, called off.
+    // Still to come, running, ended hours ago, ended two days ago, called
+    // off, and ended four days ago with standings published hours ago.
     sqlx::query!(
-        "INSERT INTO ranked_rushes (name, starts_at, ends_at, cancelled_at) VALUES
-           ('Next', now() + interval '1 hour', now() + interval '2 hours', NULL),
-           ('Hot Saturday', now() - interval '1 hour', now() + interval '1 hour', NULL),
-           ('Friday', now() - interval '8 hours', now() - interval '6 hours', NULL),
-           ('Old', now() - interval '3 days', now() - interval '2 days', NULL),
-           ('Off', now() - interval '1 hour', now() + interval '3 hours', now())"
+        "INSERT INTO ranked_rushes (name, starts_at, ends_at, cancelled_at, settled_at,
+                                    published_at) VALUES
+           ('Next', now() + interval '1 hour', now() + interval '2 hours', NULL, NULL, NULL),
+           ('Hot Saturday', now() - interval '1 hour', now() + interval '1 hour', NULL, NULL, NULL),
+           ('Friday', now() - interval '8 hours', now() - interval '6 hours', NULL, NULL, NULL),
+           ('Old', now() - interval '3 days', now() - interval '2 days', NULL, NULL, NULL),
+           ('Off', now() - interval '1 hour', now() + interval '3 hours', now(), NULL, NULL),
+           ('Late', now() - interval '5 days', now() - interval '4 days', NULL,
+            now() - interval '4 days', now() - interval '3 hours')"
     )
     .execute(&world.pool)
     .await
@@ -5498,9 +5502,11 @@ async fn the_leaderboards_show_each_rush_from_its_start_to_a_day_past_its_end(po
         .iter()
         .map(|rush| rush["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["Friday", "Hot Saturday"]);
-    assert_eq!(shown["rushes"][1]["stage"], "running");
-    assert_eq!(shown["rushes"][0]["stage"], "settling");
+    assert_eq!(names, ["Late", "Friday", "Hot Saturday"]);
+    assert_eq!(shown["rushes"][2]["stage"], "running");
+    assert_eq!(shown["rushes"][1]["stage"], "settling");
+    assert_eq!(shown["rushes"][1]["published_at"], Value::Null);
+    assert!(shown["rushes"][0]["published_at"].is_i64());
     assert!(shown["now"].as_i64().is_some());
 }
 
@@ -5573,24 +5579,24 @@ async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(shown["rush"]["id"], id);
     assert_eq!(shown["rush"]["stage"], "running");
-    assert_eq!(shown["players"], 2);
+    // Nobody reads how the others stand before an admin publishes it: a
+    // player only their own wins and losses, without their place.
+    let hidden = |shown: &Value| {
+        assert_eq!(shown["rush"]["published_at"], Value::Null);
+        assert_eq!(shown["standings"], json!([]));
+        assert_eq!(shown["players"], Value::Null);
+    };
+    hidden(&shown);
     assert_eq!(
-        shown["standings"][0],
-        json!({"place": 1, "player_id": players[0].1, "name": "Birnen", "wins": 1,
-               "losses": 0, "last_win_at": shown["standings"][0]["last_win_at"]})
+        shown["me"],
+        json!({"place": null, "player_id": players[1].1, "name": "Kiki", "wins": 0,
+               "losses": 1, "last_win_at": null})
     );
-    assert!(shown["standings"][0]["last_win_at"].is_i64());
-    assert_eq!(shown["me"]["place"], 2);
-    assert_eq!(shown["me"]["name"], "Kiki");
-    // No row says the opponents' ELO, which over one match is one player's.
-    assert_eq!(shown["me"].get("opponents_elo"), None);
-
-    let (status, whole) = world
-        .send("GET", &format!("/api/v1/rushes/{id}"), "", Value::Null)
-        .await;
+    let whole = format!("/api/v1/rushes/{id}");
+    let (status, shown) = world.send("GET", &whole, "", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(whole["standings"].as_array().unwrap().len(), 2);
-    assert_eq!(whole["me"], Value::Null);
+    hidden(&shown);
+    assert_eq!(shown["me"], Value::Null);
     let (status, _) = world
         .send("GET", "/api/v1/rushes/999", "", Value::Null)
         .await;
@@ -5628,4 +5634,35 @@ async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
         .unwrap();
     let (_, rules) = world.send("GET", "/api/v1/rules", "", Value::Null).await;
     assert!(official(&rules).is_empty(), "{rules}");
+
+    // Over by the official rules: final, it stays hidden until an admin
+    // publishes it.
+    sqlx::query!(
+        "UPDATE ranked_rushes
+         SET cancelled_at = NULL, rule_set_id = NULL, ends_at = now() - interval '5 minutes'"
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    rushes::store::settle_due(&world.pool).await.unwrap();
+    let (_, shown) = world.send("GET", &whole, "", Value::Null).await;
+    assert_eq!(shown["rush"]["stage"], "finished");
+    hidden(&shown);
+    rushes::store::publish(&world.pool, id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, shown) = world.send("GET", &whole, &players[1].0, Value::Null).await;
+    assert!(shown["rush"]["published_at"].is_i64());
+    assert_eq!(shown["players"], 2);
+    assert_eq!(shown["standings"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        shown["standings"][0],
+        json!({"place": 1, "player_id": players[0].1, "name": "Birnen", "wins": 1,
+               "losses": 0, "last_win_at": shown["standings"][0]["last_win_at"]})
+    );
+    assert!(shown["standings"][0]["last_win_at"].is_i64());
+    assert_eq!(shown["me"]["place"], 2);
+    // No row says the opponents' ELO, which over one match is one player's.
+    assert_eq!(shown["me"].get("opponents_elo"), None);
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_rushes (name, starts_at, ends_at, cancelled_at, settled_at,\n                                    published_at) VALUES\n           ('Next', now() + interval '1 hour', now() + interval '2 hours', NULL, NULL, NULL),\n           ('Hot Saturday', now() - interval '1 hour', now() + interval '1 hour', NULL, NULL, NULL),\n           ('Friday', now() - interval '8 hours', now() - interval '6 hours', NULL, NULL, NULL),\n           ('Old', now() - interval '3 days', now() - interval '2 days', NULL, NULL, NULL),\n           ('Off', now() - interval '1 hour', now() + interval '3 hours', now(), NULL, NULL),\n           ('Late', now() - interval '5 days', now() - interval '4 days', NULL,\n            now() - interval '4 days', now() - interval '3 hours')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "8c259e22c23a0fdb2d21cbadbf5e98762a4bb5e7b8ed6fac15b82347c1d924b7"
+}

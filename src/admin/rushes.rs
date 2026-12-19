@@ -1,6 +1,6 @@
 //! The Ranked Rushes on the Events page (docs/events.md, "The admin page"):
 //! made, changed, called off and deleted here. Their standings come with
-//! them, as they stand or as they were made final.
+//! them, as they stand or as they were made final, and are published here.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -37,17 +37,18 @@ struct Shown {
     standings: Vec<Place>,
 }
 
-/// The tab a Rush is on: `live` until its standings are final, then
+/// The tab a Rush is on: `live` until its standings are published, then
 /// `ended`. Rushes have no drafts and no archive.
 fn tab_of(rush: &Rush) -> Tab {
     match rush.stage {
-        Stage::Scheduled | Stage::Running | Stage::Settling => Tab::Live,
-        Stage::Finished | Stage::Cancelled => Tab::Ended,
+        Stage::Cancelled => Tab::Ended,
+        Stage::Finished if rush.published_at.is_some() => Tab::Ended,
+        _ => Tab::Live,
     }
 }
 
-/// The Rushes of `tab` with their standings: on `live` the one running (or
-/// settling) first, then the next to start; on `ended` the last to end
+/// The Rushes of `tab` with their standings: on `live` those that began
+/// first, then the next to start; on `ended` the last to end
 /// first.
 pub async fn read(pool: &PgPool, tab: Tab) -> Result<Rushes, sqlx::Error> {
     let all = store::all(pool).await?;
@@ -190,6 +191,34 @@ pub async fn cancel(
     match store::cancel(&state.pool, id).await {
         Ok(Ok(())) => {
             info!(target: "admin", %email, id, "Ranked Rush called off");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PublishForm {
+    published: bool,
+}
+
+/// `POST /admin/api/rushes/<id>/publish`: `{"published": true}` makes its
+/// final standings public, `false` takes them back.
+pub async fn publish(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<PublishForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::publish(&state.pool, id, form.published).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, published = form.published, "Ranked Rush's standings published or taken back");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Err(refusal)) => refused(refusal),
