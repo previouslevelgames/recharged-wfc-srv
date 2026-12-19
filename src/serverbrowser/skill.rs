@@ -92,7 +92,7 @@ impl SkillGate {
                 return None;
             }
         }
-        let elos = match self.elos_by(profiles, mariostrikers::elo).await {
+        let elos = match self.elos_by(searcher, profiles, mariostrikers::elo).await {
             Ok(elos) => elos,
             Err(error) => {
                 warn!(target: "serverbrowser", %error, "database error: RANKED lists by no skill");
@@ -106,20 +106,22 @@ impl SkillGate {
         })
     }
 
-    /// The ELO of the player of each of `profile_ids` who has one, from the
-    /// Discord account they signed in with and `elo`.
+    /// The ELO of the player of `searcher` and of each of `profiles` who has
+    /// one, from the Discord account they signed in with and `elo`.
     async fn elos_by(
         &self,
-        profile_ids: &[i32],
+        searcher: i32,
+        profiles: &[i32],
         elo: impl Fn(&str) -> Option<i64>,
     ) -> Result<HashMap<i32, i64>, sqlx::Error> {
+        let profile_ids: Vec<i32> = profiles.iter().copied().chain([searcher]).collect();
         let found = sqlx::query!(
             "SELECT bound.profile_id, account.external_id
              FROM player_wfc_profiles bound
              JOIN player_identities account
                ON account.player_id = bound.player_id AND account.provider = 'discord'
              WHERE bound.profile_id = ANY($1)",
-            profile_ids,
+            &profile_ids,
         )
         .fetch_all(&self.pool)
         .await?;
@@ -253,9 +255,10 @@ mod tests {
         .await
         .unwrap();
         let gate = SkillGate::new(pool);
-        // The site gave no ELO for Kiki yet; Sam has no Discord.
+        // The site gave no ELO for Kiki yet; Sam has no Discord. The
+        // searcher's own is there too: its window is measured from it.
         let elos = gate
-            .elos_by(&[birnen, kiki, sam], |discord_id| {
+            .elos_by(birnen, &[kiki, sam], |discord_id| {
                 (discord_id == "d1").then_some(1234)
             })
             .await
