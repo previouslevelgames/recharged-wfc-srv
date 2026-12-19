@@ -19,7 +19,7 @@ use tracing::info;
 use super::{
     ProfilesState, chat, coded_error, database_error, friends, json_error,
     mariostrikers::{self, Look, RankedProfile},
-    matches::{self, Game, Match, Refusal},
+    matches::{self, Game, Match, Refusal, Side},
     mii_sign_in::{ClientAddress, MAX_NAME},
     miis,
     parties::{self, Role},
@@ -137,6 +137,10 @@ pub(super) struct Challenge {
     /// (docs/profiles.md, "Ready checks").
     #[serde(default)]
     ready_check: bool,
+    /// The challenger's game plays two against one (docs/profiles.md, "Two
+    /// against one").
+    #[serde(default)]
+    uneven: bool,
 }
 
 /// A challenge's or a search's rules: one of the server's rule sets, or rules
@@ -335,7 +339,7 @@ pub(super) async fn challenge(
         }
         Err(error) => return database_error(error),
     }
-    if let Some(refusal) = state.refuses_sides(player.id, opponent) {
+    if let Some(refusal) = state.refuses_sides(player.id, opponent, request.uneven) {
         return refusal;
     }
     let rule_set = match rules_of(&state, request.rules, request.rule_set, request.name).await {
@@ -360,13 +364,13 @@ pub(super) async fn challenge(
         player.id,
         opponent,
         &rule_set,
-        &state.partner_of(),
+        &state.side_of(),
         request.ready_check,
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, rule_set = found.rule_set, ready_check = found.ready_check, "challenge");
+            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, uneven = found.uneven, rule_set = found.rule_set, ready_check = found.ready_check, "challenge");
             state.respond(StatusCode::CREATED, &found, &player).await
         }
         Ok(Err(refusal)) => refused(refusal),
@@ -929,13 +933,16 @@ pub(super) async fn send_chat(
 /// What the accept of a rematch, or a rematch, may say: the stadium picked by
 /// the player whose turn the new set is (docs/profiles.md, "Sets"). No body,
 /// `null`, `{}` or no `stadium`: none picked. A rematch may also ask for a
-/// ready check (docs/profiles.md, "Ready checks").
+/// ready check (docs/profiles.md, "Ready checks"), and either says whether
+/// the player's game plays two against one ("Two against one").
 #[derive(Default, Deserialize)]
 pub(super) struct Pick {
     #[serde(default)]
     stadium: Option<String>,
     #[serde(default)]
     ready_check: bool,
+    #[serde(default)]
+    uneven: bool,
 }
 
 impl Pick {
@@ -985,7 +992,7 @@ async fn answer(
     if let Err(response) = state.sweep().await {
         return response;
     }
-    if accept && let Err(response) = state.may_take(id, &player).await {
+    if accept && let Err(response) = state.may_take(id, &player, pick.uneven).await {
         return response;
     }
     match matches::answer(
@@ -994,12 +1001,12 @@ async fn answer(
         player.id,
         accept,
         pick.stadium.as_deref(),
-        &state.partner_of(),
+        &state.side_of(),
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = id, state = found.state, partners = ?found.partners, "answered");
+            info!(target: "profiles", match_id = id, state = found.state, partners = ?found.partners, uneven = found.uneven, "answered");
             if !accept {
                 state.pairings.end(id);
             }
@@ -1037,6 +1044,10 @@ pub(super) struct ReadyCheckAnswer {
     /// accept (docs/profiles.md, "Turns").
     #[serde(default)]
     stadium: Option<String>,
+    /// The computer's game plays two against one (docs/profiles.md, "Two
+    /// against one").
+    #[serde(default)]
+    uneven: bool,
 }
 
 /// `POST /api/v1/matches/<id>/ready-check`: a computer of the set answers its
@@ -1058,7 +1069,7 @@ pub(super) async fn ready_check(
     if request.ready {
         match matches::get_member(&state.pool, id, player.id).await {
             Ok(Some(found)) if found.ready_check && found.state == "challenged" => {
-                if let Err(refusal) = state.ready_check_fits(&found).await {
+                if let Err(refusal) = state.ready_check_fits(&found, request.uneven).await {
                     return refusal;
                 }
             }
@@ -1072,7 +1083,7 @@ pub(super) async fn ready_check(
         player.id,
         request.ready,
         request.stadium.as_deref(),
-        &state.partner_of(),
+        &state.side_of(),
     )
     .await
     {
@@ -1156,7 +1167,7 @@ pub(super) async fn rematch(
     if let Err(response) = state.sweep().await {
         return response;
     }
-    if !coop && let Err(response) = state.may_take(id, &player).await {
+    if !coop && let Err(response) = state.may_take(id, &player, pick.uneven).await {
         return response;
     }
     match matches::rematch(
@@ -1164,13 +1175,13 @@ pub(super) async fn rematch(
         id,
         player.id,
         pick.stadium.as_deref(),
-        &state.partner_of(),
+        &state.side_of(),
         pick.ready_check,
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), partners = ?found.partners, "rematch");
+            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), partners = ?found.partners, uneven = found.uneven, "rematch");
             state.respond(StatusCode::OK, &found, &player).await
         }
         Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
@@ -1363,7 +1374,7 @@ impl ProfilesState {
 
     /// Calls off the ready checks whose parties changed since they started
     /// (docs/profiles.md, "Ready checks"): a partner left or was taken out,
-    /// or a side's players are no longer as many as the other's.
+    /// or a local player 2 came or went on one side only.
     async fn sweep_ready_checks(&self) -> Result<(), Response> {
         let waiting = matches::waiting_ready_checks(&self.pool)
             .await
@@ -1385,7 +1396,7 @@ impl ProfilesState {
 
     /// Whether the parties are still those of `found`'s ready check: a
     /// co-op set's leader and partner one party, each side's partner as it
-    /// was, and as many players on both sides.
+    /// was, and as many players on both sides, or two against one, as then.
     fn ready_check_parties_fit(&self, found: &Match) -> bool {
         if found.coop {
             return self.parties.partner(found.home) == Some(found.away);
@@ -1394,13 +1405,15 @@ impl ProfilesState {
             self.parties.partner(found.home),
             self.parties.partner(found.away),
         ] == found.partners
-            && self.parties.team_size(found.home) == self.parties.team_size(found.away)
+            && (self.parties.team_size(found.home) != self.parties.team_size(found.away))
+                == found.uneven
     }
 
     /// The refusal of a READY in `found`'s ready check, if the parties no
-    /// longer fit it (the sweep calls it off), or a co-op set's partner
+    /// longer fit it (the sweep calls it off), it is two against one and the
+    /// computer's game doesn't play that (`uneven`), or a co-op set's partner
     /// closed Recharged.
-    async fn ready_check_fits(&self, found: &Match) -> Result<(), Response> {
+    async fn ready_check_fits(&self, found: &Match, uneven: bool) -> Result<(), Response> {
         if found.coop {
             return match self.coop_partner(found.home).await {
                 Ok(partner) if partner == found.away => Ok(()),
@@ -1408,15 +1421,17 @@ impl ProfilesState {
                 Err(refusal) => Err(refusal),
             };
         }
-        if self.ready_check_parties_fit(found) {
-            Ok(())
-        } else {
-            Err(coded_error(
+        if !self.ready_check_parties_fit(found) {
+            return Err(coded_error(
                 StatusCode::CONFLICT,
                 "party_shape",
                 "The parties changed: start it again.",
-            ))
+            ));
         }
+        if found.uneven && !uneven {
+            return Err(needs_uneven());
+        }
+        Ok(())
     }
 
     /// The answer that refuses `player_id` a search for a random opponent:
@@ -1445,8 +1460,9 @@ impl ProfilesState {
     /// The answer that refuses a set of `player_id`'s side against
     /// `opponent`'s: the opponent is the other member of a party, whose
     /// leader plays for it, or the two sides have different numbers of
-    /// players (docs/profiles.md, "Sets of a party").
-    fn refuses_sides(&self, player_id: i64, opponent: i64) -> Option<Response> {
+    /// players and `player_id`'s game doesn't play that (`uneven`;
+    /// docs/profiles.md, "Two against one").
+    fn refuses_sides(&self, player_id: i64, opponent: i64, uneven: bool) -> Option<Response> {
         if self.parties.role(opponent) == Role::Member {
             return Some(coded_error(
                 StatusCode::CONFLICT,
@@ -1454,14 +1470,8 @@ impl ProfilesState {
                 "Challenge their party leader.",
             ));
         }
-        if self.parties.team_size(player_id) != self.parties.team_size(opponent) {
-            return Some(coded_error(
-                StatusCode::CONFLICT,
-                "party_shape",
-                "You need as many players as your opponent: two on each side, or one.",
-            ));
-        }
-        None
+        (!uneven && self.parties.team_size(player_id) != self.parties.team_size(opponent))
+            .then(needs_uneven)
     }
 
     /// The online partner `player_id` plays a co-op set with
@@ -1490,8 +1500,9 @@ impl ProfilesState {
 
     /// Whether `player` may take match `id`, a challenge or a rematch: as a
     /// challenge of theirs, by [`Self::refuses_member`] and
-    /// [`Self::refuses_sides`]. Whether it is theirs, the answer says.
-    async fn may_take(&self, id: i64, player: &Player) -> Result<(), Response> {
+    /// [`Self::refuses_sides`] (`uneven`: their game plays two against one).
+    /// Whether it is theirs, the answer says.
+    async fn may_take(&self, id: i64, player: &Player, uneven: bool) -> Result<(), Response> {
         // Without any party or local player 2, nothing to look at.
         if self.parties.is_empty() {
             return Ok(());
@@ -1501,17 +1512,17 @@ impl ProfilesState {
         }
         match matches::get(&self.pool, id, player.id).await {
             Ok(Some(found)) => self
-                .refuses_sides(player.id, found.opponent(player.id))
+                .refuses_sides(player.id, found.opponent(player.id), uneven)
                 .map_or(Ok(()), Err),
             Ok(None) => Ok(()),
             Err(error) => Err(database_error(error)),
         }
     }
 
-    /// Each player's online partner, as the parties stand: a set's partners
-    /// ([`matches::PartnerOf`]).
-    fn partner_of(&self) -> impl Fn(i64) -> Option<i64> + Sync + '_ {
-        |player_id| self.parties.partner(player_id)
+    /// Each player's side of a set, as the parties stand
+    /// ([`matches::SideOf`]).
+    fn side_of(&self) -> impl Fn(i64) -> Side + Sync + '_ {
+        |player_id| self.parties.side(player_id)
     }
 
     /// The answer to `player_id`'s request about set `id` that `refusal`
@@ -1632,6 +1643,7 @@ impl ProfilesState {
             "forfeited_at": unix(found.forfeited_at),
             "tournament": tournament,
             "local_players": local_players,
+            "uneven": found.uneven,
             "coop": found.coop,
             "coop_result": found.coop_result,
             "ready_check": found.ready_check.then(|| self.ready_check_view(found, side)),
@@ -1753,6 +1765,16 @@ impl ProfilesState {
     }
 }
 
+/// The refusal of a set of two against one to a game that didn't say it
+/// plays one (docs/profiles.md, "Two against one").
+fn needs_uneven() -> Response {
+    coded_error(
+        StatusCode::CONFLICT,
+        "party_shape",
+        "Two against one needs the newest Recharged on every computer.",
+    )
+}
+
 /// The refusal of what only a party's leader does (docs/profiles.md, "Sets
 /// of a party").
 fn not_leader() -> Response {
@@ -1799,6 +1821,11 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::NoReadyCheck => json_error(
             StatusCode::CONFLICT,
             "this set has no ready check: its challenged leader accepts or declines it",
+        ),
+        Refusal::Uneven => coded_error(
+            StatusCode::CONFLICT,
+            "party_shape",
+            "The players changed since this challenge: start it again.",
         ),
     }
 }
