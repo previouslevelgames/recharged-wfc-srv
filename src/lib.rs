@@ -303,9 +303,18 @@ impl App {
             self.activity.clone(),
             self.master.clone(),
             Some(self.gpcm.clone()),
+            self.pairings.clone(),
             relay,
             Some(recorder),
         ));
+        if here.address.is_some() {
+            match relay_store::failures(&self.pool).await {
+                Ok(failures) => natneg.recall(failures),
+                Err(error) => {
+                    tracing::warn!(target: "natneg", %error, "failures without the relay not recalled");
+                }
+            }
+        }
         self.relay_on(&natneg, &here).await;
         tokio::spawn(relay_store::run(self.pool.clone(), here.clone(), records));
         tokio::select! {

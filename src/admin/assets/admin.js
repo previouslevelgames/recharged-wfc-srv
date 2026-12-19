@@ -251,6 +251,7 @@ const RELAY_REASONS = {
   always: ['Every match', 'The relay is set to carry every match (NATNEG_RELAY=always)'],
   new_port: ['New port per address', "A game's router gives it a new public port for every address, so the other game's packets would not arrive"],
   failed_before: ['Failed without it', 'The same two addresses failed to reach each other directly in the last 24 hours'],
+  failed_with_several: ['Failed with several', 'One of the two failed to reach three or more others directly in the last 24 hours, and they played a set of three or four computers'],
 };
 // How the NAT relay let a pair go.
 const RELAY_ENDS = {
@@ -1117,7 +1118,7 @@ function versionText(version) {
 
 /** Why the relay carried a match, in a few words. */
 function relayReasonText(relayed) {
-  return { always: 'the relay takes every match', new_port: 'a router gives a new port per address', failed_before: 'the two failed without it before' }[relayed.reason] || relayed.reason;
+  return { always: 'the relay takes every match', new_port: 'a router gives a new port per address', failed_before: 'the two failed without it before', failed_with_several: 'one of the two failed with several others' }[relayed.reason] || relayed.reason;
 }
 
 // The sessions whose heartbeat fields are open, by address: each poll draws

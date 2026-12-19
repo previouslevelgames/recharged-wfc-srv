@@ -57,7 +57,9 @@ const RESOLVED_FOR: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// The pairs that would not reach each other: one game's router gives
-    /// it a new port per address, or the two failed without the relay before.
+    /// it a new port per address, or the two failed without the relay before;
+    /// in a set of three or four computers also those of a game that failed
+    /// with several others.
     Auto,
     /// Every pair, to try the relay out.
     Always,
@@ -72,6 +74,10 @@ pub(crate) enum Reason {
     NewPort,
     /// The two public addresses failed without the relay lately.
     FailedBefore,
+    /// One of the two failed without the relay with several others lately,
+    /// and they play a set of three or four computers: one pair that fails
+    /// ends it for all.
+    FailedWithSeveral,
 }
 
 impl Reason {
@@ -81,6 +87,7 @@ impl Reason {
             Reason::Always => "always",
             Reason::NewPort => "new port per address",
             Reason::FailedBefore => "failed without it before",
+            Reason::FailedWithSeveral => "one failed without it with several others",
         }
     }
 
@@ -90,6 +97,7 @@ impl Reason {
             Reason::Always => "always",
             Reason::NewPort => "new_port",
             Reason::FailedBefore => "failed_before",
+            Reason::FailedWithSeveral => "failed_with_several",
         }
     }
 }

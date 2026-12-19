@@ -361,6 +361,23 @@ impl Pairings {
         }
     }
 
+    /// How many games play the set both `profiles` are ready for, one per
+    /// computer; none: they play no set together.
+    pub fn games_with(&self, profiles: [i32; 2]) -> Option<usize> {
+        let now = Instant::now();
+        let matches = self.matches.lock().unwrap();
+        matches
+            .values()
+            .find(|set| {
+                profiles.iter().all(|&profile_id| {
+                    set.seats()
+                        .filter_map(|games| games.ready.as_ref())
+                        .any(|ready| ready.profile_id == profile_id && ready.live(now))
+                })
+            })
+            .map(|set| set.games.iter().sum())
+    }
+
     /// Whether `profile_id`'s game is kept for a set.
     pub fn kept(&self, profile_id: i32) -> bool {
         self.visible_to(profile_id) != Visible::Everyone
@@ -620,5 +637,24 @@ mod tests {
             pairings.ready(7, Seat::partner(0), games, 3, "R4QE"),
             Pairing::Paired
         );
+    }
+
+    #[test]
+    fn two_profiles_games_are_those_of_their_set() {
+        let pairings = Pairings::default();
+        pairings.ready_one_on_one(7, 0, 1, "R4QE");
+        assert_eq!(pairings.games_with([1, 2]), None, "Bowser is not ready");
+        pairings.ready_one_on_one(7, 1, 2, "R4QE");
+        assert_eq!(pairings.games_with([1, 2]), Some(2));
+        for (seat, profile_id) in [
+            (Seat::leader(0), 3),
+            (Seat::partner(0), 4),
+            (Seat::leader(1), 5),
+        ] {
+            pairings.ready(8, seat, [2, 1], profile_id, "R4QE");
+        }
+        assert_eq!(pairings.games_with([5, 4]), Some(3));
+        assert_eq!(pairings.games_with([1, 4]), None, "two sets");
+        assert_eq!(pairings.games_with([1, 9]), None);
     }
 }

@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use time::OffsetDateTime;
 use tokio::net::UdpSocket;
 use tracing::{debug, info, trace, warn};
 
@@ -19,8 +20,9 @@ use crate::{
     activity::Activity,
     gpcm::Gpcm,
     master::Master,
+    pairing::Pairings,
     relay::{self, Mode, Reason, Relays, Taken},
-    relay_store::{Recorder, Stored},
+    relay_store::{Record, Recorder, Stored},
 };
 
 /// Every packet starts with this, then the version, the type and the cookie
@@ -47,9 +49,13 @@ const SESSION_TTL: Duration = Duration::from_secs(30);
 /// Negotiations kept at most.
 const MAX_SESSIONS: usize = 4096;
 /// Two IPs whose games failed to reach each other get the relay for this long.
-const FAILED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const FAILED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// Such pairs kept at most.
 const MAX_FAILED: usize = 4096;
+/// A game that failed to reach this many others within [`FAILED_FOR`] gets
+/// the relay to everyone in a set of three or four computers. Two failures
+/// also happen to players who reach nearly everybody.
+const SEVERAL: usize = 3;
 /// How often the relay looks for matches that are over.
 const RELAY_SWEEP: Duration = Duration::from_secs(10);
 /// A pair port that failed to receive waits this long before it tries again.
@@ -65,9 +71,13 @@ pub struct Natneg {
     master: Arc<Master>,
     /// Its logins tell the profile at a game's IP when no heartbeats do.
     gpcm: Option<Arc<Gpcm>>,
+    /// The sets' games: which negotiations are of a set of three or four.
+    pairings: Arc<Pairings>,
     relays: Option<Relays>,
     /// The pairs of IPs whose games failed without the relay, and when.
-    failed: Mutex<HashMap<(IpAddr, IpAddr), Instant>>,
+    failed: Mutex<HashMap<(IpAddr, IpAddr), OffsetDateTime>>,
+    /// Keeps those for the server's next run.
+    recorder: Option<Recorder>,
 }
 
 struct Session {
@@ -122,11 +132,13 @@ impl fmt::Display for Mapping {
 }
 
 impl Natneg {
-    /// With a `recorder`, the relayed matches go to the database.
+    /// With a `recorder`, the relayed matches go to the database, and the
+    /// pairs that failed without the relay.
     pub fn new(
         activity: Arc<Activity>,
         master: Arc<Master>,
         gpcm: Option<Arc<Gpcm>>,
+        pairings: Arc<Pairings>,
         relay: Option<relay::Config>,
         recorder: Option<Recorder>,
     ) -> Self {
@@ -135,8 +147,22 @@ impl Natneg {
             activity,
             master,
             gpcm,
-            relays: relay.map(|config| Relays::new(config, recorder)),
+            pairings,
+            relays: relay.map(|config| Relays::new(config, recorder.clone())),
             failed: Mutex::default(),
+            recorder,
+        }
+    }
+
+    /// Remembers the pairs of IPs that `failed` without the relay before the
+    /// server restarted, and when.
+    pub fn recall(&self, failed: Vec<((IpAddr, IpAddr), OffsetDateTime)>) {
+        if !failed.is_empty() {
+            info!(target: "natneg", pairs = failed.len(), "failures without the relay recalled");
+        }
+        let mut known = self.failed.lock().unwrap();
+        for ((first, second), at) in failed.into_iter().take(MAX_FAILED) {
+            known.entry(pair(first, second)).or_insert(at);
         }
     }
 
@@ -391,7 +417,9 @@ impl Natneg {
 
     /// The relay's address for the negotiation `cookie`, if the relay takes
     /// it: always, or when the two failed without it before, or when one's
-    /// router gives a new port per address. Logs the two games either way.
+    /// router gives a new port per address, or when one of them failed with
+    /// several others and the two play a set of three or four computers.
+    /// Logs the two games either way.
     async fn relay_for(&self, cookie: u32) -> Option<SocketAddrV4> {
         let games = {
             let sessions = self.sessions.lock().unwrap();
@@ -408,6 +436,10 @@ impl Natneg {
             self.mapping(first, first_local),
             self.mapping(second, second_local),
         ];
+        let profiles = [
+            self.profile(first, &mappings[0]),
+            self.profile(second, &mappings[1]),
+        ];
         let reason = match &self.relays {
             None => None,
             Some(relays) if relays.config.mode == Mode::Always => Some(Reason::Always),
@@ -418,6 +450,9 @@ impl Natneg {
                     .any(|mapping| matches!(mapping, Mapping::Changes(_))) =>
             {
                 Some(Reason::NewPort)
+            }
+            Some(relays) if self.would_fail_a_set(relays, [first.ip(), second.ip()], profiles) => {
+                Some(Reason::FailedWithSeveral)
             }
             Some(_) => None,
         };
@@ -435,13 +470,7 @@ impl Natneg {
         let relays = self.relays.as_ref()?;
         let reason = reason?;
         let address = relays.address().await?;
-        let taken = Taken {
-            reason,
-            profiles: [
-                self.profile(first, &mappings[0]),
-                self.profile(second, &mappings[1]),
-            ],
-        };
+        let taken = Taken { reason, profiles };
         let Ok(port) = relays.open(cookie, [first, second], taken) else {
             warn!(target: "natneg", cookie = cookie_text, max = relays.config.capacity(), "relay full: the games try without it");
             return None;
@@ -504,17 +533,20 @@ impl Natneg {
     }
 
     fn remember_failure(&self, first: IpAddr, second: IpAddr) {
-        let now = Instant::now();
+        let now = OffsetDateTime::now_utc();
         let mut failed = self.failed.lock().unwrap();
         let pair = pair(first, second);
         if failed.len() >= MAX_FAILED && !failed.contains_key(&pair) {
-            failed.retain(|_, at| now.duration_since(*at) < FAILED_FOR);
+            failed.retain(|_, at| now - *at < FAILED_FOR);
             if failed.len() >= MAX_FAILED {
                 return;
             }
         }
         if failed.insert(pair, now).is_none() {
             info!(target: "natneg", %first, %second, "failed without the relay: relayed next time");
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.send(Record::Failed { ips: pair, at: now });
         }
     }
 
@@ -523,7 +555,45 @@ impl Natneg {
             .lock()
             .unwrap()
             .get(&pair(first, second))
-            .is_some_and(|at| at.elapsed() < FAILED_FOR)
+            .is_some_and(|at| OffsetDateTime::now_utc() - *at < FAILED_FOR)
+    }
+
+    /// How many other IPs `ip`'s games failed to reach without the relay
+    /// lately.
+    fn failed_with(&self, ip: IpAddr) -> usize {
+        let now = OffsetDateTime::now_utc();
+        self.failed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((first, second), at)| {
+                (*first == ip) != (*second == ip) && now - **at < FAILED_FOR
+            })
+            .count()
+    }
+
+    /// Whether the games at `ips`, of `profiles`, get the relay because one
+    /// of them failed with [`SEVERAL`] others: only in a set of three or four
+    /// computers, where each must reach every other and one pair that fails
+    /// ends it for all. Two players alone try without it, as ever. So do two
+    /// computers at one IP, whatever others' routers do. And on the shared
+    /// port a second relayed pair of the set would end the first.
+    fn would_fail_a_set(
+        &self,
+        relays: &Relays,
+        ips: [IpAddr; 2],
+        profiles: [Option<i32>; 2],
+    ) -> bool {
+        let [Some(first), Some(second)] = profiles else {
+            return false;
+        };
+        !relays.config.ports.is_empty()
+            && ips[0] != ips[1]
+            && self
+                .pairings
+                .games_with([first, second])
+                .is_some_and(|games| games > 2)
+            && ips.iter().any(|&ip| self.failed_with(ip) >= SEVERAL)
     }
 }
 
@@ -688,6 +758,7 @@ mod tests {
             Arc::default(),
             Arc::default(),
             None,
+            Arc::default(),
             mode.map(|mode| relay::Config {
                 mode,
                 address: address.into(),
@@ -903,14 +974,13 @@ mod tests {
 
     #[sqlx::test]
     async fn a_relayed_match_is_recorded_with_the_profiles_that_play(pool: sqlx::PgPool) {
-        use crate::relay_store::Record;
-
         let gpcm = Arc::new(Gpcm::new(pool, Arc::default(), Arc::default()));
         let (recorder, mut records) = Recorder::new();
         let natneg = Natneg::new(
             Arc::default(),
             Arc::default(),
             Some(gpcm.clone()),
+            Arc::default(),
             Some(relay::Config {
                 mode: Mode::Always,
                 address: "192.0.2.1".into(),
@@ -992,5 +1062,207 @@ mod tests {
         // A failure although relayed is not remembered again.
         natneg.answer(&report(COOKIE + 1, 0, 0), address("198.51.100.9:50001"));
         assert!(natneg.reported(COOKIE + 1, Some(0)));
+    }
+
+    /// Four players' IPs, then three more that the first, the weak one, fails
+    /// with in these tests.
+    const PLAYERS: [&str; 7] = [
+        "203.0.113.1",
+        "203.0.113.2",
+        "203.0.113.3",
+        "203.0.113.4",
+        "198.51.100.1",
+        "198.51.100.2",
+        "198.51.100.3",
+    ];
+
+    /// The profile that plays at `PLAYERS[player]`.
+    fn profile_of(player: usize) -> i32 {
+        1_000_000_000 + i32::try_from(player).unwrap()
+    }
+
+    /// NAT negotiation with the relay on `ports`, whose players are logged in.
+    fn with_players(pool: sqlx::PgPool, ports: Vec<u16>, recorder: Option<Recorder>) -> Natneg {
+        let gpcm = Arc::new(Gpcm::new(pool, Arc::default(), Arc::default()));
+        for (player, ip) in PLAYERS.iter().enumerate() {
+            gpcm.fake_login(profile_of(player), ip.parse().unwrap());
+        }
+        Natneg::new(
+            Arc::default(),
+            Arc::default(),
+            Some(gpcm),
+            Arc::default(),
+            Some(relay::Config {
+                mode: Mode::Auto,
+                address: "192.0.2.1".into(),
+                max: 16,
+                port: 27901,
+                ports,
+            }),
+            recorder,
+        )
+    }
+
+    /// The negotiation `cookie` of two of the [`PLAYERS`]: whether the relay
+    /// takes it.
+    async fn relays(natneg: &Natneg, cookie: u32, players: [usize; 2]) -> bool {
+        let at = players.map(|player| {
+            (
+                format!("{}:21982", PLAYERS[player]),
+                format!("{}:40000", PLAYERS[player]),
+            )
+        });
+        negotiate(
+            natneg,
+            cookie,
+            [0, 1].map(|index| (at[index].0.as_str(), at[index].1.as_str())),
+        );
+        natneg.relay_for(cookie).await.is_some()
+    }
+
+    /// Two of the [`PLAYERS`] meet directly and don't reach each other.
+    async fn fails(natneg: &Natneg, cookie: u32, players: [usize; 2]) {
+        assert!(!relays(natneg, cookie, players).await, "{players:?}");
+        natneg.answer(
+            &report(cookie, 0, 0),
+            address(&format!("{}:40000", PLAYERS[players[0]])),
+        );
+    }
+
+    /// The set `match_id` of `players`, a game each: the leaders of sides
+    /// with `games` games, then their partners.
+    fn plays_set(natneg: &Natneg, match_id: i64, games: [usize; 2], players: &[usize]) {
+        use crate::pairing::{Pairing, Seat};
+
+        let seats = [
+            Seat::leader(0),
+            Seat::leader(1),
+            Seat::partner(0),
+            Seat::partner(1),
+        ];
+        let mut pairing = Pairing::Waiting;
+        for (seat, &player) in seats.into_iter().zip(players) {
+            pairing = natneg
+                .pairings
+                .ready(match_id, seat, games, profile_of(player), "R4QE");
+        }
+        assert_eq!(pairing, Pairing::Paired);
+    }
+
+    /// Every pair of `players`, in order.
+    fn pairs(players: &[usize]) -> Vec<[usize; 2]> {
+        players
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &first)| {
+                players[index + 1..]
+                    .iter()
+                    .map(move |&other| [first, other])
+            })
+            .collect()
+    }
+
+    #[sqlx::test]
+    async fn a_player_who_failed_with_several_gets_the_relay_in_a_set_of_four(pool: sqlx::PgPool) {
+        let natneg = with_players(pool, free_ports(16), None);
+        // Two failures don't make a weak player yet, the third does.
+        fails(&natneg, 1, [0, 4]).await;
+        fails(&natneg, 2, [5, 0]).await;
+        plays_set(&natneg, 7, [2, 2], &[0, 1, 2, 3]);
+        assert!(!relays(&natneg, 3, [0, 1]).await);
+        fails(&natneg, 4, [0, 6]).await;
+
+        // Their connections in the set are relayed, whichever game is first;
+        // the others' stay direct.
+        for (cookie, players) in (10..).zip(pairs(&[0, 1, 2, 3])) {
+            assert_eq!(
+                relays(&natneg, cookie, players).await,
+                players.contains(&0),
+                "{players:?}"
+            );
+        }
+        assert!(relays(&natneg, 20, [3, 0]).await);
+
+        // A set of three computers too.
+        natneg.pairings.end(7);
+        plays_set(&natneg, 8, [2, 1], &[1, 0, 2]);
+        assert!(relays(&natneg, 21, [1, 0]).await);
+        assert!(!relays(&natneg, 22, [1, 2]).await);
+    }
+
+    /// Two players alone connect as ever, whoever they failed with: directly,
+    /// and through the relay only once these two failed.
+    #[sqlx::test]
+    async fn two_players_alone_try_without_the_relay_whoever_they_failed_with(pool: sqlx::PgPool) {
+        let natneg = with_players(pool, free_ports(16), None);
+        for (cookie, other) in [(1, 4), (2, 5), (3, 6)] {
+            fails(&natneg, cookie, [0, other]).await;
+        }
+        assert_eq!(natneg.failed_with(PLAYERS[0].parse().unwrap()), 3);
+
+        // In RANKED with anybody, in a set of two computers, and with a
+        // player whose set is another one.
+        assert!(!relays(&natneg, 10, [0, 1]).await);
+        plays_set(&natneg, 7, [1, 1], &[0, 1]);
+        assert!(!relays(&natneg, 11, [0, 1]).await);
+        assert!(!relays(&natneg, 12, [1, 0]).await);
+        plays_set(&natneg, 8, [2, 2], &[2, 3, 4, 5]);
+        assert!(!relays(&natneg, 13, [0, 2]).await);
+
+        // The same two after a failure: as before this rule.
+        fails(&natneg, 14, [0, 1]).await;
+        assert!(relays(&natneg, 15, [0, 1]).await);
+    }
+
+    #[sqlx::test]
+    async fn a_failure_counts_for_a_day_and_once_per_player(pool: sqlx::PgPool) {
+        let natneg = with_players(pool, free_ports(16), None);
+        plays_set(&natneg, 7, [2, 2], &[0, 1, 2, 3]);
+        let ip = |player: usize| -> IpAddr { PLAYERS[player].parse().unwrap() };
+        let hours_ago = |hours: i64| OffsetDateTime::now_utc() - time::Duration::hours(hours);
+        natneg.recall(vec![
+            ((ip(0), ip(4)), hours_ago(1)),
+            ((ip(5), ip(0)), hours_ago(23)),
+            ((ip(0), ip(6)), hours_ago(25)),
+        ]);
+        // The same player again, and one in the same household.
+        natneg.remember_failure(ip(4), ip(0));
+        natneg.remember_failure(ip(0), ip(0));
+        assert_eq!(natneg.failed_with(ip(0)), 2);
+        assert!(!relays(&natneg, 1, [0, 1]).await);
+        natneg.remember_failure(ip(6), ip(0));
+        assert!(relays(&natneg, 2, [0, 1]).await);
+    }
+
+    #[sqlx::test]
+    async fn the_shared_port_relays_no_player_to_several(pool: sqlx::PgPool) {
+        let natneg = with_players(pool, Vec::new(), None);
+        for (cookie, other) in [(1, 4), (2, 5), (3, 6)] {
+            fails(&natneg, cookie, [0, other]).await;
+        }
+        plays_set(&natneg, 7, [2, 2], &[0, 1, 2, 3]);
+        assert!(!relays(&natneg, 4, [0, 1]).await);
+    }
+
+    #[sqlx::test]
+    async fn the_next_run_knows_who_failed(pool: sqlx::PgPool) {
+        use crate::relay_store::{Here, failures, run};
+
+        let (recorder, records) = Recorder::new();
+        let before = with_players(pool.clone(), free_ports(16), Some(recorder));
+        for (cookie, other) in [(1, 4), (2, 5), (3, 6)] {
+            fails(&before, cookie, [0, other]).await;
+        }
+        drop(before);
+        run(pool.clone(), Here::default(), records).await;
+
+        let after = with_players(pool.clone(), free_ports(16), None);
+        after.recall(failures(&pool).await.unwrap());
+        // The same two again, and the weak player's set of four.
+        assert!(relays(&after, 4, [4, 0]).await);
+        assert!(!relays(&after, 5, [0, 1]).await);
+        plays_set(&after, 7, [2, 2], &[0, 1, 2, 3]);
+        assert!(relays(&after, 6, [0, 1]).await);
+        assert!(!relays(&after, 7, [2, 3]).await);
     }
 }

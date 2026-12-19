@@ -3,11 +3,15 @@
 //! played. The relay hands each start and end to a [`Recorder`], whose task
 //! ([`run`]) writes them, so NAT negotiation never waits for the database.
 //! A server that starts takes over the matches the one before it relayed
-//! ([`take_over`]).
+//! ([`take_over`]), and the pairs that failed without the relay
+//! (`relay_failures`, [`failures`]).
 //! `/admin` shows them on the Matches page, a match's page and a player's
 //! page. Rows go after [`KEPT_DAYS`].
 
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+};
 
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
@@ -16,6 +20,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::{
+    natneg::FAILED_FOR,
     online,
     relay::{End, Reason},
     runs::Run,
@@ -24,7 +29,8 @@ use crate::{
 /// The days a relayed match is kept.
 pub const KEPT_DAYS: i32 = 30;
 
-/// A relayed match's start or end, as the relay sends it.
+/// A relayed match's start or end, as the relay sends it, or two games that
+/// failed without it.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Record {
     Opened {
@@ -48,6 +54,11 @@ pub(crate) enum Record {
         at: OffsetDateTime,
         packets: u64,
         bytes: u64,
+    },
+    /// Games at these public IPs, in order, failed without the relay.
+    Failed {
+        ips: (IpAddr, IpAddr),
+        at: OffsetDateTime,
     },
 }
 
@@ -170,6 +181,11 @@ pub(crate) async fn run(pool: PgPool, here: Here, mut records: mpsc::UnboundedRe
                     warn!(target: "natneg", cookie = format!("{cookie:08x}"), %error, "relayed match's end not stored");
                 }
             }
+            Record::Failed { ips, at } => {
+                if let Err(error) = failed(&pool, ips, at).await {
+                    warn!(target: "natneg", %error, "failure without the relay not stored");
+                }
+            }
         }
     }
 }
@@ -280,6 +296,53 @@ async fn end(
     Ok(())
 }
 
+/// Stores that the games at `ips` failed without the relay, and lets those
+/// that no longer count go.
+async fn failed(
+    pool: &PgPool,
+    ips: (IpAddr, IpAddr),
+    at: OffsetDateTime,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "DELETE FROM relay_failures WHERE failed_at <= now() - make_interval(secs => $1)",
+        FAILED_FOR.as_secs_f64(),
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO relay_failures (first_ip, second_ip, failed_at) VALUES ($1, $2, $3)
+         ON CONFLICT (first_ip, second_ip) DO UPDATE SET failed_at = EXCLUDED.failed_at",
+        ips.0.to_string(),
+        ips.1.to_string(),
+        at,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The pairs of IPs whose games failed without the relay within
+/// [`FAILED_FOR`], and when, the latest first.
+pub(crate) async fn failures(
+    pool: &PgPool,
+) -> Result<Vec<((IpAddr, IpAddr), OffsetDateTime)>, sqlx::Error> {
+    let rows = sqlx::query!(
+        "SELECT first_ip, second_ip, failed_at FROM relay_failures
+         WHERE failed_at > now() - make_interval(secs => $1)
+         ORDER BY failed_at DESC",
+        FAILED_FOR.as_secs_f64(),
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let ips = (row.first_ip.parse().ok()?, row.second_ip.parse().ok()?);
+            Some((ips, row.failed_at))
+        })
+        .collect())
+}
+
 /// A relayed match as `/admin` shows it.
 #[derive(Debug, Serialize)]
 pub struct Relayed {
@@ -287,7 +350,7 @@ pub struct Relayed {
     /// The server that relayed it.
     pub server: String,
     pub cookie: String,
-    /// `always`, `new_port` or `failed_before`.
+    /// `always`, `new_port`, `failed_before` or `failed_with_several`.
     pub reason: String,
     /// By client index.
     pub games: [RelayedGame; 2],
@@ -712,5 +775,55 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(count().await, 1);
+    }
+
+    #[sqlx::test]
+    async fn a_pair_that_failed_is_kept_for_a_day(pool: PgPool) {
+        let ip = |text: &str| -> IpAddr { text.parse().unwrap() };
+        let ips = (ip("198.51.100.9"), ip("203.0.113.7"));
+        let others = (ip("198.51.100.9"), ip("203.0.113.8"));
+        let hours_ago = |hours: i64| {
+            // Whole seconds: the database keeps microseconds.
+            (OffsetDateTime::now_utc() - time::Duration::hours(hours))
+                .replace_nanosecond(0)
+                .unwrap()
+        };
+        let (old, earlier, later) = (hours_ago(25), hours_ago(3), hours_ago(1));
+        let failed = |ips, at| Record::Failed { ips, at };
+        write(&pool, vec![failed(others, old), failed(ips, earlier)]).await;
+        assert_eq!(failures(&pool).await.unwrap(), [(ips, earlier)]);
+        // Again: the latest counts. The day-old one is gone for good.
+        write(&pool, vec![failed(ips, later)]).await;
+        assert_eq!(failures(&pool).await.unwrap(), [(ips, later)]);
+        let kept = sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM relay_failures"#)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[sqlx::test]
+    async fn every_reason_is_stored(pool: PgPool) {
+        let reasons = [
+            Reason::Always,
+            Reason::NewPort,
+            Reason::FailedBefore,
+            Reason::FailedWithSeveral,
+        ];
+        let now = OffsetDateTime::now_utc();
+        let records = (1..).zip(reasons).map(|(cookie, of)| {
+            let mut record = opened(cookie, [None, None], now);
+            if let Record::Opened { reason, .. } = &mut record {
+                *reason = of;
+            }
+            record
+        });
+        write(&pool, records.collect()).await;
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT reason FROM relay_sessions ORDER BY cookie")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, reasons.map(Reason::code));
     }
 }
