@@ -1,7 +1,8 @@
 //! Ranked Rushes in the database (docs/events.md, "Ranked Rush"): made,
 //! changed and called off by admins, their standings read from the RANKED
 //! results that count (the view `ranked_results`) of the matches that began
-//! while they ran, and made final once those matches are all over.
+//! while they ran, made final once those matches are all over, and public
+//! once an admin publishes them.
 
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
@@ -23,7 +24,7 @@ pub enum Stage {
     /// It ended; its standings are made final once the matches that began
     /// before its end are over.
     Settling,
-    /// Its standings are final: the first place won it.
+    /// Its standings are final: once published, the first place won it.
     Finished,
     /// An admin called it off: nobody wins it.
     Cancelled,
@@ -55,6 +56,10 @@ pub struct Rush {
     pub cancelled_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::timestamp::option")]
     pub settled_at: Option<OffsetDateTime>,
+    /// When an admin made its standings public; until then only the
+    /// dashboard shows them.
+    #[serde(with = "time::serde::timestamp::option")]
+    pub published_at: Option<OffsetDateTime>,
     pub stage: Stage,
     /// The rule set RANKED plays by while it runs, in place of the official
     /// one (docs/events.md, "Rules"); none: the official one.
@@ -74,6 +79,7 @@ struct Row {
     created_at: OffsetDateTime,
     cancelled_at: Option<OffsetDateTime>,
     settled_at: Option<OffsetDateTime>,
+    published_at: Option<OffsetDateTime>,
     rule_set_id: Option<i64>,
     rule_set: Option<String>,
     rules: Option<String>,
@@ -105,6 +111,7 @@ impl Row {
             created_at: self.created_at,
             cancelled_at: self.cancelled_at,
             settled_at: self.settled_at,
+            published_at: self.published_at,
             stage,
             rule_set_id: self.rule_set_id,
             rule_set: self.rule_set,
@@ -173,7 +180,8 @@ pub async fn all(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     Ok(sqlx::query_as!(
         Row,
         r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+                r.settled_at, r.published_at, r.rule_set_id, s.name AS "rule_set?",
+                s.rules AS "rules?"
          FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
          ORDER BY r.starts_at DESC, r.rush_id DESC"#
     )
@@ -191,7 +199,8 @@ pub async fn get(
     let row = sqlx::query_as!(
         Row,
         r#"SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,
-                r.settled_at, r.rule_set_id, s.name AS "rule_set?", s.rules AS "rules?"
+                r.settled_at, r.published_at, r.rule_set_id, s.name AS "rule_set?",
+                s.rules AS "rules?"
          FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id
          WHERE r.rush_id = $1"#,
         id,
@@ -238,12 +247,13 @@ pub async fn current(pool: &PgPool) -> Result<Option<Rush>, sqlx::Error> {
         }))
 }
 
-/// How long the leaderboards keep a Rush after its end.
+/// How long the leaderboards keep a Rush after its end, and again after its
+/// standings were published.
 const ON_BOARDS_AFTER: Duration = Duration::days(1);
 
 /// The Rushes the game's leaderboards show beside RANKED's own: each from
-/// its start until [`ON_BOARDS_AFTER`] past its end, none called off; the
-/// earliest start first.
+/// its start until [`ON_BOARDS_AFTER`] past its end, or past the time its
+/// standings were published; none called off; the earliest start first.
 pub async fn on_boards(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
     let now = OffsetDateTime::now_utc();
     let mut shown: Vec<Rush> = all(pool)
@@ -252,7 +262,7 @@ pub async fn on_boards(pool: &PgPool) -> Result<Vec<Rush>, sqlx::Error> {
         .filter(|rush| {
             rush.stage != Stage::Cancelled
                 && rush.starts_at <= now
-                && rush.ends_at > now - ON_BOARDS_AFTER
+                && rush.published_at.unwrap_or(rush.ends_at) > now - ON_BOARDS_AFTER
         })
         .collect();
     shown.sort_by_key(|rush| (rush.starts_at, rush.id));
@@ -487,6 +497,32 @@ pub async fn delete(pool: &PgPool, id: i64) -> Result<Result<Rush, Refusal>, sql
         .await?;
     tx.commit().await?;
     Ok(Ok(rush))
+}
+
+/// Makes the final standings of Rush `id` public, or takes them back.
+pub async fn publish(
+    pool: &PgPool,
+    id: i64,
+    published: bool,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(rush) = get_locked(&mut tx, id).await? else {
+        return Ok(Err(Refusal::NotFound));
+    };
+    if rush.stage != Stage::Finished {
+        return Ok(Err(Refusal::Stage(rush.stage)));
+    }
+    sqlx::query!(
+        "UPDATE ranked_rushes
+         SET published_at = CASE WHEN $2 THEN coalesce(published_at, now()) END
+         WHERE rush_id = $1",
+        id,
+        published,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(()))
 }
 
 /// The standings of `rush`: final once it is settled, else as its matches
@@ -978,6 +1014,28 @@ mod tests {
             cancel(&pool, ended.id).await.unwrap(),
             Err(Refusal::Stage(Stage::Finished))
         );
+    }
+
+    #[sqlx::test]
+    async fn only_final_standings_are_published(pool: PgPool) {
+        let ended = rush(&pool, 60.0, -5.0).await;
+        assert_eq!(
+            publish(&pool, ended.id, true).await.unwrap(),
+            Err(Refusal::Stage(Stage::Settling))
+        );
+        assert_eq!(settle_due(&pool).await.unwrap(), [ended.id]);
+        let published_at =
+            |pool: PgPool| async move { get(&pool, ended.id).await.unwrap().unwrap().published_at };
+        assert_eq!(published_at(pool.clone()).await, None);
+
+        // Published twice, they keep the first time.
+        publish(&pool, ended.id, true).await.unwrap().unwrap();
+        let first = published_at(pool.clone()).await;
+        assert!(first.is_some());
+        publish(&pool, ended.id, true).await.unwrap().unwrap();
+        assert_eq!(published_at(pool.clone()).await, first);
+        publish(&pool, ended.id, false).await.unwrap().unwrap();
+        assert_eq!(published_at(pool.clone()).await, None);
     }
 
     #[sqlx::test]

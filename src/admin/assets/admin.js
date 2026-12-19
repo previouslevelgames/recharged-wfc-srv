@@ -5377,7 +5377,7 @@ function tournamentFields(ruleSets, series, current) {
 // What each kind of event is, under the new event's head.
 const EVENT_KINDS = {
   tournament: ['Tournament', 'A draft first, out of the game: publish it to open it for entries, start it here when everybody is in.'],
-  rush: ['Ranked Rush', 'RANKED standings of their own between its start and its end: nobody joins, every RANKED result that counts counts. Whoever leads at the end wins.'],
+  rush: ['Ranked Rush', 'RANKED standings of their own between its start and its end: nobody joins, every RANKED result that counts counts. Only this page shows them until you publish them after its end.'],
 };
 
 /** The form for a new event, above the tabs: a tournament or a Ranked
@@ -5560,12 +5560,13 @@ function rushFields(ruleSets, current) {
 }
 
 /** A Rush's action, then the page again; errors in its status line. */
-function rushAction(rush, path, confirmText) {
-  return statusAction(`rush-status-${rush.id}`, 'POST', `/admin/api/rushes/${rush.id}/${path}`, undefined, confirmText);
+function rushAction(rush, path, confirmText, body, after) {
+  return statusAction(`rush-status-${rush.id}`, 'POST', `/admin/api/rushes/${rush.id}/${path}`, body, confirmText, after);
 }
 
 /** A Rush's menu: Edit… always (what its stage lets change), Call off…
- * before its end, Delete… but while it runs. */
+ * before its end, Unpublish once its standings are public, Delete… but while
+ * it runs. */
 function rushMenu(rush) {
   const open = ['scheduled', 'running'].includes(rush.stage);
   return actionMenus.build(`rush-${rush.id}`, `More for ${rush.name}`, [
@@ -5580,6 +5581,11 @@ function rushMenu(rush) {
       tone: 'danger',
       action: () => rushAction(rush, 'cancel', `Call ${rush.name} off? Nobody wins it.`),
     },
+    rush.published_at != null && {
+      label: 'Unpublish',
+      note: 'Its standings back to this page only',
+      action: () => rushAction(rush, 'publish', null, { published: false }, () => tournamentTabs.go('live')),
+    },
     null,
     {
       label: 'Delete…',
@@ -5591,10 +5597,13 @@ function rushMenu(rush) {
   ]);
 }
 
-/** A Rush's card: its stage, its times and its standings. */
+/** A Rush's card: its stage, its times and its standings. Those are for the
+ * admins alone until they are final and one publishes them. */
 function renderRush(rush) {
-  const [text, tone] = RUSH_STAGES[rush.stage] || [rush.stage, null];
-  const winner = rush.stage === 'finished' && rush.standings.length ? ` · Won by ${rush.standings[0].name}` : '';
+  const published = rush.published_at != null;
+  const publishable = rush.stage === 'finished' && !published;
+  const [text, tone] = publishable ? ['To publish', 'warning'] : RUSH_STAGES[rush.stage] || [rush.stage, null];
+  const winner = published && rush.standings.length ? ` · Won by ${rush.standings[0].name}` : '';
   const left = rush.stage === 'running' ? ` · ${duration(rush.ends_at - Date.now() / 1000)} left` : '';
   const standings = table(
     [
@@ -5615,11 +5624,34 @@ function renderRush(rush) {
     rush.standings,
     rush.stage === 'scheduled' ? 'It has not started yet.' : 'No RANKED result counts yet.',
   );
+  const hidden = {
+    running: 'Players don\'t see these standings until you publish them, after its end.',
+    settling: 'Its last matches are still being played. Then you can publish the standings.',
+    finished: !published && 'The standings are final. Players don\'t see them yet.',
+  }[rush.stage];
   const node = card(
     [rush.name, ' ', badge(tone, text), ' ', badge(null, 'Ranked Rush')],
     `${timeAt(rush.starts_at)} – ${timeAt(rush.ends_at)} · ${rush.rule_set || 'Official RANKED rules'}${left}${winner}`,
     standings,
-    [h('span', { class: 'editor-status', id: `rush-status-${rush.id}`, role: 'status' })],
+    [
+      h(
+        'div',
+        { class: 'editor-actions' },
+        publishable &&
+          h(
+            'button',
+            {
+              class: 'button primary',
+              type: 'button',
+              title: 'The game shows the standings',
+              onclick: () => rushAction(rush, 'publish', null, { published: true }, () => tournamentTabs.go('ended')),
+            },
+            'Publish standings',
+          ),
+        hidden && h('span', null, hidden),
+        h('span', { class: 'editor-status', id: `rush-status-${rush.id}`, role: 'status' }),
+      ),
+    ],
   );
   const head = node.querySelector('.card-head');
   head.classList.add('has-menu');

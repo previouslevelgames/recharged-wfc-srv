@@ -1,7 +1,8 @@
 //! The launcher's and the game's requests about Ranked Rushes
 //! (docs/events.md, "Routes"): the Rush to show now, with the top of its
-//! standings, and one Rush with all of them. No session is needed; with
-//! one, the player's own row comes too.
+//! standings, and one Rush with all of them, once an admin published them.
+//! No session is needed; with one, the player's own row comes too, and until
+//! then without its place.
 
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ fn rush_view(rush: &Rush) -> Value {
         "starts_at": rush.starts_at.unix_timestamp(),
         "ends_at": rush.ends_at.unix_timestamp(),
         "settled_at": rush.settled_at.map(OffsetDateTime::unix_timestamp),
+        "published_at": rush.published_at.map(OffsetDateTime::unix_timestamp),
         "rule_set": rush.rule_set_id.map(|id| json!({ "id": id, "name": rush.rule_set })),
     })
 }
@@ -50,7 +52,9 @@ fn place_view(place: &Place) -> Value {
 }
 
 /// `rush` with the first `top` places of its standings (all of them
-/// without), how many players it has, and `player`'s own row.
+/// without), how many players it has, and `player`'s own row. Until they are
+/// published, only that row, and no place in it: it would tell how the
+/// others stand.
 async fn respond(
     state: &ProfilesState,
     rush: Option<Rush>,
@@ -60,7 +64,7 @@ async fn respond(
     let mut answer = json!({
         "rush": null,
         "standings": [],
-        "players": 0,
+        "players": null,
         "me": null,
         "now": OffsetDateTime::now_utc().unix_timestamp(),
     });
@@ -75,13 +79,17 @@ async fn respond(
                 .find(|place| place.player_id == Some(player.id))
         });
         answer["rush"] = rush_view(&rush);
-        answer["players"] = json!(standings.len());
         answer["me"] = json!(me.map(place_view));
-        answer["standings"] = standings
-            .iter()
-            .take(top.unwrap_or(usize::MAX))
-            .map(place_view)
-            .collect();
+        if rush.published_at.is_some() {
+            answer["players"] = json!(standings.len());
+            answer["standings"] = standings
+                .iter()
+                .take(top.unwrap_or(usize::MAX))
+                .map(place_view)
+                .collect();
+        } else if me.is_some() {
+            answer["me"]["place"] = Value::Null;
+        }
     }
     ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
@@ -104,7 +112,8 @@ pub(in crate::profiles) async fn current(
 }
 
 /// `GET /api/v1/rushes`: the Rushes the game's leaderboards show beside
-/// RANKED's own, from each one's start until a day past its end.
+/// RANKED's own, from each one's start until a day past its end, or past the
+/// time its standings were published.
 pub(in crate::profiles) async fn on_boards(State(state): State<Arc<ProfilesState>>) -> Response {
     match store::on_boards(&state.pool).await {
         Ok(rushes) => (

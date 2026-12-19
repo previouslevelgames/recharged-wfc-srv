@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rushes\n         SET published_at = CASE WHEN $2 THEN coalesce(published_at, now()) END\n         WHERE rush_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2352a2731bbfe879cdc52b8583bc4204f89ee9277f02e6074593f244275a08bf"
+}

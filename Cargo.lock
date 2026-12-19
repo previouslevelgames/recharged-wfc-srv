@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "recharged-wfc-srv"
-version = "1.3.37"
+version = "1.3.38"
 dependencies = [
  "axum",
  "axum-extra",

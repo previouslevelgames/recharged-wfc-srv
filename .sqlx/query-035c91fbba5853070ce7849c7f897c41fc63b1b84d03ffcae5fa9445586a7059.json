@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rushes\n         SET cancelled_at = NULL, rule_set_id = NULL, ends_at = now() - interval '5 minutes'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "035c91fbba5853070ce7849c7f897c41fc63b1b84d03ffcae5fa9445586a7059"
+}

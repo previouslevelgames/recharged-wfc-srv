@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,\n                r.settled_at, r.rule_set_id, s.name AS \"rule_set?\", s.rules AS \"rules?\"\n         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n         ORDER BY r.starts_at DESC, r.rush_id DESC",
+  "query": "SELECT r.rush_id, r.name, r.starts_at, r.ends_at, r.created_at, r.cancelled_at,\n                r.settled_at, r.published_at, r.rule_set_id, s.name AS \"rule_set?\",\n                s.rules AS \"rules?\"\n         FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n         ORDER BY r.starts_at DESC, r.rush_id DESC",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,17 @@
       },
       {
         "ordinal": 7,
+        "name": "published_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "published_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "rule_set_id",
         "type_info": "Int8",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "rule_set?",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "rules?",
         "type_info": "Text",
         "origin": {
@@ -126,9 +137,10 @@
       true,
       true,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "2c28b79feb32f8547961035c9cae99a102ef9fc6e81dbf8479621092520a8011"
+  "hash": "555e09e310aa549abcea1a06ccf4884fa0bb36ba1ec795c94038d9b01b61fbac"
 }

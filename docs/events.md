@@ -42,7 +42,7 @@ counts for one Rush at most.
 | `scheduled` | Its start is still to come |
 | `running` | Its matches count now |
 | `settling` | It ended; matches that began before its end are still being played |
-| `finished` | Its standings are final (`settled_at`): the first place won it |
+| `finished` | Its standings are final (`settled_at`): the first place won it, once they are published |
 | `cancelled` | An admin called it off: nobody wins it |
 
 Once a minute the server settles the Rushes that ended whose matches are all
@@ -54,6 +54,14 @@ keeps their place by the name they had. For a Rush from 20:00 to 22:00, a
 match that began at 21:55 and ends at 22:12 counts, and the Rush is final
 within a minute of 22:12; a match that began at 22:01 doesn't count and
 isn't waited for.
+
+### Publishing the standings
+
+How the players of a Rush stand is for the admins alone, on the Events page,
+until one of them publishes it (`published_at`), which takes standings that
+are final. Until then the routes below give no standings and no `players`,
+and a player their own row without its `place`: their wins and losses, and
+nothing about the others. RANKED's own leaderboard stays as it is.
 
 ### Rules
 
@@ -82,17 +90,21 @@ player's own row comes with one), and answers are not cached.
 | Route | |
 |---|---|
 | `GET /api/v1/rushes/current` | The Rush to show now: the one running or settling, else the next to start, else the last that finished in the past 7 days (none called off); its first 10 places |
-| `GET /api/v1/rushes` | The Rushes the game's LEADERBOARD shows beside RANKED's own: each from its start until a day past its end (none called off), the earliest start first, as `{"rushes": [<rush>, …], "now": …}` |
-| `GET /api/v1/rushes/<id>` | That Rush with its whole standings; 404 for none |
+| `GET /api/v1/rushes` | The Rushes the game's LEADERBOARD shows beside RANKED's own: each from its start until a day past its end, or past the time its standings were published (none called off), the earliest start first, as `{"rushes": [<rush>, …], "now": …}` |
+| `GET /api/v1/rushes/<id>` | That Rush with its whole standings, once published; 404 for none |
 
 ```json
-{"rush": {"id": 3, "name": "Weekend Rush", "stage": "running",
-          "starts_at": 1797000000, "ends_at": 1797172800, "settled_at": null,
+{"rush": {"id": 3, "name": "Weekend Rush", "stage": "finished",
+          "starts_at": 1797000000, "ends_at": 1797172800,
+          "settled_at": 1797173460, "published_at": 1797174000,
           "rule_set": {"id": 4, "name": "Rush rules"}},
  "standings": [{"place": 1, "player_id": 12, "name": "Birnen", "wins": 7,
                 "losses": 1, "last_win_at": 1797090000}],
- "players": 23, "me": null, "now": 1797100000}
+ "players": 23, "me": null, "now": 1797180000}
 ```
+
+While `published_at` is `null`, `standings` is empty, `players` is `null` and
+so is the `place` of `me`.
 
 `rush` is `null` when there is none to show; its `rule_set` is `null` for the
 official rules. `players` is how many have a
@@ -109,12 +121,13 @@ The Events page has the tabs tournaments have (`GET
 its answer has the tab's tournaments as `GET /admin/api/tournaments` does,
 and its Rushes in `rushes`, each with its `standings`, as they stand or as
 they were made final (none before its start). `rush_counts` says how many
-Rushes each tab has. A Rush is on `live` until its standings are final, then
+Rushes each tab has. A Rush is on `live` until its standings are published, then
 on `ended`; Rushes have no drafts and no archive.
 
 The page's **New event** card makes either kind: a tournament (a draft) or
 a Rush. Each Rush is a card with its stage, its times and its standings
-table; its menu has **Edit…**, **Call off…** and **Delete…**.
+table; its menu has **Edit…**, **Call off…**, **Unpublish** and **Delete…**.
+Once its standings are final, it has **Publish standings**.
 
 An admin makes a Rush (`POST /admin/api/rushes` with `name`, 1 to 64
 characters, `starts_at`, Unix seconds or `null` for at once, `ends_at`, and
@@ -127,9 +140,12 @@ another Rush (409, naming it). Once it runs, its start and rules stay and
 its end may move, but not into the past; once it ended, only its name
 changes.
 
+`POST …/<id>/publish` with `{"published": true}` makes its final standings
+public, `false` takes them back (409 before they are final).
+
 ## Tables
 
 | Table | |
 |---|---|
-| `ranked_rushes` | each Rush: name, times, rule set, when it was called off or settled |
+| `ranked_rushes` | each Rush: name, times, rule set, when it was called off, settled or published |
 | `ranked_rush_places` | a settled Rush's standings, first place first |
