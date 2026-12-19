@@ -3929,8 +3929,9 @@ async fn a_local_player_2_plays_with_the_player(pool: PgPool) {
     }
 }
 
-/// A one-on-one set has as many players on both sides: a local player 2 on
-/// each, or on neither. They stay as many while the set goes on.
+/// A set of games that don't play two against one has as many players on both
+/// sides: a local player 2 on each, or on neither. They stay as many while
+/// the set goes on.
 #[sqlx::test]
 async fn a_set_has_as_many_players_on_both_sides(pool: PgPool) {
     let world = World::new(pool);
@@ -4016,9 +4017,230 @@ async fn a_set_has_as_many_players_on_both_sides(pool: PgPool) {
     );
 }
 
+/// Two against one at two computers (docs/profiles.md, "Two against one"): a
+/// player with a local player 2 plays one alone, either way round, once both
+/// games say they play it; the challenge, the accept and the rematch of a
+/// game that doesn't are refused. The two games meet as any two.
+#[sqlx::test]
+async fn a_local_pair_plays_one_alone(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.befriend(&mario, &bowser).await;
+    let pids = proven(&world, &[&mario, &bowser]).await;
+    let mario_id = world.in_menus(&mario).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let post = async |token: &str, path: &str, body: Value| {
+        world
+            .game("POST", &format!("/api/v1/matches{path}"), token, body)
+            .await
+    };
+    let challenge = |opponent: i64| json!({"opponent_id": opponent, "rule_set": 1, "uneven": true});
+    let plays = json!({"uneven": true});
+    let computers = |set: &Value| (set["uneven"].clone(), set["local_players"].clone());
+
+    // A local player 2 plays with Bowser, and Mario alone challenges them.
+    assert_eq!(world.guest(&bowser, true).await.0, StatusCode::OK);
+    assert_refused(
+        &world.challenge(&mario, bowser_id).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    let (status, made) = post(&mario, "", challenge(bowser_id)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        computers(&made),
+        (json!(true), json!({"you": 1, "opponent": 2}))
+    );
+    assert!(made.get("team").is_none(), "{made}");
+    let id = made["id"].as_i64().unwrap();
+    let accept = format!("/{id}/accept");
+    assert_refused(
+        &post(&bowser, &accept, Value::Null).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    let (status, go) = post(&bowser, &accept, plays.clone()).await;
+    assert_eq!((status, &go["stage"]), (StatusCode::OK, &json!("go")));
+    assert_eq!(
+        computers(&go),
+        (json!(true), json!({"you": 2, "opponent": 1}))
+    );
+
+    // Their local player 2 stays while it goes on; the two games meet.
+    assert_refused(
+        &world.guest(&bowser, false).await,
+        StatusCode::CONFLICT,
+        "busy",
+    );
+    for (index, (token, pid)) in [(&bowser, pids[1]), (&mario, pids[0])]
+        .into_iter()
+        .enumerate()
+    {
+        let body = json!({"profile_id": pid, "rules_hash": made["rules_hash"]});
+        let (status, answer) = post(token, &format!("/{id}/ready"), body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["paired"], index == 1, "{index}");
+    }
+    assert_eq!(
+        world.pairings.visible_to(pids[1]),
+        Visible::Only(vec![pids[0]])
+    );
+
+    // Played again, offered by Bowser: Mario's rematch accepts it.
+    world.finished(id).await;
+    let rematch = format!("/{id}/rematch");
+    assert_refused(
+        &post(&bowser, &rematch, Value::Null).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    let (status, offered) = post(&bowser, &rematch, plays.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{offered}");
+    assert_eq!(
+        (&offered["stage"], &offered["uneven"]),
+        (&json!("invited"), &json!(true))
+    );
+    assert_refused(
+        &post(&mario, &rematch, Value::Null).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    let (status, again) = post(&mario, &rematch, plays.clone()).await;
+    assert_eq!(
+        (status, &again["id"], &again["stage"], &again["uneven"]),
+        (StatusCode::OK, &offered["id"], &json!("go"), &json!(true))
+    );
+    world.finished(offered["id"].as_i64().unwrap()).await;
+
+    // Bowser challenges, and his local player 2 goes before the accept: one
+    // against one, which needs nothing new.
+    let (status, made) = post(&bowser, "", challenge(mario_id)).await;
+    assert_eq!(
+        (status, &made["uneven"]),
+        (StatusCode::CREATED, &json!(true))
+    );
+    assert_eq!(world.guest(&bowser, false).await.0, StatusCode::OK);
+    let id = made["id"].as_i64().unwrap();
+    let (status, go) = post(&mario, &format!("/{id}/accept"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{go}");
+    assert_eq!(
+        computers(&go),
+        (json!(false), json!({"you": 1, "opponent": 1}))
+    );
+    world.finished(id).await;
+
+    // The other way round, Mario's game never said it plays two against
+    // one: the accept is refused.
+    let (status, made) = world.challenge(&mario, bowser_id).await;
+    assert_eq!(
+        (status, &made["uneven"]),
+        (StatusCode::CREATED, &json!(false))
+    );
+    assert_eq!(world.guest(&bowser, true).await.0, StatusCode::OK);
+    let id = made["id"].as_i64().unwrap();
+    assert_refused(
+        &post(&bowser, &format!("/{id}/accept"), plays).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+}
+
+/// Two against one at three computers, with a ready check (docs/profiles.md,
+/// "Two against one"): a party of two and one alone, whose games all say
+/// they play it. Their three games meet; a local player 2 who comes in
+/// between calls the ready check off.
+#[sqlx::test]
+async fn a_party_plays_one_alone_in_three_games(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&mario, &bowser).await;
+    let pids = proven(&world, &[&mario, &peach, &bowser]).await;
+    world.party_up(&mario, &peach).await;
+    let mario_id = world.in_menus(&mario).await;
+    let peach_id = world.in_menus(&peach).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    let challenge = async || {
+        let body =
+            json!({"opponent_id": mario_id, "rule_set": 1, "ready_check": true, "uneven": true});
+        let (status, made) = world.game("POST", "/api/v1/matches", &bowser, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        made
+    };
+    let answer = async |token: &str, id: i64, body: Value| {
+        let path = format!("/api/v1/matches/{id}/ready-check");
+        world.game("POST", &path, token, body).await
+    };
+    let ready = json!({"ready": true, "uneven": true});
+
+    let made = challenge().await;
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(
+        (&made["uneven"], &made["team"]["games"]),
+        (&json!(true), &json!(3))
+    );
+    assert_eq!(
+        computers(&made),
+        [
+            computer(bowser_id, "yours", 1, "ready"),
+            computer(mario_id, "theirs", 1, "waiting"),
+            computer(peach_id, "theirs", 1, "waiting"),
+        ]
+    );
+    // The partner's game must play it too.
+    let (status, waiting) = answer(&mario, id, ready.clone()).await;
+    assert_eq!(
+        (status, &waiting["stage"]),
+        (StatusCode::OK, &json!("invited"))
+    );
+    assert_refused(
+        &answer(&peach, id, json!({"ready": true})).await,
+        StatusCode::CONFLICT,
+        "party_shape",
+    );
+    let (status, went) = answer(&peach, id, ready.clone()).await;
+    assert_eq!(
+        (status, &went["stage"], &went["uneven"]),
+        (StatusCode::OK, &json!("go"), &json!(true))
+    );
+    let game = |pid: i32| json!({"profile_id": pid, "rules_hash": made["rules_hash"]});
+    for (index, (token, pid)) in [(&bowser, pids[2]), (&mario, pids[0]), (&peach, pids[1])]
+        .into_iter()
+        .enumerate()
+    {
+        let (status, answer) = world
+            .send(
+                "POST",
+                &format!("/api/v1/matches/{id}/ready"),
+                token,
+                game(pid),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["paired"], index == 2, "{index}");
+    }
+    let mut others = vec![pids[0], pids[1]];
+    others.sort_unstable();
+    assert_eq!(world.pairings.visible_to(pids[2]), Visible::Only(others));
+    world.finished(id).await;
+
+    // A local player 2 comes to Bowser during the next ready check: two
+    // against two is another set.
+    let made = challenge().await;
+    let id = made["id"].as_i64().unwrap();
+    assert_eq!(world.guest(&bowser, true).await.0, StatusCode::OK);
+    assert_eq!(world.current(&mario).await["match"]["state"], "cancelled");
+    let (status, _) = answer(&mario, id, ready).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 /// A party of two plays no one-on-one set (docs/profiles.md, "Sets of a
-/// party"): its leader plays only another full side, its other member
-/// starts and answers none, and nobody alone plays one with them.
+/// party") while the games don't say they play two against one: its leader
+/// plays only another full side, its other member starts and answers none,
+/// and nobody alone plays one with them.
 #[sqlx::test]
 async fn a_party_of_two_plays_no_one_on_one(pool: PgPool) {
     let world = World::new(pool);
