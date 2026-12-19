@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rush_places other SET place = other.place + 1\n             FROM ranked_rush_places won\n             WHERE won.rush_id = $1 AND won.player_id = $2 AND other.rush_id = won.rush_id\n               AND other.place = won.place AND other.position <> won.position",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7570c9904cfd0b38a0748c8fd43afda2683bed3f6dc9ccd325cba49960f62d1"
+}

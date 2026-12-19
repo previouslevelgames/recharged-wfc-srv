@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_rush_places\n                     (rush_id, position, place, player_id, name, wins, losses, opponents_elo,\n                      last_win_at)\n                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int4",
+        "Float8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "59e26880fa6b8e4367727562b24c878e0890f880e910bf50c512b2f4883ae09d"
+}

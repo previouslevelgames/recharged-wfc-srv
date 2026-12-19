@@ -1,6 +1,7 @@
 //! The Ranked Rushes on the Events page (docs/events.md, "The admin page"):
 //! made, changed, called off and deleted here. Their standings come with
-//! them, as they stand or as they were made final, and are published here.
+//! them, as they stand or as they were made final; who won a tiebreaker is
+//! said here, and they are published here.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -82,6 +83,7 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::Stage(stage) => error(StatusCode::CONFLICT, &format!("it is {}", stage.name())),
         Refusal::Overlaps(name) => error(StatusCode::CONFLICT, &format!("it would overlap {name}")),
         Refusal::Times(why) | Refusal::Rules(why) => error(StatusCode::BAD_REQUEST, why),
+        Refusal::NotShared => error(StatusCode::CONFLICT, "nobody shares that player's place"),
     }
 }
 
@@ -191,6 +193,35 @@ pub async fn cancel(
     match store::cancel(&state.pool, id).await {
         Ok(Ok(())) => {
             info!(target: "admin", %email, id, "Ranked Rush called off");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(refusal)) => refused(refusal),
+        Err(failure) => database(failure),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TiebreakForm {
+    /// A player's id; none takes every tiebreaker back.
+    winner: Option<i64>,
+}
+
+/// `POST /admin/api/rushes/<id>/tiebreak`: `{"winner": 12}` gives that player
+/// the place they share in its final standings alone.
+pub async fn tiebreak(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(form): Json<TiebreakForm>,
+) -> Response {
+    let email = match editor(&state, &jar, &headers) {
+        Ok(email) => email,
+        Err(status) => return denied(status),
+    };
+    match store::tiebreak(&state.pool, id, form.winner).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", %email, id, winner = ?form.winner, "Ranked Rush's tiebreaker decided or taken back");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Err(refusal)) => refused(refusal),
