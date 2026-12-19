@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rushes\n         SET rule_set_id = (SELECT rule_set_id FROM rule_sets WHERE name = 'Competitive')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5aa03663f19a2db63c8ec3efcc6c472c4b17f67cdc436407ad0db2ce39e08b76"
+}

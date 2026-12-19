@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_rushes SET cancelled_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a3fa21ebae904ad7b55ed9103b915217eaf02e5cd13e4069d8eb24647cc675dc"
+}

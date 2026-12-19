@@ -36,7 +36,7 @@ const PAGES: [&str; 12] = [
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
-    "/admin/tournaments",
+    "/admin/events",
     "/admin/database",
     "/admin/logs",
 ];
@@ -508,6 +508,50 @@ async fn only_an_owner_switches_test_sign_in_and_profiles_follow_at_once(pool: P
         .await;
     assert_eq!(status, 200, "{state}");
     assert_eq!(test_sign_in().await, false);
+}
+
+#[sqlx::test]
+async fn only_an_owner_switches_ranked_by_skill_and_it_needs_profiles(pool: PgPool) {
+    const SWITCH: &str = "/admin/api/settings/ranked-by-skill";
+    let (config, google) = fake_google().await;
+    let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
+    let app =
+        recharged_wfc_srv::App::new(pool.clone()).router(Some(config.clone()), Some(profiles));
+    let on = serde_json::json!({ "enabled": true });
+
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.put_json(SWITCH, on.clone()).await.0, 403);
+
+    // Off until an owner switches it on.
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let state = &data["content"]["ranked_by_skill"];
+    assert_eq!(state["enabled"], false, "{body}");
+    assert_eq!(state["switch"], serde_json::Value::Null, "{body}");
+
+    let (status, state) = owner.put_json(SWITCH, on).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["switch"]["changed_by"], "owner@example.com");
+    let kept: bool =
+        sqlx::query_scalar("SELECT enabled FROM switches WHERE name = 'ranked_by_skill'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(kept);
+
+    // Without profiles there is nothing to switch.
+    let bare = recharged_wfc_srv::App::new(pool).router(Some(config), None);
+    let mut owner = Browser::new(bare);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(data["content"]["ranked_by_skill"].is_null(), "{body}");
+    let on = serde_json::json!({ "enabled": true });
+    assert_eq!(owner.put_json(SWITCH, on).await.0, 404);
 }
 
 #[sqlx::test]
@@ -1021,6 +1065,144 @@ async fn an_admin_schedules_a_tournament(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_admin_runs_a_ranked_rush_on_the_events_page(pool: PgPool) {
+    let (config, google) = fake_google().await;
+    let mut admin = Browser::new(recharged_wfc_srv::App::new(pool).router(Some(config), None));
+    sign_in(&mut admin, &google, "second@example.com").await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let rush = |name: &str, starts: i64, ends: i64| {
+        Some(serde_json::json!({ "name": name, "starts_at": starts, "ends_at": ends }))
+    };
+
+    let (status, answer) = admin
+        .post_json(
+            "/admin/api/rushes",
+            rush("Weekend Rush", now + 3600, now + 7200),
+        )
+        .await;
+    assert_eq!(status, 201, "{answer}");
+    let id = answer["id"].as_i64().unwrap();
+    // Another over the same hours is refused; one ending before it starts too.
+    let (status, answer) = admin
+        .post_json("/admin/api/rushes", rush("Other", now + 5400, now + 9000))
+        .await;
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"], "it would overlap Weekend Rush");
+    let (status, _) = admin
+        .post_json(
+            "/admin/api/rushes",
+            rush("Backwards", now + 9000, now + 8000),
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    // On the Live tab, beside the tournaments, without standings yet.
+    let (_, _, body) = admin.get("/admin/api/events").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let shown = &data["content"]["rushes"][0];
+    assert_eq!(shown["name"], "Weekend Rush", "{body}");
+    assert_eq!(shown["stage"], "scheduled", "{body}");
+    assert_eq!(shown["standings"], serde_json::json!([]), "{body}");
+    assert_eq!(data["content"]["rush_counts"]["live"], 1, "{body}");
+    assert_eq!(
+        data["content"]["tournaments"],
+        serde_json::json!([]),
+        "{body}"
+    );
+
+    // Called off, it ends; then it goes.
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (_, _, body) = admin.get("/admin/api/events?tab=ended").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(data["content"]["rushes"][0]["stage"], "cancelled", "{body}");
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/delete"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, 404);
+
+    // The old page's address leads to Events.
+    let (status, headers, _) = admin.get("/admin/tournaments").await;
+    assert_eq!(status, 308);
+    assert_eq!(headers[header::LOCATION], "/admin/events");
+}
+
+#[sqlx::test]
+async fn a_ranked_rush_keeps_its_rules_until_it_is_settled(pool: PgPool) {
+    let (rule_set, rules): (i64, String) =
+        sqlx::query_as("SELECT rule_set_id, rules FROM rule_sets WHERE name = 'Competitive'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let rules = |goals: i64| {
+        let mut rules: serde_json::Value = serde_json::from_str(&rules).unwrap();
+        rules["goals"] = goals.into();
+        rules
+    };
+    let (config, google) = fake_google().await;
+    let mut admin =
+        Browser::new(recharged_wfc_srv::App::new(pool.clone()).router(Some(config), None));
+    sign_in(&mut admin, &google, "second@example.com").await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (status, answer) = admin
+        .post_json(
+            "/admin/api/rushes",
+            Some(
+                serde_json::json!({ "name": "Weekend Rush", "starts_at": now + 3600,
+                                     "ends_at": now + 7200, "rule_set_id": rule_set }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 201, "{answer}");
+    let rush = answer["id"].as_i64().unwrap();
+    let (_, _, body) = admin.get("/admin/api/events").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        data["content"]["rushes"][0]["rule_set"], "Competitive",
+        "{body}"
+    );
+
+    // Nobody deletes them; before its start they may change.
+    let set = format!("/admin/api/rules/{rule_set}");
+    let (status, answer) = admin.send_json(Request::delete(&set), None).await;
+    assert_eq!(status, 409, "{answer}");
+    let save = |name: &str, goals| serde_json::json!({ "name": name, "rules": rules(goals) });
+    let (status, answer) = admin.put_json(&set, save("Competitive", 9)).await;
+    assert_eq!(status, 200, "{answer}");
+
+    // Once it began, they stay: a new name is all.
+    sqlx::query("UPDATE ranked_rushes SET starts_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, answer) = admin.put_json(&set, save("Competitive", 8)).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Weekend Rush plays RANKED"),
+        "{answer}"
+    );
+    let (status, answer) = admin.put_json(&set, save("Rush rules", 9)).await;
+    assert_eq!(status, 200, "{answer}");
+
+    // Called off, it plays by nothing.
+    let (status, _) = admin
+        .post_json(&format!("/admin/api/rushes/{rush}/cancel"), None)
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = admin.send_json(Request::delete(&set), None).await;
+    assert_eq!(status, 204);
+}
+
+#[sqlx::test]
 async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
     const TOKEN: &str = "diagnostics-0123456789abcdefghijklmnop";
     let (mut config, _google) = fake_google().await;
@@ -1054,6 +1236,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         "/admin/api/matchmaking",
         "/admin/api/competitive",
         "/admin/api/tournaments",
+        "/admin/api/events",
         "/admin/api/logs",
         "/admin/api/stats",
         timeline.as_str(),
@@ -1114,6 +1297,7 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/maintenance/wipe-leaderboards"),
         ("POST", "/admin/api/maintenance/run"),
         ("PUT", "/admin/api/settings/test-sign-in"),
+        ("PUT", "/admin/api/settings/ranked-by-skill"),
         ("PUT", "/admin/api/settings/mariostrikers-reports"),
         ("POST", "/admin/api/settings/launcher-message"),
         ("DELETE", "/admin/api/settings/launcher-message"),
@@ -1124,6 +1308,8 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("POST", "/admin/api/rules"),
         ("POST", "/admin/api/tournaments"),
         ("POST", "/admin/api/tournaments/1/start"),
+        ("POST", "/admin/api/rushes"),
+        ("POST", "/admin/api/rushes/1/cancel"),
     ] {
         let request = Request::builder()
             .method(method)

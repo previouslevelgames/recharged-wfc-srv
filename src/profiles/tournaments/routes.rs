@@ -76,8 +76,9 @@ fn refused(refusal: Refusal) -> Response {
     }
 }
 
-/// The player of a request that may come without a session.
-async fn maybe_signed_in(
+/// The player of a request that may come without a session (Ranked Rushes'
+/// routes ask the same).
+pub(in crate::profiles) async fn maybe_signed_in(
     state: &ProfilesState,
     headers: &HeaderMap,
 ) -> Result<Option<Player>, Response> {

@@ -25,16 +25,29 @@ use super::{
     parties::{self, Role},
     players::{self, Player},
     rules::{self, RuleSet, Rules},
-    search,
+    rushes, search,
 };
 use crate::pairing::{Pairing, Seat};
 
-/// The rule sets a challenge can pick.
+/// The rule sets a challenge can pick, and the one RANKED plays by: while a
+/// Ranked Rush with rules of its own runs, its rule set is the official one
+/// (docs/events.md, "Rules").
 pub(super) async fn rule_sets(State(state): State<Arc<ProfilesState>>) -> Response {
-    match rules::list(&state.pool).await {
-        Ok(sets) => Json(json!({ "rule_sets": sets })).into_response(),
-        Err(error) => database_error(error),
+    let (mut sets, rush) = match tokio::try_join!(
+        rules::list(&state.pool),
+        rushes::store::running_rule_set(&state.pool)
+    ) {
+        Ok(found) => found,
+        Err(error) => return database_error(error),
+    };
+    if let Some(id) = rush
+        && sets.iter().any(|set| set.id == id)
+    {
+        for set in &mut sets {
+            set.official = set.id == id;
+        }
     }
+    Json(json!({ "rule_sets": sets })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -603,11 +616,7 @@ pub(super) async fn profile_standing(
     let look = discord
         .as_ref()
         .map(|discord| mariostrikers::look(&discord.discord_id))
-        .unwrap_or_else(|| Look {
-            standing: None,
-            known: true,
-            ranked: RankedProfile::Ready,
-        });
+        .unwrap_or_else(Look::nothing);
     let own = match players::wfc_profiles(&state.pool, player.id).await {
         Ok(profiles) => profiles
             .iter()

@@ -3,7 +3,8 @@
 The server runs tournaments: a bracket of single or double elimination (or
 single with an ash bracket) whose sets are the server's own matches ([profiles.md](profiles.md), "Matches").
 Players join and play them from the game (its trophy room); admins make,
-start and decide them on `/admin/tournaments`. The code is in
+start and decide them on the dashboard's Events page (`/admin/events`, see
+[events.md](events.md)). The code is in
 `src/profiles/tournaments/`: `bracket.rs` (the bracket, without the
 database), `store.rs` (the tables) and `routes.rs` (the routes).
 
@@ -131,8 +132,10 @@ from: `{"stadium", "seconds", "home": "you" | "opponent", "you":
 
 ## The admin page
 
-`/admin/tournaments` has four tabs (`GET /admin/api/tournaments?tab=`, with
-`counts`, how many each has):
+The Events page (`/admin/events`) has four tabs (`GET
+/admin/api/tournaments?tab=`, with `counts`, how many each has; `GET
+/admin/api/events?tab=` adds the tab's Ranked Rushes, see
+[events.md](events.md#the-admin-page)):
 
 | Tab | |
 |---|---|

@@ -46,9 +46,110 @@ const EMAIL: &str = "preview@example.com";
 #[ignore = "serves the dashboard until stopped: just preview"]
 async fn preview_the_dashboard(pool: PgPool) {
     seed(&pool).await;
+    seed_rushes(&pool).await;
     seed_api_keys(&pool).await;
     seed_maintenance(&pool).await;
     serve(pool, true).await;
+}
+
+/// Ranked Rushes: one running with its standings, one finished last week
+/// (settled at once) and one next week. Their players
+/// signed in with Discord; each played RANKED against the others.
+async fn seed_rushes(pool: &PgPool) {
+    let names = ["Kiki", "Lumi", "Toadette99", "Rex", "Mona", "Pyro"];
+    let mut profiles = Vec::new();
+    for (n, name) in (1_i64..).zip(names) {
+        let user_id = 7_000_000 + n;
+        crate::accounts::log_in(pool, user_id).await.unwrap();
+        let profile = crate::accounts::profile_login(
+            pool,
+            user_id,
+            &format!("R4QE{n:07}"),
+            Some(name),
+            "10.0.0.9",
+        )
+        .await
+        .unwrap()
+        .profile_id;
+        sqlx::query(
+            "WITH player AS (INSERT INTO players (display_name) VALUES ($1) RETURNING player_id),
+                  account AS (INSERT INTO player_identities (provider, external_id, player_id, username)
+                              SELECT 'discord', $2, player_id, lower($1) FROM player)
+             INSERT INTO player_wfc_profiles (profile_id, player_id) SELECT $3, player_id FROM player",
+        )
+        .bind(name)
+        .bind(format!("90000000000000{n:04}"))
+        .bind(profile)
+        .execute(pool)
+        .await
+        .unwrap();
+        profiles.push(profile);
+    }
+    // (winner, loser, the loser's ELO, hours ago): last week's, then this
+    // Rush's.
+    let played: [(usize, usize, i32, f64); 14] = [
+        (3, 0, 1210, 170.0),
+        (3, 1, 980, 168.0),
+        (2, 3, 1180, 166.0),
+        (0, 1, 990, 40.0),
+        (0, 2, 1105, 36.0),
+        (0, 4, 1020, 30.0),
+        (1, 2, 1100, 28.0),
+        (1, 5, 870, 20.0),
+        (1, 3, 1195, 12.0),
+        (2, 3, 1190, 10.0),
+        (3, 4, 905, 8.0),
+        (4, 5, 860, 6.0),
+        (5, 0, 1240, 3.0),
+        (2, 5, 880, 1.0),
+    ];
+    for (winner, loser, elo, hours) in played {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO online_matches (release, mode, best_of, state, home_mii, away_mii,
+                                         home_captain, away_captain, home_wins, away_wins, winner,
+                                         started_at, ended_at)
+             VALUES ('R4QE', 'ranked', 3, 'finished', $1, $2, 'mario', 'bowser', 2, 1, 'home',
+                     now() - make_interval(hours => 0, secs => $3 * 3600 + 900),
+                     now() - make_interval(secs => $3 * 3600))
+             RETURNING match_id",
+        )
+        .bind(names[winner])
+        .bind(names[loser])
+        .bind(hours)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for (side, profile, elo) in [
+            ("home", profiles[winner], 1150),
+            ("away", profiles[loser], elo),
+        ] {
+            sqlx::query(
+                "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii, opponent_mii,
+                                                 home_captain, away_captain, release, rules, reason,
+                                                 elo, elo_at)
+                 VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE', 0, 'decided', $4, now())",
+            )
+            .bind(id)
+            .bind(side)
+            .bind(profile)
+            .bind(elo)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query(
+        "INSERT INTO ranked_rushes (name, starts_at, ends_at) VALUES
+             ('December Rush', now() - interval '8 days', now() - interval '6 days'),
+             ('Weekend Rush', now() - interval '2 days', now() + interval '1 day 3 hours'),
+             ('New Year Rush', now() + interval '14 days', now() + interval '16 days')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    crate::profiles::rushes::store::settle_due(pool)
+        .await
+        .unwrap();
 }
 
 /// Two daily maintenance runs, one with a failed task, an owner's run, and

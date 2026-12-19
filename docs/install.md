@@ -332,7 +332,10 @@ show on their Play page ([profiles.md](profiles.md#launcher-message)), until
 the time in **Show until** (in your browser's time zone) or until you remove
 it; a new post replaces it. **Test sign-in** switches
 sign-in with a name alone on or off ([profiles.md](profiles.md)) and wins over
-`PROFILES_TEST_SIGN_IN`. The message and test sign-in need profiles.
+`PROFILES_TEST_SIGN_IN`. **RANKED by skill** switches on (and off again)
+matching RANKED players by their ELO
+([profiles.md](profiles.md#ranked-by-skill)). The message and the two
+switches need profiles.
 **mariostrikers.gg reports** switches RANKED results to mariostrikers.gg on or
 off, for the matches that end from then on, and shows the latest reports and
 how the site answered ([reports.md](reports.md#mariostrikersgg)): every report

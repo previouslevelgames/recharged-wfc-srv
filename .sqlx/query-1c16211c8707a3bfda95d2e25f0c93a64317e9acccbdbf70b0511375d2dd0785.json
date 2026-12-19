@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_matches (release, mode, best_of, home_mii, away_mii, home_captain,\n                                         away_captain, started_at)\n             VALUES ('R4QE', 'ranked', 3, 'A', 'B', 'mario', 'bowser', now() - interval '2 hours')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1c16211c8707a3bfda95d2e25f0c93a64317e9acccbdbf70b0511375d2dd0785"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account.external_id AS \"discord?\"\n           FROM online_match_sides s\n           LEFT JOIN player_wfc_profiles bound ON bound.profile_id = s.profile_id\n           LEFT JOIN player_identities account\n             ON account.player_id = bound.player_id AND account.provider = 'discord'\n           WHERE s.match_id = $1 AND s.side = $2 AND s.elo_at IS NULL\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "discord?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "player_identities",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8c412713576d4f6a230627eba9225e087dfd512e37326de9bc0189bceda30da8"
+}

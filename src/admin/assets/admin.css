@@ -1354,6 +1354,13 @@ code.fields {
 }
 
 /* The new tournament's card, folded to its head. */
+/* A new event's fields, spaced as the editor's own rows (its note close
+   under the last). */
+.event-fields {
+  display: grid;
+  gap: 16px;
+}
+
 .new-tournament > summary {
   cursor: pointer;
   list-style: none;

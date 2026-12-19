@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT elo, elo_at FROM online_match_sides WHERE match_id = $1 ORDER BY side DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "elo",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "elo"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "elo_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "online_match_sides",
+            "name": "elo_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "0509e201f3c529cef97e3bae3716887d0d37a26c2761182293c2e9b3d3652f47"
+}

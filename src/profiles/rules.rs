@@ -179,6 +179,13 @@ impl Rules {
             .collect()
     }
 
+    /// What a Recharged game says it plays RANKED by with these rules (`RR`,
+    /// docs/profiles.md, "Official RANKED rules"), and a match's sides keep
+    /// (`online_match_sides.rules`).
+    pub fn ranked_key(&self) -> i64 {
+        ranked_key(&self.hash())
+    }
+
     /// Rules read back from the database: checked when they were saved.
     pub fn from_json(json: &str) -> Result<Self, String> {
         serde_json::from_str::<Self>(json)
@@ -323,6 +330,16 @@ pub async fn delete(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
     Ok(deleted == 1)
 }
 
+/// The first 31 bits of a rules' `hash`, at least 1 (0 is the game's own
+/// rules), as the game reckons them.
+fn ranked_key(hash: &str) -> i64 {
+    let first = hash
+        .get(..8)
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+        .unwrap_or(0);
+    i64::from((first >> 1).max(1))
+}
+
 fn rule_set(id: i64, name: String, json: &str, official: bool) -> Option<RuleSet> {
     match Rules::from_json(json) {
         Ok(rules) => Some(RuleSet {
@@ -361,6 +378,19 @@ mod tests {
             player_cheat: "none".into(),
             powerup_cheat: "none".into(),
         }
+    }
+
+    #[test]
+    fn the_ranked_key_is_the_hash_s_first_31_bits() {
+        assert_eq!(
+            ranked_key(&format!("ffffffff{}", "0".repeat(56))),
+            0x7fff_ffff
+        );
+        assert_eq!(
+            ranked_key(&format!("80000001{}", "0".repeat(56))),
+            0x4000_0000
+        );
+        assert_eq!(ranked_key(&format!("00000001{}", "0".repeat(56))), 1);
     }
 
     #[test]

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_match_sides SET elo = $3, elo_at = now()\n         WHERE match_id = $1 AND side = $2 AND elo_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "434aff2eefe4cc3cd72539565bf259e76f34202befe7075e39bdf5bcd7f2937f"
+}

@@ -36,11 +36,13 @@ mod page;
 mod players;
 #[cfg(test)]
 mod preview;
+mod rushes;
 mod session;
 mod sets;
 mod settings;
 mod stats;
 mod streams_page;
+mod suspects;
 mod tournaments;
 
 /// What a spectator's Recharged shows over a match it watches.
@@ -101,7 +103,7 @@ const PAGES: [&str; 15] = [
     "/admin/leaderboards",
     "/admin/stats",
     "/admin/competitive",
-    "/admin/tournaments",
+    "/admin/events",
     "/admin/database",
     "/admin/logs",
     "/admin/settings",
@@ -213,6 +215,11 @@ pub(crate) fn router(
     }
     router
         .route("/admin/", get(|| async { Redirect::permanent("/admin") }))
+        // The Events page was Tournaments up to 1.3.36.
+        .route(
+            "/admin/tournaments",
+            get(|| async { Redirect::permanent("/admin/events") }),
+        )
         .route("/admin/login", get(login))
         .route("/admin/callback", get(callback))
         .route("/admin/logout", post(logout))
@@ -235,6 +242,7 @@ pub(crate) fn router(
         .route("/admin/api/stats.csv", get(stats_csv))
         .route("/admin/api/moments.csv", get(moments_csv))
         .route("/admin/api/competitive", get(api_competitive))
+        .route("/admin/api/events", get(api_events))
         .route(
             "/admin/api/tournaments",
             get(api_tournaments).post(tournaments::create),
@@ -284,6 +292,10 @@ pub(crate) fn router(
             "/admin/api/tournaments/{id}/sets/{set}/watch",
             get(watch_set_ticket),
         )
+        .route("/admin/api/rushes", post(rushes::create))
+        .route("/admin/api/rushes/{id}/settings", post(rushes::update))
+        .route("/admin/api/rushes/{id}/cancel", post(rushes::cancel))
+        .route("/admin/api/rushes/{id}/delete", post(rushes::delete))
         .route("/admin/api/logs", get(api_logs))
         .route("/admin/api/logs/{day}", get(log_file))
         .route("/admin/api/desyncs/{match_id}/{game}", get(dossier_text))
@@ -294,6 +306,10 @@ pub(crate) fn router(
         .route("/admin/api/sets/{id}", get(api_set))
         .route("/admin/api/settings", get(api_settings))
         .route("/admin/api/settings/test-sign-in", put(switch_test_sign_in))
+        .route(
+            "/admin/api/settings/ranked-by-skill",
+            put(switch_ranked_by_skill),
+        )
         .route(
             "/admin/api/settings/mariostrikers-reports",
             put(switch_mariostrikers_reports),
@@ -1017,6 +1033,41 @@ async fn api_tournaments(
         .await
 }
 
+/// The Events page's tab: its tournaments and its Ranked Rushes.
+#[derive(Serialize)]
+struct Events {
+    #[serde(flatten)]
+    tournaments: tournaments::Tournaments,
+    #[serde(flatten)]
+    rushes: rushes::Rushes,
+}
+
+async fn api_events(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<tournaments::Query>,
+) -> Response {
+    let streams = state.streams.clone();
+    let live = move |match_id| {
+        streams
+            .as_ref()
+            .is_some_and(|streams| streams.live(match_id))
+    };
+    let pool = &state.pool;
+    let read = async {
+        let (tournaments, rushes) = tokio::try_join!(
+            tournaments::read(pool, &query, live),
+            rushes::read(pool, query.tab()),
+        )?;
+        Ok::<_, sqlx::Error>(Events {
+            tournaments,
+            rushes,
+        })
+    };
+    state.page_data(&jar, &headers, read).await
+}
+
 async fn api_logs(
     State(state): State<Arc<AdminState>>,
     jar: CookieJar,
@@ -1171,6 +1222,26 @@ impl AdminState {
             .ok_or(StatusCode::FORBIDDEN)
     }
 
+    /// The Ranked Rush that began and plays by rule set `id`, by its name,
+    /// when `rules` would change its rules (docs/events.md, "Rules"): its
+    /// matches count by them until its standings are final.
+    async fn rush_keeps_rules(
+        &self,
+        id: i64,
+        rules: &Rules,
+    ) -> Result<Option<String>, sqlx::Error> {
+        // Rules that don't do: the save says what is wrong.
+        let Ok(new) = rules.clone().check() else {
+            return Ok(None);
+        };
+        match rules::get(&self.pool, id).await? {
+            Some(old) if old.hash != new.hash() => {
+                crate::profiles::rushes::store::playing_by(&self.pool, id, true).await
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn save_rule_set(
         &self,
         jar: &CookieJar,
@@ -1183,6 +1254,23 @@ impl AdminState {
             Err(StatusCode::UNAUTHORIZED) => return error(StatusCode::UNAUTHORIZED, "signed out"),
             Err(status) => return status.into_response(),
         };
+        if let Some(id) = id {
+            match self.rush_keeps_rules(id, &form.rules).await {
+                Ok(None) => {}
+                Ok(Some(rush)) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        &format!(
+                            "{rush} plays RANKED by these rules until its standings are final: save the change as a new rule set"
+                        ),
+                    );
+                }
+                Err(failure) => {
+                    warn!(target: "admin", error = %failure, "database error");
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+                }
+            }
+        }
         match rules::save(&self.pool, id, &form.name, form.rules, form.official).await {
             Ok(Ok(saved)) => {
                 info!(target: "admin", email = %editor.email, rule_set = saved.name, official = saved.official, "rule set saved");
@@ -1231,6 +1319,20 @@ async fn delete_rule_set(
         Ok(editor) => editor,
         Err(status) => return status.into_response(),
     };
+    // A Ranked Rush still to be settled plays by it.
+    match crate::profiles::rushes::store::playing_by(&state.pool, id, false).await {
+        Ok(None) => {}
+        Ok(Some(rush)) => {
+            return error(
+                StatusCode::CONFLICT,
+                &format!("{rush} plays RANKED by it until its standings are final"),
+            );
+        }
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     match rules::delete(&state.pool, id).await {
         Ok(true) => {
             info!(target: "admin", email = %editor.email, id, "rule set deleted");
@@ -1741,6 +1843,42 @@ async fn switch_test_sign_in(
             warn!(target: "admin", error = %failure, "database error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
         }
+    }
+}
+
+/// Switches RANKED by skill on or off: the next ranked search lists so
+/// (docs/profiles.md, "RANKED by skill").
+async fn switch_ranked_by_skill(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<SwitchForm>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if state.test_sign_in.is_none() {
+        return error(StatusCode::NOT_FOUND, "this server has no profiles");
+    }
+    let switched = crate::switches::set(
+        &state.pool,
+        crate::switches::RANKED_BY_SKILL,
+        form.enabled,
+        &owner.email,
+    )
+    .await;
+    if let Err(failure) = switched {
+        return tournaments::database(failure);
+    }
+    if form.enabled {
+        info!(target: "admin", email = %owner.email, "RANKED by skill switched on");
+    } else {
+        warn!(target: "admin", email = %owner.email, "RANKED by skill switched off");
+    }
+    match settings::ranked_by_skill(&state.pool).await {
+        Ok(ranked_by_skill) => Json(ranked_by_skill).into_response(),
+        Err(failure) => tournaments::database(failure),
     }
 }
 

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_match_sides (match_id, side, profile_id, series, mii,\n                                                     opponent_mii, home_captain, away_captain,\n                                                     release, left_at, left_how)\n                     VALUES ($1, $2, $3, $1, 'A', 'B', 'mario', 'bowser', 'R4QE',\n                             CASE WHEN $4 THEN now() END, CASE WHEN $4 THEN 'closed' END)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c6af1e86fbc9b909bf7b175b24c52c20328e70c1222defe852cc0e98611f954"
+}

@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.rush_id, r.starts_at, r.ends_at, s.rules AS \"rules?\"\n           FROM ranked_rushes r LEFT JOIN rule_sets s ON s.rule_set_id = r.rule_set_id\n           WHERE r.settled_at IS NULL AND r.cancelled_at IS NULL AND r.ends_at <= now()\n             AND NOT EXISTS (SELECT 1 FROM online_matches m\n                             WHERE m.mode = 'ranked' AND m.state = 'in_progress'\n                               AND m.started_at >= r.starts_at AND m.started_at < r.ends_at)\n           ORDER BY r.ends_at\n           FOR UPDATE OF r SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rush_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "starts_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rules?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_sets",
+            "name": "rules"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "eacd60ad7c87b8f8d580343ec4dc2d7a2b8b2d82b1b73cbf8da1075bbb34c935"
+}

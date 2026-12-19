@@ -768,6 +768,58 @@ does not count. Endings and lengths are each side's own.
 - An end with `abandoned` may come without any game: the session was left
   after the first kickoff.
 
+### RANKED suspects
+
+A RANKED match a player is losing can be made to count for nothing three
+ways, and nothing the server is told proves who did it:
+
+- **a disconnect**: a game it broke off decides nothing (above), so cutting
+  the connection while losing loses nothing (a forfeit from the pause menu
+  still does). Both games see the connection lost, and each says only what
+  its side saw;
+- **a desync**: a game out of sync decides nothing either, and a game
+  changed to touch its own state (its score, its time) goes out of sync with
+  the other;
+- **a dispute**: each game sends its own scores, so a game changed to lie
+  can send any; a game the two reports see otherwise is disputed, and so is
+  its match, which goes nowhere ([mariostrikers.gg](#mariostrikersgg), Ranked
+  Rushes).
+
+So `/admin`'s Competitive page shows, for each player with such a RANKED
+match among their last 20 within 90 days (no co-op set's, no set's game, a
+forfeit's left out: it decides its match), the most marks first:
+
+- the matches a **disconnect** broke off, and how the player stood then:
+  **behind**, **level** or **ahead** in the broken game's score, and when it
+  was level in the series (the games played to the end before it). A break
+  counts so only where the two reports of every game up to it give the same
+  scores, which neither game can make alone (where they don't, the match is
+  disputed). A game alone reported counts as it says: the usual case of a
+  game closed, which sends nothing, so the other's report. Behind in the
+  broken game counts even ahead in the series: the break wins that player
+  the series. With them, how many times the player's login left WFC before
+  the opponent's (`online_match_sides.left_at`: a game closed or cut from
+  the network; a hint only, as a game blocked from its opponent stays
+  logged in), and how many different opponents the matches broken off while
+  behind were against;
+- the matches a **desync** broke off (a game either side saw end in
+  `desync`), behind or ahead at the break as for a disconnect;
+- the **disputed** matches: a game whose two reports give other scores (a
+  game a desync broke off aside: the two games had parted, and each may
+  have seen its own), and how many different opponents they were against.
+  Each side of a dispute claims more for itself, so one dispute tells
+  nothing of who lied; a liar disputes matches against many opponents, each
+  of whom shows the one dispute with them.
+
+Bad luck (a bad connection, a bug that desyncs) breaks off matches won and
+lost alike, and often against the same opponent; escaping losses breaks off
+mostly lost ones, against many. The page marks a player who broke off
+behind 3 times or more, at least twice as often as ahead (*Disconnects
+behind*, *Desyncs behind*), and one who disputed matches against 3
+opponents or more (*Disputes many*). The most marks are the breaks while
+behind and the opponents disputed with. Nothing is penalised: the numbers
+are there to choose a policy from.
+
 ### When a match is over
 
 A game may never send its end: it crashed, its computer lost the network, or it
@@ -800,7 +852,8 @@ set's games, a tournament's too, meet in RANKED as well: see
 [profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
 friend battles, matches against a game without Discord (or a retail one),
 RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
-no more games do not go. It goes as soon as both games sent their end, else
+no more games do not go; the database's view `ranked_results` has the
+matches that do. It goes as soon as both games sent their end, else
 2 minutes after its end, as a late report may still change it, and within 29
 days:
 
@@ -826,12 +879,23 @@ report, the two players' standings are asked again 5, 15 and 45 seconds
 later, within the 100 a minute (see profiles.md, "mariostrikers.gg"), so
 their new ELO shows without waiting for the 5 minutes.
 
+### ELO at the start
+
+The first report of a RANKED match's side (its game's start) keeps the ELO
+its player has on mariostrikers.gg then, from the standings the server keeps
+([profiles.md](profiles.md#mariostrikersgg)), in `online_match_sides.elo`:
+the site rates the match only after it ends, so it is the ELO the match was
+played at, also of a player who hides their statistics there. `elo_at` says
+when it was looked at; `elo` stays `null` for a player without one (no
+Discord, a server without the site's key, the site not answered yet). A Ranked Rush averages the ELO of the
+opponents its players met by it ([events.md](events.md#ranked-rush)).
+
 ## Tables
 
 | Table | |
 |---|---|
 | `online_matches` | one row per match: release, mode, `best_of`, state, each team's Mii and captain, games won, winner, times, the forfeit that decided it |
-| `online_match_sides` | each side a game reported: profile, its game's release, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit, the [live score](#live-score) |
+| `online_match_sides` | each side a game reported: profile, its game's release, `series`, the names and captains it saw, sidekicks, the end's reason, cause and forfeit, the [live score](#live-score), its player's [ELO at the start](#elo-at-the-start) |
 | `online_match_games` | each side's view of each game |
 | `online_match_events` | each report as it came, for the match's timeline |
 | `report_refusals` | the refused reports of each known profile: how many, the last problem and address |

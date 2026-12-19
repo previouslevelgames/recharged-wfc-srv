@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_rushes (name, starts_at, ends_at)\n             VALUES ('Rush', now() - make_interval(secs => $1), now() + make_interval(secs => $2))\n             RETURNING rush_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rush_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "rush_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6923f4cc4086a17583a1a86d036299f9a446c5ca3441aa82c6ac6f1a65075855"
+}

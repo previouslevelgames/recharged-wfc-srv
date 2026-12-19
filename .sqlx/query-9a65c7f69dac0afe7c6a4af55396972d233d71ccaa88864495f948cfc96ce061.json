@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_matches SET mode = 'friends'\n             WHERE match_id = (SELECT max(match_id) FROM online_matches)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9a65c7f69dac0afe7c6a4af55396972d233d71ccaa88864495f948cfc96ce061"
+}

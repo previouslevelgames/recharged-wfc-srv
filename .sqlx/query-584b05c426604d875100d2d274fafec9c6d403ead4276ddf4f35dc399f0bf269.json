@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name FROM ranked_rushes\n         WHERE cancelled_at IS NULL AND rush_id IS DISTINCT FROM $1\n           AND starts_at < $3 AND ends_at > $2\n         ORDER BY starts_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_rushes",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "584b05c426604d875100d2d274fafec9c6d403ead4276ddf4f35dc399f0bf269"
+}

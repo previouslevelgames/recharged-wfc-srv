@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.match_id AS \"match_id!\", r.started_at AS \"started_at!\",\n                  r.ended_at AS \"ended_at!\", r.home_wins AS \"home_wins!\",\n                  r.away_wins AS \"away_wins!\", r.home_discord AS \"home_discord!\",\n                  r.away_discord AS \"away_discord!\"\n           FROM ranked_results r\n           WHERE r.ended_at >= $1\n             AND (r.ended_at < now() - make_interval(secs => $2) OR r.both_ended)\n             AND r.ended_at > now() - make_interval(days => $3)\n             AND NOT EXISTS (SELECT 1 FROM mariostrikers_reports sent\n                             WHERE sent.online_match_id = r.match_id)\n           ORDER BY r.match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "match_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "started_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ended_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "home_wins!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "home_wins"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "away_wins!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "away_wins"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "home_discord!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "home_discord"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "away_discord!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_results",
+            "name": "away_discord"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Float8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "6e0870fc9588238d924f393eda96dffc22a231415d119308f356490ccf2acd7b"
+}

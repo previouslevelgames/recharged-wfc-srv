@@ -213,6 +213,12 @@ async fn receive(
                 debug!(target: "reports", match_id, profile_id = report.profile_id, series = report.series, event, game, "report repeated");
             } else {
                 info!(target: "reports", match_id, profile_id = report.profile_id, series = report.series, side, event, game, state = recorded.state, "report stored");
+                if report.mode == "ranked"
+                    && let Err(error) =
+                        crate::profiles::mariostrikers::note_elo(&state.pool, match_id, side).await
+                {
+                    warn!(target: "reports", match_id, side, %error, "the side's ELO not kept");
+                }
                 if report.mode == "ranked" && recorded.state == "finished" {
                     crate::profiles::mariostrikers::ranked_finished();
                 }
