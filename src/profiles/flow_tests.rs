@@ -247,6 +247,18 @@ impl World {
         .await
     }
 
+    /// [`Self::invite`] of a player who is a friend on Discord, by the
+    /// inviting player's word.
+    async fn invite_discord_friend(&self, token: &str, player_id: i64) -> (StatusCode, Value) {
+        self.game(
+            "POST",
+            "/api/v1/party/invites",
+            token,
+            json!({ "player_id": player_id, "discord_friend": true }),
+        )
+        .await
+    }
+
     /// `token`'s player accepts the party invite of `from`.
     async fn join(&self, token: &str, from: i64) -> (StatusCode, Value) {
         let uri = format!("/api/v1/party/invites/{from}/accept");
@@ -3177,11 +3189,15 @@ async fn blocked_players_reach_nobody(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ids(&asked["requests_sent"]), [mario_id]);
     assert_eq!(lists(&mario).await["requests"], json!([]));
-    assert_refused(
-        &world.invite(&wario, mario_id).await,
-        StatusCode::FORBIDDEN,
-        "not_friends",
-    );
+    // Discord friends or not: no party invite either way.
+    for (from, to) in [(&wario, mario_id), (&mario, wario_id)] {
+        for refused in [
+            world.invite(from, to).await,
+            world.invite_discord_friend(from, to).await,
+        ] {
+            assert_refused(&refused, StatusCode::FORBIDDEN, "not_friends");
+        }
+    }
     keep_mii().await;
     let rematch = format!("/api/v1/matches/{played}/rematch");
     for discord_friend in [false, true] {
@@ -3922,6 +3938,40 @@ async fn invites_reach_friends_in_the_menus(pool: PgPool) {
     );
     world.in_menus(&mario).await;
     assert_eq!(world.join(&peach, mario_id).await.0, StatusCode::OK);
+}
+
+/// Discord friends who aren't friends here invite each other by the inviting
+/// player's word, which the server takes as in a challenge; everything else
+/// of an invite stays as it is for friends (docs/profiles.md, "Parties").
+#[sqlx::test]
+async fn discord_friends_make_a_party(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let mario_id = world.in_menus(&mario).await;
+    let peach_id = world.in_menus(&peach).await;
+
+    assert_refused(
+        &world.invite(&mario, peach_id).await,
+        StatusCode::FORBIDDEN,
+        "not_friends",
+    );
+    world.closed(peach_id).await;
+    assert_refused(
+        &world.invite_discord_friend(&mario, peach_id).await,
+        StatusCode::CONFLICT,
+        "offline",
+    );
+    world.in_menus(&peach).await;
+    let (status, sent) = world.invite_discord_friend(&mario, peach_id).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["invites_sent"][0]["to"]["id"], json!(peach_id));
+
+    // Peach, whose Discord isn't connected, accepts: an invite is enough.
+    let (status, party) = world.join(&peach, mario_id).await;
+    assert_eq!(status, StatusCode::OK, "{party}");
+    assert_eq!(party["leader"], json!(mario_id));
+    assert_eq!(party["members"][1]["friend"], json!(false));
 }
 
 /// A party of two, or a player with a local player 2, is full: nobody

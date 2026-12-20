@@ -484,8 +484,8 @@ set already accepted goes on. While it blocks:
 - Neither challenges the other, nor asks for a rematch, whether they are
   Discord friends or keep a Mii friend; a search for a random opponent never
   pairs them.
-- They can't be friends, so neither invites the other to a party or writes
-  them.
+- They can't be friends, so neither invites the other to a party (Discord
+  friends neither) or writes them.
 - `recent` in `GET /api/v1/players` leaves them out for the player who blocked
   them.
 
@@ -566,7 +566,9 @@ party, invite and local player 2, and the players make them again.
 
 - A player invites a friend (see "Friends") who has Recharged open, whose game
   is in its menus (`game`, see "Activity") and who has no set that is open,
-  goes or plays. Neither player's party may be full.
+  goes or plays. Neither player's party may be full. A Discord friend too, from
+  1.3.42: the server keeps no Discord friends, so as for a challenge it takes
+  the word of the player who invites, `"discord_friend": true` in the invite.
 - An invite waits 60 seconds for its answer; sent again, it waits its whole
   time again. A player has at most 5 invites waiting.
 - The invited player accepts, or declines; the player who invited can take it
@@ -607,7 +609,7 @@ for 2 minutes, or until another party forms, else `null`.
 | Route | |
 |---|---|
 | `GET /api/v1/party` | The player's party. |
-| `POST /api/v1/party/invites` | `{"player_id": <id>}`: invites them, sends the invite again, or accepts theirs. |
+| `POST /api/v1/party/invites` | `{"player_id": <id>}`: invites them, sends the invite again, or accepts theirs. With `"discord_friend": true` (from 1.3.42, older servers ignore it) a Discord friend who isn't a friend here too. |
 | `POST /api/v1/party/invites/<id>/accept` | Accepts the invite of player `<id>`, who leads the party. |
 | `DELETE /api/v1/party/invites/<id>` | Ends the invite between the player and player `<id>`, either way: declines theirs, or takes the player's back. None is no error. |
 | `PUT /api/v1/party/leader` | `{"player_id": <id>}`: the leader makes the other member the leader. |
@@ -621,7 +623,7 @@ A refusal is `{"error": "<a sentence for the player>", "code": "<code>"}`:
 |---|---|---|
 | `yourself` | 400 | An invite to the player themself |
 | `no_player` | 404 | An invite to nobody |
-| `not_friends` | 403 | An invite to a player who isn't a friend |
+| `not_friends` | 403 | An invite to a player who isn't a friend, nor by `discord_friend` a Discord friend, or where one of the two blocked the other |
 | `offline` | 409 | An invite to a player without Recharged open; the accept of an invite from a player who closed it |
 | `busy` | 409 | An invite to a player whose game isn't in its menus, or who has a set that is open, goes or plays; a change of the local player 2 while the player's set is open, goes or plays |
 | `in_party` | 409 | An invite to a player whose party is full; the accept of a player whose own party is full; a party's search for a random opponent; a challenge of the other member of a party instead of its leader (see "Sets of a party") |
