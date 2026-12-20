@@ -375,7 +375,7 @@ impl Steering {
         searcher: Option<i32>,
         sessions: &[(SocketAddr, Session)],
     ) -> Self {
-        match searcher.map(|profile_id| pairings.visible_to(profile_id)) {
+        match searcher.map(|profile_id| pairings.search_visible_to(profile_id)) {
             Some(Visible::Only(others)) => Self::Only {
                 others,
                 // The searcher's own region group, from its heartbeat.
@@ -390,7 +390,7 @@ impl Steering {
                 kept: sessions
                     .iter()
                     .filter_map(|(_, session)| profile(session))
-                    .filter(|&profile_id| pairings.kept(profile_id))
+                    .filter(|&profile_id| pairings.search_kept(profile_id))
                     .collect(),
                 discord: None,
                 rules: None,

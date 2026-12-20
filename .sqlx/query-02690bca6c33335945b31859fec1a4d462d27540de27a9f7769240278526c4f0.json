@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_queue\n         SET offer_id = NULL, notice = $3,\n             avoid_id = coalesce($4, avoid_id),\n             avoid_until = CASE WHEN $4::BIGINT IS NULL THEN avoid_until\n                                ELSE now() + make_interval(secs => $5) END\n         WHERE entry_id = $1 AND offer_id = $2 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "02690bca6c33335945b31859fec1a4d462d27540de27a9f7769240278526c4f0"
+}

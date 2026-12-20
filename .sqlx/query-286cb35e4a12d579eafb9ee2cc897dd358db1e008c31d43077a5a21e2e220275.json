@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_offers SET ended_at = now(), outcome = 'unanswered'\n             WHERE offer_id = $1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "286cb35e4a12d579eafb9ee2cc897dd358db1e008c31d43077a5a21e2e220275"
+}

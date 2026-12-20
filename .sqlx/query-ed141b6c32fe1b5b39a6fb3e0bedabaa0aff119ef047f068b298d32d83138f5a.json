@@ -1,0 +1,97 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.offer_id, o.first_entry, o.second_entry, f.player_id AS first_player,\n                  s.player_id AS second_player,\n                  (o.going_at < now() - make_interval(secs => $1)) AS \"late!\",\n                  EXISTS (SELECT 1 FROM players p\n                          WHERE p.player_id IN (f.player_id, s.player_id)\n                            AND p.activity = 'match' AND p.match_kind = 'ranked'\n                            AND p.heartbeat_at > o.going_at) AS \"played!\",\n                  extract(epoch FROM o.going_at - least(f.joined_at, s.joined_at))::BIGINT\n                      AS \"waited!\"\n           FROM ranked_offers o\n           JOIN ranked_queue f ON f.entry_id = o.first_entry\n           JOIN ranked_queue s ON s.entry_id = o.second_entry\n           WHERE o.ended_at IS NULL AND o.going_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "first_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "first_entry"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "second_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "second_entry"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "first_player",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "second_player",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "late!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "played!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "waited!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ed141b6c32fe1b5b39a6fb3e0bedabaa0aff119ef047f068b298d32d83138f5a"
+}

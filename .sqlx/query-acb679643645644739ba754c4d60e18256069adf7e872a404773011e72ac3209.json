@@ -1,0 +1,106 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.entry_id, extract(epoch FROM q.joined_at)::BIGINT AS \"since!\", q.via, q.notice,\n                  o.offer_id AS \"offer_id?\",\n                  (o.first_entry = q.entry_id) AS \"first?\",\n                  extract(epoch FROM now() - o.offered_at)::BIGINT AS \"offered_secs?\",\n                  extract(epoch FROM now() - o.going_at)::BIGINT AS \"going_secs?\",\n                  (o.first_accepted_at IS NOT NULL) AS \"first_accepted?\",\n                  (o.second_accepted_at IS NOT NULL) AS \"second_accepted?\"\n           FROM ranked_queue q\n           LEFT JOIN ranked_offers o ON o.offer_id = q.offer_id AND o.ended_at IS NULL\n           WHERE q.player_id = $1 AND q.ended_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "since!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "via",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "via"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "notice",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "notice"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "offer_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "first?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "offered_secs?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "going_secs?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "first_accepted?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "second_accepted?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "acb679643645644739ba754c4d60e18256069adf7e872a404773011e72ac3209"
+}

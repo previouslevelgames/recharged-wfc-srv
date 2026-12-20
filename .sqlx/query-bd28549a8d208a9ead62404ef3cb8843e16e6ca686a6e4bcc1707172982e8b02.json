@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_queue SET ended_at = now(), outcome = 'not_arrived'\n                     WHERE entry_id = $1 AND ended_at IS NULL RETURNING player_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "player_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bd28549a8d208a9ead62404ef3cb8843e16e6ca686a6e4bcc1707172982e8b02"
+}

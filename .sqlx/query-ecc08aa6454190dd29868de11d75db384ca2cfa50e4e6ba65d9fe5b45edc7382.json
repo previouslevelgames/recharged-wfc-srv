@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_offers SET going_at = now()\n         WHERE offer_id = $1 AND ended_at IS NULL AND going_at IS NULL\n           AND first_accepted_at IS NOT NULL AND second_accepted_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ecc08aa6454190dd29868de11d75db384ca2cfa50e4e6ba65d9fe5b45edc7382"
+}

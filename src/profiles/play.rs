@@ -26,6 +26,7 @@ use super::{
     miis,
     parties::{self, Role},
     players::{self, Player},
+    ranked_queue::{self, Answered},
     rules::{self, RuleSet, Rules},
     rushes, search,
 };
@@ -284,6 +285,248 @@ pub(super) async fn search_stop(
     }
 }
 
+/// The player's place in the RANKED queue as `GET /api/v1/matches/current`
+/// and the queue's routes answer it.
+struct QueueView {
+    entry: Option<ranked_queue::Entry>,
+    ended: Option<ranked_queue::Ended>,
+    /// How many others wait in the queue, and since when the longest of them
+    /// does: `{"count", "since"}`, or null when nobody waits.
+    waiting: Value,
+    /// An offer to answer or games on their way: the player's Recharged asks
+    /// again soon.
+    busy: bool,
+}
+
+async fn queue_view(state: &ProfilesState, player_id: i64) -> Result<QueueView, sqlx::Error> {
+    let (entry, ended) = ranked_queue::get(&state.pool, player_id).await?;
+    let (count, since) = ranked_queue::waiting(&state.pool, player_id).await?;
+    let busy = entry.as_ref().is_some_and(|entry| entry.state != "waiting");
+    Ok(QueueView {
+        entry,
+        ended,
+        waiting: if count > 0 {
+            json!({ "count": count, "since": since })
+        } else {
+            Value::Null
+        },
+        busy,
+    })
+}
+
+fn queue_answer_body(view: QueueView) -> Response {
+    Json(json!({
+        "ranked_queue": view.entry,
+        "ranked_queue_ended": view.ended,
+        "ranked_waiting": view.waiting,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct QueueJoin {
+    /// The player's game: the first four characters of its id (R4QE).
+    game: String,
+    /// Where they join from: `game` (the default), `launcher`, or `notice`
+    /// (a notice that someone waits).
+    #[serde(default = "game_via")]
+    via: String,
+}
+
+fn game_via() -> String {
+    "game".to_owned()
+}
+
+/// The player joins the RANKED queue (docs/profiles.md, "RANKED queue"), as
+/// for RANKED itself only without a party and, where RANKED needs Discord, a
+/// Discord player with a mariostrikers.gg profile. A search for a random
+/// opponent stops. Already in the queue: their place stays.
+pub(super) async fn queue_join(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(request): Json<QueueJoin>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    if let Some(refusal) = state.refuses_one_on_one(player.id) {
+        return refusal;
+    }
+    if request.game.len() != 4
+        || !request
+            .game
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "game: the first four characters of the game's id",
+        );
+    }
+    if !ranked_queue::via_known(&request.via) {
+        return json_error(StatusCode::BAD_REQUEST, "via: game, launcher or notice");
+    }
+    match matches::current(&state.pool, player.id).await {
+        Ok(Some(found)) if found.is_open() => {
+            return json_error(StatusCode::CONFLICT, "you have a set to play");
+        }
+        Ok(_) => {}
+        Err(error) => return database_error(error),
+    }
+    if state.config.ranked_discord_only() {
+        let discord = match ranked_queue::discord_id(&state.pool, player.id).await {
+            Ok(discord) => discord,
+            Err(error) => return database_error(error),
+        };
+        let Some(discord) = discord else {
+            return coded_error(
+                StatusCode::FORBIDDEN,
+                "ranked_needs_discord",
+                "RANKED needs Discord: sign in with Discord to play it.",
+            );
+        };
+        if mariostrikers::look(&discord).ranked == RankedProfile::Missing {
+            return coded_error(
+                StatusCode::FORBIDDEN,
+                "mariostrikers_profile",
+                "RANKED needs your mariostrikers.gg profile: log in there once.",
+            );
+        }
+    }
+    match search::stop(&state.pool, player.id).await {
+        Ok(Some(match_id)) => state.pairings.end(match_id),
+        Ok(None) => {}
+        Err(error) => return database_error(error),
+    }
+    if let Err(error) =
+        ranked_queue::join(&state.pool, player.id, &request.via, &request.game).await
+    {
+        return database_error(error);
+    }
+    // Somebody waits already: the offer goes out at once.
+    if let Err(response) = state.advance_ranked_queue().await {
+        return response;
+    }
+    match queue_view(&state, player.id).await {
+        Ok(view) => queue_answer_body(view),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct QueueLeave {
+    /// What the player leaves for, as their game says: `cup`, `challenge`,
+    /// `local`, ...
+    #[serde(default, rename = "for")]
+    left_for: Option<String>,
+}
+
+/// The player leaves the RANKED queue; an offer they had ends, and its
+/// other player goes back to waiting.
+pub(super) async fn queue_leave(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Query(request): Query<QueueLeave>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let left_for = request.left_for.filter(|left_for| {
+        (1..=20).contains(&left_for.len())
+            && left_for
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    });
+    match ranked_queue::leave(&state.pool, player.id, "left", left_for.as_deref()).await {
+        Ok(ended) => {
+            state.pairings.end_offers(ended);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct QueueAnswer {
+    accept: bool,
+}
+
+/// The player answers the offer of the RANKED queue: accept, or not now
+/// (which leaves the queue).
+pub(super) async fn queue_answer(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(request): Json<QueueAnswer>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    match ranked_queue::answer(&state.pool, player.id, request.accept).await {
+        Ok(Answered::NoOffer) => {
+            return json_error(StatusCode::CONFLICT, "no offer to answer");
+        }
+        Ok(Answered::Declined { offer_id }) => state.pairings.end_offers(offer_id),
+        Ok(Answered::Accepted { .. }) => {}
+        Err(error) => return database_error(error),
+    }
+    match queue_view(&state, player.id).await {
+        Ok(view) => queue_answer_body(view),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct QueueReady {
+    profile_id: i32,
+}
+
+/// The player's game is online for the offer both accepted: keep it for its
+/// match in RANKED. The port says it again every few seconds, as for a set.
+pub(super) async fn queue_ready(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(request): Json<QueueReady>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let (offer_id, side) = match ranked_queue::going(&state.pool, player.id).await {
+        Ok(Some(going)) => going,
+        Ok(None) => return json_error(StatusCode::CONFLICT, "no offer on its way"),
+        Err(error) => return database_error(error),
+    };
+    let profile = match players::wfc_profiles(&state.pool, player.id).await {
+        Ok(profiles) => profiles
+            .into_iter()
+            .find(|profile| profile.profile_id == request.profile_id),
+        Err(error) => return database_error(error),
+    };
+    let Some(profile) = profile else {
+        return json_error(
+            StatusCode::CONFLICT,
+            "that WFC profile is not yours: prove its login first",
+        );
+    };
+    if state.gpcm.logged_in_from(profile.profile_id).is_none() {
+        return json_error(StatusCode::CONFLICT, "that WFC profile is not online");
+    }
+    let pairing = state
+        .pairings
+        .ranked_ready(offer_id, side, profile.profile_id, &profile.game);
+    tracing::debug!(target: "ranked_queue", player = player.id, offer = offer_id, ?pairing, "ready");
+    Json(json!({ "paired": pairing == Pairing::Paired })).into_response()
+}
+
 pub(super) async fn challenge(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -474,12 +717,24 @@ pub(super) async fn current(
         Ok(found) => found,
         Err(error) => return database_error(error),
     };
+    // Their place in the RANKED queue, and whether others wait there.
+    let queue = match queue_view(&state, player.id).await {
+        Ok(queue) => queue,
+        Err(error) => return database_error(error),
+    };
+    let queue_busy = queue.busy;
     // Their party, which its screens follow closely.
     let (party, lively) = match parties::routes::view(&state, player.id).await {
         Ok(party) => party,
         Err(error) => return database_error(error),
     };
-    let soon = |interval: u32| if lively { interval.min(2) } else { interval };
+    let soon = |interval: u32| {
+        if lively || queue_busy {
+            interval.min(2)
+        } else {
+            interval
+        }
+    };
     match matches::current(&state.pool, player.id).await {
         Ok(Some(found)) => {
             // The lobby follows a set waiting for its players closely.
@@ -493,6 +748,9 @@ pub(super) async fn current(
                     "match": view,
                     "search": searching,
                     "party": party,
+                    "ranked_queue": queue.entry,
+                    "ranked_queue_ended": queue.ended,
+                    "ranked_waiting": queue.waiting,
                     "poll_interval": soon(if searching.is_some() { 2 } else { poll_interval }),
                     "server_time": server_time,
                 }))
@@ -504,6 +762,9 @@ pub(super) async fn current(
             "match": null,
             "search": searching,
             "party": party,
+            "ranked_queue": queue.entry,
+            "ranked_queue_ended": queue.ended,
+            "ranked_waiting": queue.waiting,
             "poll_interval": soon(if searching.is_some() { 2 } else { 5 }),
             "server_time": server_time,
         }))
@@ -1515,7 +1776,19 @@ impl ProfilesState {
         search::advance(&self.pool, &self.busy_profiles(), &self.parties.shapes())
             .await
             .map_err(database_error)?;
-        Ok(())
+        self.advance_ranked_queue().await
+    }
+
+    /// Moves the RANKED queue on (docs/profiles.md, "RANKED queue").
+    async fn advance_ranked_queue(&self) -> Result<(), Response> {
+        ranked_queue::advance(
+            &self.pool,
+            &self.pairings,
+            &self.busy_profiles(),
+            &self.parties.shapes().paired,
+        )
+        .await
+        .map_err(database_error)
     }
 
     /// Calls off the ready checks whose parties changed since they started

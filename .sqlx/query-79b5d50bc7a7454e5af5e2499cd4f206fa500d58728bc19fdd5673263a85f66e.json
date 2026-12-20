@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_queue (player_id, via, game) VALUES ($1, $2, $3)\n         ON CONFLICT (player_id) WHERE ended_at IS NULL DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79b5d50bc7a7454e5af5e2499cd4f206fa500d58728bc19fdd5673263a85f66e"
+}

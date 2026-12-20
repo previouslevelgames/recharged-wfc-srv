@@ -39,6 +39,7 @@ mod names;
 mod parties;
 mod play;
 pub(crate) mod players;
+mod ranked_queue;
 mod ranked_ticket;
 pub(crate) mod rules;
 pub(crate) mod rushes;
@@ -245,6 +246,12 @@ fn router_with(
             "/api/v1/search",
             post(play::search_start).delete(play::search_stop),
         )
+        .route(
+            "/api/v1/ranked/queue",
+            post(play::queue_join).delete(play::queue_leave),
+        )
+        .route("/api/v1/ranked/queue/answer", post(play::queue_answer))
+        .route("/api/v1/ranked/queue/ready", post(play::queue_ready))
         .route("/api/v1/matches/current", get(play::current))
         .route("/api/v1/matches/{id}", get(play::get_match))
         .route("/api/v1/matches/{id}/accept", post(play::accept))

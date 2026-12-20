@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ranked_offers (first_entry, second_entry) VALUES ($1, $2)\n                 RETURNING offer_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "de0455e65cb4a6f786764387431f1baf0594ddbb362b0c31515ef2dc0e4878d2"
+}

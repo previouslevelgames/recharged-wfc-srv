@@ -16,6 +16,12 @@
 //! WFC profile) says it is ready while the first still is, the newer one
 //! takes their seat. The one it replaced stays kept, seeing nobody and seen
 //! by nobody, and is told so each time it says it is ready, until it stops.
+//!
+//! The RANKED queue's offers (docs/profiles.md, "RANKED queue") keep their two
+//! games the same way, apart from the sets: their match is RANKED, rated like
+//! any other, so only the server browser sees them ([`Pairings::search_visible_to`]),
+//! never what treats a set's match as a set's ([`Pairings::kept`],
+//! [`Pairings::set_of`]).
 
 use std::{
     collections::HashMap,
@@ -28,10 +34,12 @@ use serde::Serialize;
 /// How long a game stays ready without saying it again.
 pub const READY_TTL: Duration = Duration::from_secs(30);
 
-/// The ready games of each set, by match.
+/// The ready games of each set, by match, and of each RANKED queue offer.
 #[derive(Default)]
 pub struct Pairings {
     matches: Mutex<HashMap<i64, Set>>,
+    /// The RANKED queue's offers whose two players both accepted, by offer.
+    offers: Mutex<HashMap<i64, Set>>,
 }
 
 /// A player's place in a set: their side (0 the challenger's, 1 the
@@ -191,55 +199,191 @@ impl Pairings {
         let now = Instant::now();
         let mut matches = self.matches.lock().unwrap();
         matches.retain(|_, set| set.live(now));
-        // A profile is kept for one seat at a time.
-        for (&other, set) in matches.iter_mut() {
-            for (side, seats) in set.seats.iter_mut().enumerate() {
-                for (index, games) in seats.iter_mut().enumerate() {
-                    if other == match_id && side == seat.side && index == usize::from(seat.partner)
-                    {
-                        continue;
+        // A game kept for a set takes part in no offer.
+        forget(&mut self.offers.lock().unwrap(), profile_id);
+        ready_in(&mut matches, match_id, seat, games, profile_id, game, now)
+    }
+
+    /// `profile_id`, a game of `game`, is ready for `side` (0 the player who
+    /// waited longer, 1 the other) of the RANKED queue's offer `offer_id`.
+    pub fn ranked_ready(&self, offer_id: i64, side: usize, profile_id: i32, game: &str) -> Pairing {
+        let now = Instant::now();
+        let mut offers = self.offers.lock().unwrap();
+        offers.retain(|_, set| set.live(now));
+        ready_in(
+            &mut offers,
+            offer_id,
+            Seat::leader(side),
+            [1, 1],
+            profile_id,
+            game,
+            now,
+        )
+    }
+
+    /// Which sides of the offer `offer_id` have a game ready now.
+    pub fn ranked_arrived(&self, offer_id: i64) -> [bool; 2] {
+        let now = Instant::now();
+        let offers = self.offers.lock().unwrap();
+        offers.get(&offer_id).map_or([false; 2], |set| {
+            [0, 1].map(|side| {
+                set.seats[side][0]
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.live(now))
+            })
+        })
+    }
+
+    /// How the games of the offer `offer_id` stand.
+    #[cfg(test)]
+    pub fn ranked_pairing(&self, offer_id: i64) -> Pairing {
+        let now = Instant::now();
+        let offers = self.offers.lock().unwrap();
+        offers
+            .get(&offer_id)
+            .map_or(Pairing::Waiting, |set| set.pairing(now))
+    }
+
+    /// The offers `offer_ids` ended: their games are no longer kept.
+    pub fn end_offers(&self, offer_ids: impl IntoIterator<Item = i64>) {
+        let mut offers = self.offers.lock().unwrap();
+        for offer_id in offer_ids {
+            offers.remove(&offer_id);
+        }
+    }
+
+    /// Whom a ranked search by `profile_id` may find: a set's game the set's
+    /// other games, an offer's game the other player's, anybody else every
+    /// game kept for neither.
+    pub fn search_visible_to(&self, profile_id: i32) -> Visible {
+        let now = Instant::now();
+        match visible_in(&self.matches.lock().unwrap(), profile_id, now) {
+            Visible::Everyone => visible_in(&self.offers.lock().unwrap(), profile_id, now),
+            visible => visible,
+        }
+    }
+
+    /// Whether `profile_id`'s game is kept for a set or an offer: nobody
+    /// else's search lists it.
+    pub fn search_kept(&self, profile_id: i32) -> bool {
+        self.search_visible_to(profile_id) != Visible::Everyone
+    }
+}
+
+/// `profile_id` leaves every seat of `sets`.
+fn forget(sets: &mut HashMap<i64, Set>, profile_id: i32) {
+    for set in sets.values_mut() {
+        for games in set.seats.iter_mut().flatten() {
+            if games
+                .ready
+                .as_ref()
+                .is_some_and(|ready| ready.profile_id == profile_id)
+            {
+                games.ready = None;
+            }
+            games
+                .replaced
+                .retain(|ready| ready.profile_id != profile_id);
+        }
+    }
+}
+
+/// [`Pairings::ready`] in `matches`.
+fn ready_in(
+    matches: &mut HashMap<i64, Set>,
+    match_id: i64,
+    seat: Seat,
+    games: [usize; 2],
+    profile_id: i32,
+    game: &str,
+    now: Instant,
+) -> Pairing {
+    // A profile is kept for one seat at a time.
+    for (&other, set) in matches.iter_mut() {
+        for (side, seats) in set.seats.iter_mut().enumerate() {
+            for (index, games) in seats.iter_mut().enumerate() {
+                if other == match_id && side == seat.side && index == usize::from(seat.partner) {
+                    continue;
+                }
+                if games
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.profile_id == profile_id)
+                {
+                    games.ready = None;
+                }
+                games
+                    .replaced
+                    .retain(|ready| ready.profile_id != profile_id);
+            }
+        }
+    }
+    let set = matches.entry(match_id).or_default();
+    set.games = games.map(|count| count.clamp(1, 2));
+    let ready = Ready {
+        profile_id,
+        game: game.to_owned(),
+        at: now,
+    };
+    let games = &mut set.seats[seat.side][usize::from(seat.partner)];
+    games.replaced.retain(|ready| ready.live(now));
+    if let Some(replaced) = games
+        .replaced
+        .iter_mut()
+        .find(|replaced| replaced.profile_id == profile_id)
+    {
+        *replaced = ready;
+        return Pairing::Replaced;
+    }
+    if let Some(current) = games
+        .ready
+        .take()
+        .filter(|current| current.profile_id != profile_id && current.live(now))
+    {
+        games.replaced.push(current);
+    }
+    games.ready = Some(ready);
+    set.pairing(now)
+}
+
+/// Whom a ranked search by `profile_id` may find, by `sets` alone.
+fn visible_in(sets: &HashMap<i64, Set>, profile_id: i32, now: Instant) -> Visible {
+    for set in sets.values() {
+        for (side, seats) in set.seats.iter().enumerate() {
+            for (index, games) in seats.iter().enumerate() {
+                if games
+                    .ready
+                    .as_ref()
+                    .is_some_and(|ready| ready.profile_id == profile_id && ready.live(now))
+                {
+                    // A seat the set no longer counts plays no part.
+                    if index >= set.games[side] || set.pairing(now) != Pairing::Paired {
+                        return Visible::Nobody;
                     }
-                    if games
-                        .ready
-                        .as_ref()
-                        .is_some_and(|ready| ready.profile_id == profile_id)
-                    {
-                        games.ready = None;
-                    }
-                    games
-                        .replaced
-                        .retain(|ready| ready.profile_id != profile_id);
+                    let mut others: Vec<i32> = set
+                        .seats()
+                        .filter_map(|games| games.ready.as_ref())
+                        .map(|ready| ready.profile_id)
+                        .filter(|&other| other != profile_id)
+                        .collect();
+                    others.sort_unstable();
+                    return Visible::Only(others);
+                }
+                if games
+                    .replaced
+                    .iter()
+                    .any(|ready| ready.profile_id == profile_id && ready.live(now))
+                {
+                    return Visible::Nobody;
                 }
             }
         }
-        let set = matches.entry(match_id).or_default();
-        set.games = games.map(|count| count.clamp(1, 2));
-        let ready = Ready {
-            profile_id,
-            game: game.to_owned(),
-            at: now,
-        };
-        let games = &mut set.seats[seat.side][usize::from(seat.partner)];
-        games.replaced.retain(|ready| ready.live(now));
-        if let Some(replaced) = games
-            .replaced
-            .iter_mut()
-            .find(|replaced| replaced.profile_id == profile_id)
-        {
-            *replaced = ready;
-            return Pairing::Replaced;
-        }
-        if let Some(current) = games
-            .ready
-            .take()
-            .filter(|current| current.profile_id != profile_id && current.live(now))
-        {
-            games.replaced.push(current);
-        }
-        games.ready = Some(ready);
-        set.pairing(now)
     }
+    Visible::Everyone
+}
 
+impl Pairings {
     /// [`Self::ready`] in a set between two players.
     #[cfg(test)]
     pub fn ready_one_on_one(
@@ -291,42 +435,9 @@ impl Pairings {
             .map_or(Pairing::Waiting, |set| set.pairing(now))
     }
 
-    /// Whom a ranked search by `profile_id` may find.
+    /// Whom a ranked search by `profile_id` may find, by the sets alone.
     pub fn visible_to(&self, profile_id: i32) -> Visible {
-        let now = Instant::now();
-        let matches = self.matches.lock().unwrap();
-        for set in matches.values() {
-            for (side, seats) in set.seats.iter().enumerate() {
-                for (index, games) in seats.iter().enumerate() {
-                    if games
-                        .ready
-                        .as_ref()
-                        .is_some_and(|ready| ready.profile_id == profile_id && ready.live(now))
-                    {
-                        // A seat the set no longer counts plays no part.
-                        if index >= set.games[side] || set.pairing(now) != Pairing::Paired {
-                            return Visible::Nobody;
-                        }
-                        let mut others: Vec<i32> = set
-                            .seats()
-                            .filter_map(|games| games.ready.as_ref())
-                            .map(|ready| ready.profile_id)
-                            .filter(|&other| other != profile_id)
-                            .collect();
-                        others.sort_unstable();
-                        return Visible::Only(others);
-                    }
-                    if games
-                        .replaced
-                        .iter()
-                        .any(|ready| ready.profile_id == profile_id && ready.live(now))
-                    {
-                        return Visible::Nobody;
-                    }
-                }
-            }
-        }
-        Visible::Everyone
+        visible_in(&self.matches.lock().unwrap(), profile_id, Instant::now())
     }
 
     /// How the games of `match_id` stand, for diagnosing.
@@ -424,6 +535,42 @@ mod tests {
         pairings.end(7);
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
         assert!(!pairings.kept(2));
+    }
+
+    /// The RANKED queue's offers steer the server browser like a set, but
+    /// stay apart from the sets: their match is RANKED.
+    #[test]
+    fn an_offers_games_see_each_other_and_are_no_set() {
+        let pairings = Pairings::default();
+        assert_eq!(pairings.ranked_ready(9, 0, 1, "R4QE"), Pairing::Waiting);
+        assert_eq!(pairings.search_visible_to(1), Visible::Nobody);
+        assert_eq!(pairings.ranked_arrived(9), [true, false]);
+        assert_eq!(pairings.ranked_ready(9, 1, 2, "R4QP"), Pairing::Paired);
+        assert_eq!(pairings.ranked_pairing(9), Pairing::Paired);
+        assert_eq!(pairings.search_visible_to(1), Visible::Only(vec![2]));
+        assert_eq!(pairings.search_visible_to(2), Visible::Only(vec![1]));
+        assert!(pairings.search_kept(1));
+        assert_eq!(pairings.search_visible_to(3), Visible::Everyone);
+        // No set's: its match is rated.
+        assert_eq!(pairings.visible_to(1), Visible::Everyone);
+        assert!(!pairings.kept(1));
+        assert_eq!(pairings.set_of(1), None);
+        pairings.end_offers([9]);
+        assert_eq!(pairings.search_visible_to(1), Visible::Everyone);
+        assert_eq!(pairings.ranked_arrived(9), [false, false]);
+    }
+
+    /// A game kept for a set leaves its offer.
+    #[test]
+    fn a_set_takes_a_game_from_its_offer() {
+        let pairings = Pairings::default();
+        pairings.ranked_ready(9, 0, 1, "R4QE");
+        pairings.ranked_ready(9, 1, 2, "R4QE");
+        pairings.ready_one_on_one(7, 0, 1, "R4QE");
+        assert_eq!(pairings.ranked_pairing(9), Pairing::Waiting);
+        assert_eq!(pairings.ranked_arrived(9), [false, true]);
+        assert_eq!(pairings.search_visible_to(1), Visible::Nobody);
+        assert_eq!(pairings.search_visible_to(2), Visible::Nobody);
     }
 
     #[test]

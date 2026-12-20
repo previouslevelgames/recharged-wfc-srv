@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_queue SET ended_at = now(), outcome = 'played'\n                 WHERE entry_id IN ($1, $2) AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b59694bd174872355cda101a53490237c10d96703b04e70df4a376762e03745"
+}
