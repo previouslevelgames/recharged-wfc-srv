@@ -17,7 +17,7 @@ use tracing::info;
 
 use super::{Invited, Refusal, Role};
 use crate::profiles::{
-    ProfilesState, chat, coded_error, database_error, friends, matches,
+    ProfilesState, blocks, chat, coded_error, database_error, friends, matches,
     players::{self, Activity, Listed, Player},
     search,
 };
@@ -198,13 +198,39 @@ pub(in crate::profiles) struct Whom {
     player_id: i64,
 }
 
+#[derive(Deserialize)]
+pub(in crate::profiles) struct InviteRequest {
+    player_id: i64,
+    /// The inviting player's Discord says the two are friends there, as a
+    /// challenge says it: the server keeps no Discord friends, so it takes
+    /// their word (docs/profiles.md, "Parties").
+    #[serde(default)]
+    discord_friend: bool,
+}
+
+/// Whether `player_id` may invite `to`: friends, or Discord friends by the
+/// player's word unless one of them blocked the other.
+async fn may_invite(
+    pool: &PgPool,
+    player_id: i64,
+    to: i64,
+    discord_friend: bool,
+) -> Result<bool, sqlx::Error> {
+    if chat::may_chat(pool, player_id, to).await? {
+        return Ok(true);
+    }
+    Ok(discord_friend
+        && !blocks::blocks(pool, player_id, to).await?
+        && !blocks::blocks(pool, to, player_id).await?)
+}
+
 /// `POST /api/v1/party/invites`: the player invites a friend who is in the
 /// game's menus, or sends the invite again; when the friend had invited the
 /// player, the player accepts that invite.
 pub(in crate::profiles) async fn invite(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
-    Json(request): Json<Whom>,
+    Json(request): Json<InviteRequest>,
 ) -> Response {
     let player = match player(&state, &headers).await {
         Ok(player) => player,
@@ -229,7 +255,7 @@ pub(in crate::profiles) async fn invite(
         }
         Err(error) => return database_error(error),
     }
-    match chat::may_chat(&state.pool, player.id, to).await {
+    match may_invite(&state.pool, player.id, to, request.discord_friend).await {
         Ok(true) => {}
         Ok(false) => {
             return coded_error(
