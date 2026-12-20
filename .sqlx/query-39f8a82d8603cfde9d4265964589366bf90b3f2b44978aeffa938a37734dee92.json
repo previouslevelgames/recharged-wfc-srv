@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO relay_failures (first_ip, second_ip, failed_at) VALUES ($1, $2, $3)\n         ON CONFLICT (first_ip, second_ip) DO UPDATE SET failed_at = EXCLUDED.failed_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "39f8a82d8603cfde9d4265964589366bf90b3f2b44978aeffa938a37734dee92"
+}

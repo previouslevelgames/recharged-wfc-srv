@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT first_ip, second_ip, failed_at FROM relay_failures\n         WHERE failed_at > now() - make_interval(secs => $1)\n         ORDER BY failed_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first_ip",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "relay_failures",
+            "name": "first_ip"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "second_ip",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "relay_failures",
+            "name": "second_ip"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "failed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "relay_failures",
+            "name": "failed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "50a98b12cdea10d9877190c3ab36c021de36b81d1b232fa443f374c61afb24d8"
+}

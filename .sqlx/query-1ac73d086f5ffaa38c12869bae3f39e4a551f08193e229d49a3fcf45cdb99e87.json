@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT (EXISTS (SELECT 1 FROM friends\n                               WHERE friends.player_id = players.player_id\n                                 AND friends.friend_id = $2)\n                       AND EXISTS (SELECT 1 FROM friends\n                                   WHERE friends.player_id = $2\n                                     AND friends.friend_id = players.player_id))\n                  AND NOT EXISTS (SELECT 1 FROM friend_profiles\n                                  JOIN player_wfc_profiles USING (profile_id)\n                                  WHERE friend_profiles.player_id = players.player_id\n                                    AND player_wfc_profiles.player_id = $2)\n                  OR EXISTS (SELECT 1 FROM blocks\n                             WHERE (blocks.player_id = players.player_id AND blocks.blocked_id = $2)\n                                OR (blocks.player_id = $2 AND blocks.blocked_id = players.player_id))\n                  AS \"refuses!\"\n           FROM players WHERE player_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refuses!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1ac73d086f5ffaa38c12869bae3f39e4a551f08193e229d49a3fcf45cdb99e87"
+}

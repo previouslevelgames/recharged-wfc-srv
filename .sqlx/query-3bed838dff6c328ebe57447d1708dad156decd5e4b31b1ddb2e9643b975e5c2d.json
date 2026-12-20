@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT blocks.blocked_id FROM blocks\n         JOIN players ON players.player_id = blocks.blocked_id\n         WHERE blocks.player_id = $1\n         ORDER BY lower(players.display_name), players.player_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blocked_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "blocks",
+            "name": "blocked_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3bed838dff6c328ebe57447d1708dad156decd5e4b31b1ddb2e9643b975e5c2d"
+}

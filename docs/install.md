@@ -225,9 +225,10 @@ server's address instead, and the server passes every packet of their match on
 to the other game. It takes a pair when one game's router gives it a new port
 per address (its heartbeats and its negotiation come from different ports), or
 when the same two public addresses failed without it in the last 24 hours, so
-the second try works. It needs no other port: the games send to UDP 27901,
-which they already reach. Set the address the games use, exactly: the relay
-only recognises a game by the address its packets to that IP come from.
+the second try works. The server keeps those pairs across restarts
+(`relay_failures`, from 1.3.41). It needs no other port: the games send to UDP
+27901, which they already reach. Set the address the games use, exactly: the
+relay only recognises a game by the address its packets to that IP come from.
 
 On UDP 27901 a game can be relayed to one other game at a time: two relayed
 games would be the same address to it. Two players meet that way, but in a
@@ -239,6 +240,13 @@ relay the pair. Map the range on the host with the same numbers inside the
 container (Unraid: **Relay ports** above; Compose publishes `27910-27925`, or
 `NATNEG_RELAY_PORTS_PUBLISHED`) and forward it on the router. It carries at
 most one relayed pair per port, and `NATNEG_RELAY_MAX` at most.
+
+In such a match every pair must connect, six for four computers, and one that
+fails ends it for all. So from 1.3.41 the relay takes a third kind of pair
+there, with `NATNEG_RELAY_PORTS`: one with a player who failed without it with
+three or more others (public addresses) in the last 24 hours. Only that
+player's pairs: the others in the match play directly, and that player does
+too in a match of two, until the two fail.
 
 A relayed match costs the server its traffic twice, in and out, and the players
 the way through the server, which adds to their lag. The log has one line per

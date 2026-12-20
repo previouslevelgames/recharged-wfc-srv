@@ -3102,6 +3102,180 @@ async fn an_imported_profile_goes_into_the_signed_in_one(pool: PgPool) {
     );
 }
 
+/// A blocked player (docs/profiles.md, "Blocked players") is no friend, and
+/// their friend requests, party invites and challenges don't arrive, a
+/// Discord friend's, a Mii friend's and a rematch too; nor does the player
+/// who blocked them challenge them. Unblocked, they are strangers.
+#[sqlx::test]
+async fn blocked_players_reach_nobody(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &wario).await;
+    let mario_id = world.in_menus(&mario).await;
+    let wario_id = world.in_menus(&wario).await;
+    let wario_pid = world.wfc_login(3, "R4QEbbbbbbb").await;
+    world.prove(&wario, wario_pid).await;
+    let keep_mii = async || {
+        let body = json!({ "profile_id": wario_pid });
+        let (status, _) = world
+            .game("POST", "/api/v1/friends/miis", &mario, body)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    };
+    keep_mii().await;
+    let block = async |token: &str, id: i64| {
+        world
+            .game("POST", "/api/v1/blocks", token, json!({ "player_id": id }))
+            .await
+    };
+    let lists = async |token: &str| {
+        world
+            .game("GET", "/api/v1/players", token, Value::Null)
+            .await
+            .1
+    };
+
+    // A set they played, one that waits for Mario's answer, and an invite.
+    let (_, played) = world.challenge(&wario, mario_id).await;
+    let played = played["id"].as_i64().unwrap();
+    world.finished(played).await;
+    assert_eq!(ids(&lists(&mario).await["recent"]), [wario_id]);
+    let (status, waiting) = world.challenge(&wario, mario_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{waiting}");
+    assert_eq!(world.invite(&wario, mario_id).await.0, StatusCode::OK);
+
+    assert_eq!(block(&mario, mario_id).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(block(&mario, i64::MAX).await.0, StatusCode::NOT_FOUND);
+    let (status, after) = block(&mario, wario_id).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["friends"], json!([]));
+    assert_eq!(ids(&after["blocked"]), [wario_id]);
+    assert_eq!(after["blocked"][0]["blocked"], json!(true));
+    let marios = lists(&mario).await;
+    for list in ["friends", "requests", "recent", "mii_friends"] {
+        assert_eq!(marios[list], json!([]), "{list}");
+    }
+    assert_eq!(marios["blocked"], after["blocked"]);
+    assert_eq!(world.party(&mario).await["invites"], json!([]));
+    assert_eq!(world.current(&wario).await["match"]["state"], "declined");
+
+    // Wario isn't told: Mario is no friend, and takes no challenge.
+    let warios = lists(&wario).await;
+    assert_eq!(warios["friends"], json!([]));
+    assert_eq!(warios["blocked"], json!([]));
+    assert_eq!(warios["recent"][0]["do_not_disturb"], json!(true));
+    assert_eq!(warios["recent"][0]["blocked"], json!(false));
+    let (status, asked) = world
+        .game(
+            "POST",
+            "/api/v1/friends",
+            &wario,
+            json!({ "player_id": mario_id }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&asked["requests_sent"]), [mario_id]);
+    assert_eq!(lists(&mario).await["requests"], json!([]));
+    assert_refused(
+        &world.invite(&wario, mario_id).await,
+        StatusCode::FORBIDDEN,
+        "not_friends",
+    );
+    keep_mii().await;
+    let rematch = format!("/api/v1/matches/{played}/rematch");
+    for discord_friend in [false, true] {
+        let body =
+            |id: i64| json!({"opponent_id": id, "rule_set": 1, "discord_friend": discord_friend});
+        for (from, to, why) in [
+            (&wario, mario_id, "only friends"),
+            (&mario, wario_id, "unblock"),
+        ] {
+            let challenge = world.game("POST", "/api/v1/matches", from, body(to)).await;
+            let again = world.game("POST", &rematch, from, Value::Null).await;
+            for (status, refused) in [challenge, again] {
+                assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+                assert!(
+                    refused["error"].as_str().unwrap().contains(why),
+                    "{refused}"
+                );
+            }
+        }
+    }
+    let (status, _) = world
+        .game(
+            "POST",
+            "/api/v1/friends",
+            &mario,
+            json!({ "player_id": wario_id }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Unblocked: Wario's request shows, and makes them friends again.
+    let (status, after) = world
+        .game(
+            "DELETE",
+            &format!("/api/v1/blocks/{wario_id}"),
+            &mario,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["blocked"], json!([]));
+    assert_eq!(ids(&after["requests"]), [wario_id]);
+    world.befriend(&mario, &wario).await;
+    assert_eq!(
+        world.challenge(&wario, mario_id).await.0,
+        StatusCode::CREATED
+    );
+}
+
+/// Blocking the party's other player ends the party, whoever leads it, but
+/// not while its set goes on; a challenge the player sent them is withdrawn.
+#[sqlx::test]
+async fn a_block_ends_the_party(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let wario = world.sign_in("Wario").await;
+    let wario_id = world.id_of(&wario).await;
+    let block = async |token: &str, id: i64| {
+        world
+            .game("POST", "/api/v1/blocks", token, json!({ "player_id": id }))
+            .await
+    };
+    for (leader, member) in [(&mario, &wario), (&wario, &mario)] {
+        world.befriend(&mario, &wario).await;
+        world.party_up(leader, member).await;
+        let (status, set) = world
+            .game(
+                "POST",
+                "/api/v1/matches",
+                leader,
+                json!({"coop": true, "rule_set": 1}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{set}");
+        assert_refused(
+            &block(&mario, wario_id).await,
+            StatusCode::CONFLICT,
+            "in_set",
+        );
+        world.finished(set["id"].as_i64().unwrap()).await;
+        assert_eq!(block(&mario, wario_id).await.0, StatusCode::OK);
+        assert_eq!(world.party(&mario).await["members"], json!([]));
+        assert_eq!(world.party(&wario).await["members"], json!([]));
+        let uri = format!("/api/v1/blocks/{wario_id}");
+        world.game("DELETE", &uri, &mario, Value::Null).await;
+    }
+
+    world.befriend(&mario, &wario).await;
+    let (status, _) = world.challenge(&mario, wario_id).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(block(&mario, wario_id).await.0, StatusCode::OK);
+    assert_eq!(world.current(&wario).await["match"]["state"], "cancelled");
+}
+
 /// Only friends challenge each other (docs/profiles.md, "Challenges"): the
 /// two keep each other as friends, the challenged keeps a Mii profile of the
 /// challenger's as a Mii friend, or the challenger's Discord says they are
@@ -4463,7 +4637,7 @@ async fn two_parties_play_a_set_of_four_games(pool: PgPool) {
                 "POST",
                 &format!("/api/v1/matches/{id}/ready-to-play"),
                 &peach,
-                json!({"ready": false}),
+                json!({"ready": true}),
             )
             .await,
         StatusCode::FORBIDDEN,
@@ -4550,6 +4724,118 @@ async fn two_parties_play_a_set_of_four_games(pool: PgPool) {
         StatusCode::FORBIDDEN,
         "not_leader",
     );
+}
+
+/// A partner's game stops on its way to the match (docs/profiles.md, "Sets of
+/// a party"): the set needs it, so it waits for Ready to play! again, and the
+/// other games see that and leave their search. Readying stays the leaders'.
+#[sqlx::test]
+async fn a_partners_game_that_stops_sets_the_set_back(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&mario, &bowser).await;
+    let tokens = [&mario, &peach, &bowser, &wario].map(String::as_str);
+    let pids = proven(&world, &tokens).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&bowser, &wario).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    world.in_menus(&wario).await;
+    let (status, made) = world.challenge(&mario, bowser_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_i64().unwrap();
+    let uri = |action: &str| format!("/api/v1/matches/{id}/{action}");
+    let (status, _) = world
+        .game("POST", &uri("accept"), &bowser, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let says = async |token: &str, ready: bool| {
+        world
+            .game(
+                "POST",
+                &uri("ready-to-play"),
+                token,
+                json!({"ready": ready}),
+            )
+            .await
+    };
+    let game_ready = async |player: usize| {
+        let body = json!({"profile_id": pids[player], "rules_hash": made["rules_hash"]});
+        let (status, answer) = world
+            .send("POST", &uri("ready"), tokens[player], body)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["paired"].clone()
+    };
+    let standing = async |token: &str| {
+        let set = world.current(token).await["match"].clone();
+        (
+            set["stage"].clone(),
+            set["you_ready"].clone(),
+            set["opponent_ready"].clone(),
+        )
+    };
+    for player in 0..4 {
+        assert_eq!(game_ready(player).await, player == 3);
+    }
+    assert_eq!(
+        standing(&mario).await,
+        (json!("playing"), json!(true), json!(true))
+    );
+
+    // Wario's game stops with a popup: the set is open again, and his side
+    // is the one that is not ready.
+    let (status, back) = says(&wario, false).await;
+    assert_eq!(
+        (status, &back["stage"], &back["you_ready"]),
+        (StatusCode::OK, &json!("open"), &json!(false))
+    );
+    assert_eq!(
+        standing(&mario).await,
+        (json!("open"), json!(true), json!(false))
+    );
+    assert_eq!(
+        standing(&bowser).await,
+        (json!("open"), json!(false), json!(true))
+    );
+    // Nobody meets in RANKED meanwhile.
+    for (player, &pid) in pids.iter().enumerate().take(3) {
+        assert_eq!(game_ready(player).await, false);
+        assert_eq!(world.pairings.visible_to(pid), Visible::Nobody);
+    }
+
+    // The other games leave it too. Both leaders are ready again, or one is:
+    // a partner's game that says so late changes nothing.
+    for token in [&mario, &peach, &bowser] {
+        assert_eq!(says(token, false).await.0, StatusCode::OK);
+    }
+    assert_eq!(says(&mario, true).await.0, StatusCode::OK);
+    let (status, waits) = says(&peach, false).await;
+    assert_eq!(
+        (status, &waits["stage"], &waits["you_ready"]),
+        (StatusCode::OK, &json!("open"), &json!(true))
+    );
+    assert_refused(
+        &says(&wario, true).await,
+        StatusCode::FORBIDDEN,
+        "not_leader",
+    );
+    let (status, went) = says(&bowser, true).await;
+    assert_eq!((status, &went["stage"]), (StatusCode::OK, &json!("go")));
+    for player in 0..4 {
+        assert_eq!(game_ready(player).await, player == 3);
+    }
+
+    // With a result no partner's game sets it back any more.
+    let report = games([3, 1], [2, 0]);
+    let (status, _) = world.send("POST", &uri("report"), &mario, report).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(says(&wario, false).await.0, StatusCode::CONFLICT);
+    assert_eq!(standing(&mario).await.0, "playing");
 }
 
 /// A party plays a player with a local player 2 (docs/profiles.md, "Sets of

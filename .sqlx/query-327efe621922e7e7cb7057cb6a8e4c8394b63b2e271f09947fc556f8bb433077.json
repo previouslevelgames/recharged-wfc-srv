@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM friend_profiles USING player_wfc_profiles\n         WHERE friend_profiles.player_id = $1\n           AND player_wfc_profiles.profile_id = friend_profiles.profile_id\n           AND player_wfc_profiles.player_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "327efe621922e7e7cb7057cb6a8e4c8394b63b2e271f09947fc556f8bb433077"
+}

@@ -252,12 +252,12 @@ impl Pairings {
         self.ready(match_id, Seat::leader(side), [1, 1], profile_id, game)
     }
 
-    /// The leader of side `side` took back Ready to play! for `match_id`:
-    /// their game is not ready until it says so again.
-    pub fn unready(&self, match_id: i64, side: usize) {
+    /// The player of `seat` took back Ready to play! for `match_id`: their
+    /// game is not ready until it says so again.
+    pub fn unready(&self, match_id: i64, seat: Seat) {
         let mut matches = self.matches.lock().unwrap();
         if let Some(set) = matches.get_mut(&match_id) {
-            set.seats[side][0].ready = None;
+            set.seats[seat.side][usize::from(seat.partner)].ready = None;
             if set
                 .seats
                 .iter()
@@ -361,6 +361,23 @@ impl Pairings {
         }
     }
 
+    /// How many games play the set both `profiles` are ready for, one per
+    /// computer; none: they play no set together.
+    pub fn games_with(&self, profiles: [i32; 2]) -> Option<usize> {
+        let now = Instant::now();
+        let matches = self.matches.lock().unwrap();
+        matches
+            .values()
+            .find(|set| {
+                profiles.iter().all(|&profile_id| {
+                    set.seats()
+                        .filter_map(|games| games.ready.as_ref())
+                        .any(|ready| ready.profile_id == profile_id && ready.live(now))
+                })
+            })
+            .map(|set| set.games.iter().sum())
+    }
+
     /// Whether `profile_id`'s game is kept for a set.
     pub fn kept(&self, profile_id: i32) -> bool {
         self.visible_to(profile_id) != Visible::Everyone
@@ -413,11 +430,11 @@ mod tests {
     fn a_game_taken_back_is_not_ready() {
         let pairings = Pairings::default();
         pairings.ready_one_on_one(7, 0, 1, "R4QE");
-        pairings.unready(7, 0);
+        pairings.unready(7, Seat::leader(0));
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
         assert_eq!(pairings.ready_one_on_one(7, 1, 2, "R4QE"), Pairing::Waiting);
         assert_eq!(pairings.ready_one_on_one(7, 0, 1, "R4QE"), Pairing::Paired);
-        pairings.unready(7, 1);
+        pairings.unready(7, Seat::leader(1));
         assert_eq!(pairings.pairing(7), Pairing::Waiting);
         assert_eq!(pairings.visible_to(1), Visible::Nobody);
     }
@@ -519,7 +536,7 @@ mod tests {
 
         // Bowser takes back Ready to play!: nobody sees anybody, and his
         // partner's game is still the set's.
-        pairings.unready(7, 1);
+        pairings.unready(7, Seat::leader(1));
         assert_eq!(pairings.pairing(7), Pairing::Waiting);
         assert_eq!(pairings.visible_to(4), Visible::Nobody);
         assert_eq!(
@@ -597,5 +614,47 @@ mod tests {
                 .ready
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_partner_taken_back_is_not_ready() {
+        let pairings = Pairings::default();
+        let games = [2, 2];
+        for (seat, profile_id) in [
+            (Seat::leader(0), 1),
+            (Seat::partner(0), 3),
+            (Seat::leader(1), 2),
+            (Seat::partner(1), 4),
+        ] {
+            pairings.ready(7, seat, games, profile_id, "R4QE");
+        }
+        pairings.unready(7, Seat::partner(0));
+        assert_eq!(pairings.pairing(7), Pairing::Waiting);
+        assert_eq!(pairings.visible_to(3), Visible::Everyone);
+        // His leader's game is still the set's.
+        assert_eq!(pairings.visible_to(1), Visible::Nobody);
+        assert_eq!(
+            pairings.ready(7, Seat::partner(0), games, 3, "R4QE"),
+            Pairing::Paired
+        );
+    }
+
+    #[test]
+    fn two_profiles_games_are_those_of_their_set() {
+        let pairings = Pairings::default();
+        pairings.ready_one_on_one(7, 0, 1, "R4QE");
+        assert_eq!(pairings.games_with([1, 2]), None, "Bowser is not ready");
+        pairings.ready_one_on_one(7, 1, 2, "R4QE");
+        assert_eq!(pairings.games_with([1, 2]), Some(2));
+        for (seat, profile_id) in [
+            (Seat::leader(0), 3),
+            (Seat::partner(0), 4),
+            (Seat::leader(1), 5),
+        ] {
+            pairings.ready(8, seat, [2, 1], profile_id, "R4QE");
+        }
+        assert_eq!(pairings.games_with([5, 4]), Some(3));
+        assert_eq!(pairings.games_with([1, 4]), None, "two sets");
+        assert_eq!(pairings.games_with([1, 9]), None);
     }
 }

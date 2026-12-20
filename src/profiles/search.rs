@@ -118,6 +118,7 @@ pub async fn get(pool: &PgPool, player_id: i64) -> Result<Option<Search>, sqlx::
 /// opponent and ends; a player who closed Recharged stops searching; the
 /// others without a challenge waiting ask another player (oldest search
 /// first). Returns the challenges sent.
+/// Nobody the searcher blocked is asked, nor anybody who blocked them.
 /// Nobody busy is asked: in a match or a set, or with a WFC profile in
 /// `busy` (the game's own online matchmaking or match). Of `shapes`, nobody
 /// in a party of two searches or is asked, and a player with a local player
@@ -179,6 +180,10 @@ pub async fn advance(
                AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles
                                WHERE player_wfc_profiles.player_id = players.player_id
                                  AND player_wfc_profiles.profile_id = ANY($4))
+               -- Neither blocked the other.
+               AND NOT EXISTS (SELECT 1 FROM blocks
+                               WHERE (blocks.player_id = $1 AND blocks.blocked_id = players.player_id)
+                                  OR (blocks.player_id = players.player_id AND blocks.blocked_id = $1))
                -- Of the searcher's shape.
                AND NOT (players.player_id = ANY($5))
                AND (players.player_id = ANY($6)) = $7

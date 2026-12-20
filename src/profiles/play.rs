@@ -17,7 +17,9 @@ use time::OffsetDateTime;
 use tracing::info;
 
 use super::{
-    ProfilesState, chat, coded_error, database_error, friends, json_error,
+    ProfilesState,
+    blocks::{self, Blocked},
+    chat, coded_error, database_error, friends, json_error,
     mariostrikers::{self, Look, RankedProfile},
     matches::{self, Game, Match, Refusal, Side},
     mii_sign_in::{ClientAddress, MAX_NAME},
@@ -346,15 +348,16 @@ pub(super) async fn challenge(
         Ok(rule_set) => rule_set,
         Err(response) => return response,
     };
-    // Friends only (docs/profiles.md, "Challenges").
+    // Friends only (docs/profiles.md, "Challenges"), and none of them
+    // blocked the other, whatever Discord says.
+    match refuses_block(&state, player.id, opponent).await {
+        Ok(None) => {}
+        Ok(Some(refusal)) => return refusal,
+        Err(error) => return database_error(error),
+    }
     if !request.discord_friend {
         match players::refuses_challenge(&state.pool, opponent, player.id).await {
-            Ok(true) => {
-                return json_error(
-                    StatusCode::CONFLICT,
-                    "only friends can be challenged: send a friend request",
-                );
-            }
+            Ok(true) => return only_friends(),
             Ok(false) => {}
             Err(error) => return database_error(error),
         }
@@ -376,6 +379,38 @@ pub(super) async fn challenge(
         Ok(Err(refusal)) => refused(refusal),
         Err(error) => database_error(error),
     }
+}
+
+/// The refusal of a stranger's challenge, and of a blocked player's, who
+/// isn't told.
+fn only_friends() -> Response {
+    json_error(
+        StatusCode::CONFLICT,
+        "only friends can be challenged: send a friend request",
+    )
+}
+
+/// The refusal of what a player asks of one they blocked.
+fn unblock_first() -> Response {
+    json_error(
+        StatusCode::CONFLICT,
+        "you have blocked this player: unblock them first",
+    )
+}
+
+/// The answer that refuses `player_id` a set with `opponent`, when one of them
+/// blocked the other (docs/profiles.md, "Blocked players").
+async fn refuses_block(
+    state: &ProfilesState,
+    player_id: i64,
+    opponent: i64,
+) -> Result<Option<Response>, sqlx::Error> {
+    if blocks::blocks(&state.pool, player_id, opponent).await? {
+        return Ok(Some(unblock_first()));
+    }
+    Ok(blocks::blocks(&state.pool, opponent, player_id)
+        .await?
+        .then(only_friends))
 }
 
 /// A co-op set of the player's party (docs/profiles.md, "Co-op against the
@@ -542,6 +577,7 @@ pub(super) async fn players(
                 "friends": lists.friends,
                 "requests": lists.requests,
                 "requests_sent": lists.requests_sent,
+                "blocked": lists.blocked,
                 "mii_friends": mii_friends,
                 "available_count": available_count,
             }))
@@ -777,6 +813,11 @@ pub(super) async fn add_friend(
     if friend == player.id {
         return json_error(StatusCode::BAD_REQUEST, "you can't add yourself");
     }
+    match blocks::blocks(&state.pool, player.id, friend).await {
+        Ok(false) => {}
+        Ok(true) => return unblock_first(),
+        Err(error) => return database_error(error),
+    }
     if let Err(error) = friends::expire(&state.pool).await {
         return database_error(error);
     }
@@ -835,6 +876,101 @@ pub(super) async fn remove_friend(
     };
     if !what.is_empty() {
         info!(target: "profiles", player_id = player.id, friend_id = id, "{what}");
+    }
+    friends_answer(&state, player.id).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct Whom {
+    player_id: i64,
+}
+
+/// The player blocks another (docs/profiles.md, "Blocked players"): what is
+/// between the two ends, and a challenge still waiting is declined or
+/// withdrawn; the answer is the lists.
+pub(super) async fn block(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(request): Json<Whom>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let other = request.player_id;
+    if other == player.id {
+        return json_error(StatusCode::BAD_REQUEST, "you can't block yourself");
+    }
+    match players::player(&state.pool, other).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such player"),
+        Err(error) => return database_error(error),
+    }
+    if let Err(response) = state.sweep().await {
+        return response;
+    }
+    if let Err(refusal) = state.may_part(player.id, other).await {
+        return refusal;
+    }
+    match blocks::block(&state.pool, player.id, other).await {
+        Ok(Blocked::Added) => {
+            info!(target: "profiles", player_id = player.id, blocked_id = other, "player blocked")
+        }
+        Ok(Blocked::Already) => {}
+        Ok(Blocked::ListFull) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                &format!(
+                    "you have blocked {} players already: unblock one first",
+                    blocks::MAX_BLOCKED
+                ),
+            );
+        }
+        Err(error) => return database_error(error),
+    }
+    state.part(player.id, other);
+    if let Err(error) = end_challenges(&state, player.id, other).await {
+        return database_error(error);
+    }
+    friends_answer(&state, player.id).await
+}
+
+/// The challenges between the two still waiting end: `player_id` declines
+/// `other`'s and withdraws their own. One answered meanwhile goes on.
+async fn end_challenges(
+    state: &ProfilesState,
+    player_id: i64,
+    other: i64,
+) -> Result<(), sqlx::Error> {
+    for (id, challenged) in blocks::challenges(&state.pool, player_id, other).await? {
+        let ended = if challenged {
+            matches::answer(&state.pool, id, player_id, false, None, &state.side_of()).await?
+        } else {
+            matches::cancel(&state.pool, id, player_id).await?
+        };
+        if ended.is_ok() {
+            state.pairings.end(id);
+        }
+    }
+    Ok(())
+}
+
+/// The player no longer blocks player `id`; the answer is the lists.
+pub(super) async fn unblock(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    match blocks::unblock(&state.pool, player.id, id).await {
+        Ok(true) => {
+            info!(target: "profiles", player_id = player.id, blocked_id = id, "player unblocked")
+        }
+        Ok(false) => {}
+        Err(error) => return database_error(error),
     }
     friends_answer(&state, player.id).await
 }
@@ -1106,7 +1242,8 @@ pub(super) struct ReadyToPlay {
 
 /// The player presses (or takes back) Ready to play! in the launcher. Once
 /// both are, the set's stage is `go` and both launchers start their games.
-/// A partner has none: their leader's counts for their side.
+/// A partner has none: their leader's counts for their side, and they only
+/// take it back, when their game stopped.
 pub(super) async fn ready_to_play(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -1122,13 +1259,14 @@ pub(super) async fn ready_to_play(
     }
     match matches::ready_to_play(&state.pool, id, player.id, request.ready).await {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = id, player_id = player.id, ready = request.ready, stage = found.stage(), "ready to play");
+            let partner = found.is_partner(player.id);
+            info!(target: "profiles", match_id = id, player_id = player.id, partner, ready = request.ready, stage = found.stage(), "ready to play");
             // Taken back: the player's game, which may have said it is ready
             // a moment ago, must not pair the set with the opponent's.
             if !request.ready
-                && let Some(side) = found.side(player.id)
+                && let Some(side) = found.member_side(player.id)
             {
-                state.pairings.unready(id, side);
+                state.pairings.unready(id, Seat { side, partner });
             }
             state.respond(StatusCode::OK, &found, &player).await
         }
@@ -1161,7 +1299,15 @@ pub(super) async fn rematch(
             Ok(_) => return coop_party_shape(),
             Err(refusal) => return refusal,
         },
-        Ok(_) => false,
+        // Nobody plays again with a player one of them blocked since.
+        Ok(Some(found)) => {
+            match refuses_block(&state, player.id, found.opponent(player.id)).await {
+                Ok(None) => false,
+                Ok(Some(refusal)) => return refusal,
+                Err(error) => return database_error(error),
+            }
+        }
+        Ok(None) => false,
         Err(error) => return database_error(error),
     };
     if let Err(response) = state.sweep().await {

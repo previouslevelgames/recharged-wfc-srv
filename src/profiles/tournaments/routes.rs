@@ -16,9 +16,12 @@ use serde_json::{Value, json};
 use tracing::info;
 
 use super::store::{self, Refusal, Set, Tournament};
-use crate::profiles::{
-    ProfilesState, bearer, database_error, json_error,
-    players::{self, Player},
+use crate::{
+    pairing::Seat,
+    profiles::{
+        ProfilesState, bearer, database_error, json_error,
+        players::{self, Player},
+    },
 };
 
 /// How soon the page should ask again while it is open.
@@ -377,7 +380,7 @@ pub(in crate::profiles) async fn ready(
             if !request.ready
                 && let Some(side) = found.side(player.id)
             {
-                state.pairings.unready(found.id, side);
+                state.pairings.unready(found.id, Seat::leader(side));
             }
             match state.view(&found, &player).await {
                 Ok(view) => Json(json!({ "match": view })).into_response(),

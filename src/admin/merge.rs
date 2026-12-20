@@ -261,10 +261,10 @@ pub async fn plan(
 
 /// Merges `from` into `into`, all at once: their WFC profiles, sets and
 /// reports, tournaments (but one both were in, where `from` is a deleted
-/// player's place), chats, friends and Mii friends, sessions (their launchers stay
-/// signed in, as `into`), and the accounts `into` has none of; the sets
-/// between the two go, `from`'s search ends, and `from` is gone. Err: why not
-/// (as [`plan`]).
+/// player's place), chats, friends and Mii friends, blocked players, sessions
+/// (their launchers stay signed in, as `into`), and the accounts `into` has
+/// none of; the sets between the two go, `from`'s search ends, and `from` is
+/// gone. Err: why not (as [`plan`]).
 pub async fn merge(
     pool: &PgPool,
     from: i64,
@@ -404,6 +404,34 @@ pub async fn merge(
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
+        "INSERT INTO blocks (player_id, blocked_id)
+         SELECT $2, blocked_id FROM blocks WHERE player_id = $1 AND blocked_id <> $2
+         ON CONFLICT DO NOTHING",
+        from,
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO blocks (player_id, blocked_id)
+         SELECT player_id, $2 FROM blocks WHERE blocked_id = $1 AND player_id <> $2
+         ON CONFLICT DO NOTHING",
+        from,
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
+    // A friend of one blocked by the other, or the other way: no friend.
+    sqlx::query!(
+        "DELETE FROM friends USING blocks
+         WHERE (friends.player_id = $1 OR friends.friend_id = $1)
+           AND ((blocks.player_id = friends.player_id AND blocks.blocked_id = friends.friend_id)
+                OR (blocks.player_id = friends.friend_id AND blocks.blocked_id = friends.player_id))",
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
         "INSERT INTO friend_profiles (player_id, profile_id)
          SELECT $2, profile_id FROM friend_profiles WHERE player_id = $1
          ON CONFLICT DO NOTHING",
@@ -479,10 +507,11 @@ mod tests {
 
     #[sqlx::test]
     async fn a_player_merges_into_another_with_all_theirs(pool: PgPool) {
-        // Birnen (1, Discord) and Birnen's Mii player (2), and Kiki (3).
+        // Birnen (1, Discord) and Birnen's Mii player (2), Kiki (3), and Wario
+        // (4), a friend of one and blocked by the other.
         run(
             &pool,
-            "INSERT INTO players (display_name) VALUES ('Birnen'), ('Birnen Mii'), ('Kiki')",
+            "INSERT INTO players (display_name) VALUES ('Birnen'), ('Birnen Mii'), ('Kiki'), ('Wario')",
         )
         .await;
         let us = profile(&pool, 1, "R4QEaaaaaaa").await;
@@ -498,7 +527,8 @@ mod tests {
                  ('test', 'finished', 2, 3, 'x', '{{}}', 'h', 2, NULL),
                  ('test', 'finished', 1, 2, 'x', '{{}}', 'h', 1, NULL),
                  ('test', 'finished', 3, 2, 'x', '{{}}', 'h', 3, 2);
-             INSERT INTO friends (player_id, friend_id) VALUES (2, 3), (3, 2), (2, 1);
+             INSERT INTO friends (player_id, friend_id) VALUES (2, 3), (3, 2), (2, 1), (1, 4), (4, 1);
+             INSERT INTO blocks (player_id, blocked_id) VALUES (2, 4), (4, 2), (2, 1);
              INSERT INTO chat_messages (sender, recipient, body) VALUES (2, 3, 'hi'), (1, 2, 'me');
              INSERT INTO player_sessions (token_hash, player_id, expires_at)
                  VALUES (decode(repeat('ab', 32), 'hex'), 2, now() + interval '1 day');"
@@ -536,7 +566,15 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        assert_eq!(left, [1, 3]);
+        assert_eq!(left, [1, 3, 4]);
+        assert_eq!(
+            pairs(
+                &pool,
+                "SELECT player_id, blocked_id FROM blocks ORDER BY 1, 2"
+            )
+            .await,
+            [(1, 4), (4, 1)]
+        );
         assert_eq!(
             pairs(
                 &pool,

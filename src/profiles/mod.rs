@@ -20,6 +20,7 @@
 //! other in RANKED ([`crate::pairing`]). Two friends play 2v2 as a party, or
 //! a player with a local player 2 ([`parties`]).
 
+mod blocks;
 mod chat;
 mod config;
 pub(crate) mod countries;
@@ -300,6 +301,8 @@ fn router_with(
             "/api/v1/friends/miis/{profile_id}",
             delete(play::remove_mii_friend),
         )
+        .route("/api/v1/blocks", post(play::block))
+        .route("/api/v1/blocks/{id}", delete(play::unblock))
         .route(
             "/api/v1/chat/{id}",
             get(play::chat_messages).post(play::send_chat),
