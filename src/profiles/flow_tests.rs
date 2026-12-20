@@ -35,6 +35,13 @@ struct World {
 
 impl World {
     fn new(pool: PgPool) -> Self {
+        Self::with_config(
+            pool,
+            Config::new("http://127.0.0.1:8080", None, true).unwrap(),
+        )
+    }
+
+    fn with_config(pool: PgPool, config: Config) -> Self {
         let gpcm = Arc::new(Gpcm::new(
             pool.clone(),
             Arc::<Tickets>::default(),
@@ -42,7 +49,6 @@ impl World {
         ));
         let pairings = Arc::<Pairings>::default();
         let parties = Arc::<Parties>::default();
-        let config = Config::new("http://127.0.0.1:8080", None, true).unwrap();
         let app = router_with(
             pool.clone(),
             gpcm.clone(),
@@ -6407,6 +6413,64 @@ async fn a_ranked_queue_from_join_to_match(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(outcome, "played");
+}
+
+/// The Discord channel hears when someone starts waiting alone, never who,
+/// and nothing while somebody already waits.
+#[sqlx::test]
+async fn a_ranked_queue_alone_is_posted_to_the_channel(pool: PgPool) {
+    use axum::{Json, Router, extract::State, routing::post};
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let channel = Router::new()
+        .route(
+            "/api/webhooks/1/secret",
+            post(
+                |State(sent): State<Arc<tokio::sync::mpsc::UnboundedSender<Value>>>,
+                 Json(body): Json<Value>| async move {
+                    sent.send(body).unwrap();
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(Arc::new(sent));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, channel).await.unwrap() });
+    let mut config = Config::new("http://127.0.0.1:8080", None, true).unwrap();
+    config.ranked_queue_webhook = Some(
+        format!("http://{address}/api/webhooks/1/secret")
+            .parse()
+            .unwrap(),
+    );
+    let world = World::with_config(pool, config);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let join = async |token: &str| {
+        world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue",
+                token,
+                json!({"game": "R4QE"}),
+            )
+            .await
+    };
+
+    assert_eq!(join(&mario).await.0, StatusCode::OK);
+    let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["content"], super::queue_posts::TEXT);
+    assert!(!body.to_string().contains("Mario"), "{body}");
+    // Somebody waits: an offer, no post.
+    let (_, offered) = join(&birnen).await;
+    assert_eq!(offered["ranked_queue"]["state"], "offered", "{offered}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), received.recv())
+            .await
+            .is_err()
+    );
 }
 
 /// Opponents who decline, don't answer or never come: the other player goes

@@ -412,7 +412,17 @@ pub(super) async fn queue_join(
         return response;
     }
     match queue_view(&state, player.id).await {
-        Ok(view) => queue_answer_body(view),
+        Ok(view) => {
+            // Alone in the queue: the channel hears that someone waits.
+            let waits = view
+                .entry
+                .as_ref()
+                .is_some_and(|entry| entry.state == "waiting");
+            if waits && view.waiting.is_null() {
+                state.queue_posts.someone_waits(&state.http);
+            }
+            queue_answer_body(view)
+        }
         Err(error) => database_error(error),
     }
 }

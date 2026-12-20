@@ -1450,6 +1450,11 @@ since when the longest of them waits), else `null`: it says somebody waits,
 never who. The answer asks again within 2 seconds while the player has an
 offer.
 
+With `RANKED_QUEUE_WEBHOOK`, a Discord channel's webhook, the channel hears
+when someone starts waiting and nobody else waits: "Someone is waiting for a
+RANKED match. Open Recharged and take it!", never who, at most once in 15
+minutes, without mentions.
+
 Every stay in the queue is kept (`ranked_queue`, with how it ended) and every
 offer (`ranked_offers`: when each player accepted, when the games went, how
 it ended: `played`, `declined`, `unanswered`, `left`, `gone`, `not_met`); the
