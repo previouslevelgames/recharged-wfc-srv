@@ -2,8 +2,9 @@
 //! RANKED match joins it and goes on doing something else: a match against
 //! the computer, a Strikers 101 lesson, the menus, or only the launcher. The
 //! server puts the two who waited longest together in an offer, and both
-//! have [`OFFER_SECS`] to accept. Then their games go to RANKED by
-//! themselves, and the server browser lists each only the other
+//! have [`OFFER_SECS`] to accept. Whoever took a notice that someone waits has
+//! said yes with that: only the one who waited is asked. Then their games go
+//! to RANKED by themselves, and the server browser lists each only the other
 //! ([`Pairings::ranked_ready`]). Their match is rated like any RANKED match.
 //!
 //! When the opponent of an offer declines, doesn't answer, closes Recharged

@@ -409,9 +409,15 @@ pub(super) async fn queue_join(
         Ok(joined) => joined,
         Err(error) => return database_error(error),
     };
-    // Somebody waits already: the offer goes out at once.
+    // Somebody waits already: the offer goes out at once. TAKE IT on a notice
+    // was this player's yes to it: only the one who waited is asked.
     if let Err(response) = state.advance_ranked_queue(true).await {
         return response;
+    }
+    if request.via == "notice"
+        && let Err(error) = ranked_queue::answer(&state.pool, player.id, true).await
+    {
+        return database_error(error);
     }
     match queue_view(&state, player.id).await {
         Ok(mut view) => {

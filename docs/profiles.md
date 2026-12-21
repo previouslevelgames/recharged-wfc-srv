@@ -1408,30 +1408,32 @@ default, `launcher`, or `notice`: a notice that someone waits). As for RANKED,
 only without a party (409 `in_party`) and without a set to play (409); where
 RANKED needs Discord, 403 `ranked_needs_discord` for a player without it and
 403 `mariostrikers_profile` for one the site has no profile for. A search for
-a random opponent stops. Joining again keeps the player's place. A player who
-took a notice after whoever waited had left or found another match waits
-alone: the answer says so (`notice` `already_gone`), and their game or
+a random opponent stops. Joining again keeps the player's place. Joining with
+`notice` (TAKE IT) is the player's yes to the match with whoever waits: their
+side of the offer is accepted at once, and only the other player is still
+asked. When whoever waited has left or found another match by then, the player
+waits alone: the answer says so (`notice` `already_gone`), and their game or
 launcher asks whether they stay, by joining again as `game` or `launcher`, or
-leave. `DELETE
-/api/v1/ranked/queue` leaves it (204); `?for=cup` says what for (the game
-leaves it for the cup, a Striker Challenge or a match of two players at one
-computer, `cup`, `challenge`, `local`), which only the reports read.
+leave. `DELETE /api/v1/ranked/queue` leaves it (204); `?for=cup` says what for
+(the game leaves it for the cup, a Striker Challenge or a match of two players
+at one computer, `cup`, `challenge`, `local`), which only the reports read.
 
 The server puts the two who waited longest together in an offer, at once when
 a second player joins. Nobody is offered whose game is in a match other than
 against the computer or a Strikers 101 lesson (`Recharged-Match` `cpu` or
 `training`; see "Activity"), in the game's own online matchmaking or match,
 with a challenge waiting, nor somebody they blocked or who blocked them. Both
-answer within 30 seconds: `POST /api/v1/ranked/queue/answer` with
-`{"accept": true}` or `false` (not now: the player leaves the queue). Once
-both accepted, their games go to RANKED by themselves and say every few
-seconds that they are online, as a set's do ("Meeting in RANKED"): `POST
-/api/v1/ranked/queue/ready` with `{"profile_id", "met"}` (`met`: the game is
-connected to the opponent's), answered `{"paired", "opponent_profile"}`: the
-opponent's WFC profile once both are ready, `null` before. The two meet in
-RANKED as a set's games do, but their match is RANKED: it counts on the
-boards and goes to mariostrikers.gg as any other. The stay in the queue ends
-(`played`) once a game of theirs plays a RANKED match.
+answer within 30 seconds (a player who took a notice has already): `POST
+/api/v1/ranked/queue/answer` with `{"accept": true}` or `false` (not now: the
+player leaves the queue). Once both accepted, their games go to RANKED by
+themselves and say every few seconds that they are online, as a set's do
+("Meeting in RANKED"): `POST /api/v1/ranked/queue/ready` with
+`{"profile_id", "met"}` (`met`: the game is connected to the opponent's),
+answered `{"paired", "opponent_profile"}`: the opponent's WFC profile once
+both are ready, `null` before. The two meet in RANKED as a set's games do, but
+their match is RANKED: it counts on the boards and goes to mariostrikers.gg as
+any other. The stay in the queue ends (`played`) once a game of theirs plays a
+RANKED match.
 
 When the opponent declines, doesn't answer, closes Recharged, meets somebody
 else in RANKED on the way, or their game doesn't reach the search within 150

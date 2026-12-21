@@ -6752,24 +6752,107 @@ async fn a_ranked_queue_notice_taken_too_late(pool: PgPool) {
     assert_eq!(queue(&peach).await["ranked_waiting"]["count"], 1);
 
     // Peach takes the notice about Birnen first, then Mario.
-    assert_eq!(take(&peach, "notice").await["state"], "offered");
+    let entry = take(&peach, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
     let entry = take(&mario, "notice").await;
     assert_eq!(entry["state"], "waiting", "{entry}");
     assert_eq!(entry["notice"], "already_gone", "{entry}");
-    // Peach doesn't want to: Birnen, told so, meets Mario instead.
+    // Peach leaves after all: Birnen, told so, meets Mario instead. Mario's
+    // TAKE IT came too late for a match, so both are asked.
     world
-        .send(
-            "POST",
-            "/api/v1/ranked/queue/answer",
-            &peach,
-            json!({"accept": false}),
-        )
+        .send("DELETE", "/api/v1/ranked/queue", &peach, Value::Null)
         .await;
     for token in [&birnen, &mario] {
         let current = queue(token).await;
         assert_eq!(current["ranked_queue"]["state"], "offered", "{current}");
         assert!(current["ranked_queue"]["notice"].is_null(), "{current}");
+        assert_eq!(
+            current["ranked_queue"]["offer"]["accepted"], false,
+            "{current}"
+        );
     }
+}
+
+/// TAKE IT on a notice that someone waits is the player's yes to the match:
+/// only the one who waited is asked, and their yes sends both games.
+#[sqlx::test]
+async fn a_ranked_queue_taker_is_asked_nothing_more(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let peach = world.sign_in("Peach").await;
+    let post = async |token: &str, path: &str, body: Value| {
+        let (status, answer) = world.send("POST", path, token, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["ranked_queue"].clone()
+    };
+    let join = async |token: &str, via: &str| {
+        post(
+            token,
+            "/api/v1/ranked/queue",
+            json!({"game": "R4QE", "via": via}),
+        )
+        .await
+    };
+    let queue = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1["ranked_queue"]
+            .clone()
+    };
+
+    // Mario waits, Birnen takes it.
+    join(&mario, "game").await;
+    let entry = join(&birnen, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
+    assert_eq!(entry["offer"]["opponent_accepted"], false);
+    let entry = queue(&mario).await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], false, "{entry}");
+    assert_eq!(entry["offer"]["opponent_accepted"], true);
+    // Mario's yes is the last one needed.
+    let entry = post(
+        &mario,
+        "/api/v1/ranked/queue/answer",
+        json!({"accept": true}),
+    )
+    .await;
+    assert_eq!(entry["state"], "going", "{entry}");
+    assert_eq!(queue(&birnen).await["state"], "going");
+
+    // The next time Mario doesn't want to: Birnen is told, and waits. That
+    // TAKE IT was for the one match: the next offer asks Birnen as well.
+    for token in [&mario, &birnen] {
+        world
+            .send("DELETE", "/api/v1/ranked/queue", token, Value::Null)
+            .await;
+    }
+    join(&mario, "game").await;
+    assert_eq!(join(&birnen, "notice").await["offer"]["accepted"], true);
+    world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &mario,
+            json!({"accept": false}),
+        )
+        .await;
+    let entry = queue(&birnen).await;
+    assert_eq!(entry["state"], "waiting", "{entry}");
+    assert_eq!(entry["notice"], "opponent_gone", "{entry}");
+    join(&peach, "game").await;
+    let entry = queue(&birnen).await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], false, "{entry}");
+
+    // Already in the queue as well (the notice was still up in the launcher):
+    // it answers the offer that is there.
+    let entry = join(&birnen, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
 }
 
 /// Nobody hears of a player waiting whom they would not be put together with.
