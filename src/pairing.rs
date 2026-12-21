@@ -118,6 +118,8 @@ struct Ready {
     /// The release, `R4QE` or `R4QP`.
     game: String,
     at: Instant,
+    /// An offer's: the game is connected to the opponent's.
+    met: bool,
 }
 
 impl Ready {
@@ -205,12 +207,20 @@ impl Pairings {
     }
 
     /// `profile_id`, a game of `game`, is ready for `side` (0 the player who
-    /// waited longer, 1 the other) of the RANKED queue's offer `offer_id`.
-    pub fn ranked_ready(&self, offer_id: i64, side: usize, profile_id: i32, game: &str) -> Pairing {
+    /// waited longer, 1 the other) of the RANKED queue's offer `offer_id`;
+    /// `met`: it is connected to the opponent's.
+    pub fn ranked_ready(
+        &self,
+        offer_id: i64,
+        side: usize,
+        profile_id: i32,
+        game: &str,
+        met: bool,
+    ) -> Pairing {
         let now = Instant::now();
         let mut offers = self.offers.lock().unwrap();
         offers.retain(|_, set| set.live(now));
-        ready_in(
+        let pairing = ready_in(
             &mut offers,
             offer_id,
             Seat::leader(side),
@@ -218,7 +228,36 @@ impl Pairings {
             profile_id,
             game,
             now,
-        )
+        );
+        if let Some(ready) = offers
+            .get_mut(&offer_id)
+            .and_then(|set| set.seats[side][0].ready.as_mut())
+            .filter(|ready| ready.profile_id == profile_id)
+        {
+            ready.met = met;
+        }
+        pairing
+    }
+
+    /// The opponent's game in the offer `offer_id`, for `side`: the only one
+    /// their search finds once both are ready.
+    pub fn ranked_opponent(&self, offer_id: i64, side: usize) -> Option<i32> {
+        let now = Instant::now();
+        let offers = self.offers.lock().unwrap();
+        let ready = offers.get(&offer_id)?.seats[1 - side][0].ready.as_ref()?;
+        ready.live(now).then_some(ready.profile_id)
+    }
+
+    /// Whether the games of the offer `offer_id` met: one of them says it is
+    /// connected to the other. They then choose their teams, up to the match.
+    pub fn ranked_met(&self, offer_id: i64) -> bool {
+        let now = Instant::now();
+        let offers = self.offers.lock().unwrap();
+        offers.get(&offer_id).is_some_and(|set| {
+            set.seats()
+                .filter_map(|games| games.ready.as_ref())
+                .any(|ready| ready.met && ready.live(now))
+        })
     }
 
     /// Which sides of the offer `offer_id` have a game ready now.
@@ -325,6 +364,7 @@ fn ready_in(
         profile_id,
         game: game.to_owned(),
         at: now,
+        met: false,
     };
     let games = &mut set.seats[seat.side][usize::from(seat.partner)];
     games.replaced.retain(|ready| ready.live(now));
@@ -542,10 +582,19 @@ mod tests {
     #[test]
     fn an_offers_games_see_each_other_and_are_no_set() {
         let pairings = Pairings::default();
-        assert_eq!(pairings.ranked_ready(9, 0, 1, "R4QE"), Pairing::Waiting);
+        assert_eq!(
+            pairings.ranked_ready(9, 0, 1, "R4QE", false),
+            Pairing::Waiting
+        );
         assert_eq!(pairings.search_visible_to(1), Visible::Nobody);
         assert_eq!(pairings.ranked_arrived(9), [true, false]);
-        assert_eq!(pairings.ranked_ready(9, 1, 2, "R4QP"), Pairing::Paired);
+        assert_eq!(pairings.ranked_opponent(9, 0), None);
+        assert_eq!(pairings.ranked_opponent(9, 1), Some(1));
+        assert_eq!(
+            pairings.ranked_ready(9, 1, 2, "R4QP", false),
+            Pairing::Paired
+        );
+        assert_eq!(pairings.ranked_opponent(9, 0), Some(2));
         assert_eq!(pairings.ranked_pairing(9), Pairing::Paired);
         assert_eq!(pairings.search_visible_to(1), Visible::Only(vec![2]));
         assert_eq!(pairings.search_visible_to(2), Visible::Only(vec![1]));
@@ -555,7 +604,14 @@ mod tests {
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
         assert!(!pairings.kept(1));
         assert_eq!(pairings.set_of(1), None);
+        // Met as long as one of them says so.
+        assert!(!pairings.ranked_met(9));
+        pairings.ranked_ready(9, 0, 1, "R4QE", true);
+        assert!(pairings.ranked_met(9));
+        pairings.ranked_ready(9, 0, 1, "R4QE", false);
+        assert!(!pairings.ranked_met(9));
         pairings.end_offers([9]);
+        assert_eq!(pairings.ranked_opponent(9, 0), None);
         assert_eq!(pairings.search_visible_to(1), Visible::Everyone);
         assert_eq!(pairings.ranked_arrived(9), [false, false]);
     }
@@ -564,8 +620,8 @@ mod tests {
     #[test]
     fn a_set_takes_a_game_from_its_offer() {
         let pairings = Pairings::default();
-        pairings.ranked_ready(9, 0, 1, "R4QE");
-        pairings.ranked_ready(9, 1, 2, "R4QE");
+        pairings.ranked_ready(9, 0, 1, "R4QE", false);
+        pairings.ranked_ready(9, 1, 2, "R4QE", false);
         pairings.ready_one_on_one(7, 0, 1, "R4QE");
         assert_eq!(pairings.ranked_pairing(9), Pairing::Waiting);
         assert_eq!(pairings.ranked_arrived(9), [false, true]);

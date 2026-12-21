@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_queue SET notice = 'already_gone'\n         WHERE player_id = $1 AND ended_at IS NULL AND offer_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2274a995d516b1884dc2f6a55658b5d6c559c7fbe4a830148f14fd4e48b03931"
+}

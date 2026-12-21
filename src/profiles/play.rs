@@ -290,8 +290,9 @@ pub(super) async fn search_stop(
 struct QueueView {
     entry: Option<ranked_queue::Entry>,
     ended: Option<ranked_queue::Ended>,
-    /// How many others wait in the queue, and since when the longest of them
-    /// does: `{"count", "since"}`, or null when nobody waits.
+    /// How many others wait in the queue whom the player would be put
+    /// together with, and since when the longest of them does: `{"count",
+    /// "since"}`, or null when nobody waits.
     waiting: Value,
     /// An offer to answer or games on their way: the player's Recharged asks
     /// again soon.
@@ -300,7 +301,8 @@ struct QueueView {
 
 async fn queue_view(state: &ProfilesState, player_id: i64) -> Result<QueueView, sqlx::Error> {
     let (entry, ended) = ranked_queue::get(&state.pool, player_id).await?;
-    let (count, since) = ranked_queue::waiting(&state.pool, player_id).await?;
+    let (count, since) =
+        ranked_queue::waiting(&state.pool, player_id, &state.busy_profiles()).await?;
     let busy = entry.as_ref().is_some_and(|entry| entry.state != "waiting");
     Ok(QueueView {
         entry,
@@ -402,24 +404,35 @@ pub(super) async fn queue_join(
         Ok(None) => {}
         Err(error) => return database_error(error),
     }
-    if let Err(error) =
-        ranked_queue::join(&state.pool, player.id, &request.via, &request.game).await
+    let joined = match ranked_queue::join(&state.pool, player.id, &request.via, &request.game).await
     {
-        return database_error(error);
-    }
+        Ok(joined) => joined,
+        Err(error) => return database_error(error),
+    };
     // Somebody waits already: the offer goes out at once.
-    if let Err(response) = state.advance_ranked_queue().await {
+    if let Err(response) = state.advance_ranked_queue(true).await {
         return response;
     }
     match queue_view(&state, player.id).await {
-        Ok(view) => {
-            // Alone in the queue: the channel hears that someone waits.
-            let waits = view
+        Ok(mut view) => {
+            // Alone in the queue. From a notice that someone waits, they are
+            // too late: the player is told, and their game or launcher asks
+            // whether they stay. Else the channel hears that someone waits.
+            let nobody = view.waiting.is_null();
+            if let Some(entry) = view
                 .entry
-                .as_ref()
-                .is_some_and(|entry| entry.state == "waiting");
-            if waits && view.waiting.is_null() {
-                state.queue_posts.someone_waits(&state.http);
+                .as_mut()
+                .filter(|entry| nobody && entry.state == "waiting")
+            {
+                if request.via != "notice" {
+                    state.queue_posts.someone_waits(&state.http);
+                } else if joined {
+                    match ranked_queue::too_late(&state.pool, player.id).await {
+                        Ok(true) => entry.notice = Some("already_gone".to_owned()),
+                        Ok(false) => {}
+                        Err(error) => return database_error(error),
+                    }
+                }
             }
             queue_answer_body(view)
         }
@@ -495,12 +508,44 @@ pub(super) async fn queue_answer(
 }
 
 #[derive(Deserialize)]
+pub(super) struct QueueFailed {
+    why: ranked_queue::Failure,
+}
+
+/// The match of the offer both accepted fell through after the games met,
+/// before it started (docs/profiles.md, "RANKED queue"): both wait again, and
+/// their games ask whether they stay.
+pub(super) async fn queue_failed(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Json(request): Json<QueueFailed>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    match ranked_queue::failed(&state.pool, player.id, request.why).await {
+        Ok(ended) => state.pairings.end_offers(ended),
+        Err(error) => return database_error(error),
+    }
+    match queue_view(&state, player.id).await {
+        Ok(view) => queue_answer_body(view),
+        Err(error) => database_error(error),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct QueueReady {
     profile_id: i32,
+    /// The game is connected to the opponent's: they choose their teams.
+    #[serde(default)]
+    met: bool,
 }
 
 /// The player's game is online for the offer both accepted: keep it for its
 /// match in RANKED. The port says it again every few seconds, as for a set.
+/// Once both are, the answer has the opponent's WFC profile, which their
+/// game's search finds alone.
 pub(super) async fn queue_ready(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -530,11 +575,20 @@ pub(super) async fn queue_ready(
     if state.gpcm.logged_in_from(profile.profile_id).is_none() {
         return json_error(StatusCode::CONFLICT, "that WFC profile is not online");
     }
-    let pairing = state
+    let pairing = state.pairings.ranked_ready(
+        offer_id,
+        side,
+        profile.profile_id,
+        &profile.game,
+        request.met,
+    );
+    tracing::debug!(target: "ranked_queue", player = player.id, offer = offer_id, ?pairing, met = request.met, "ready");
+    let paired = pairing == Pairing::Paired;
+    let opponent = state
         .pairings
-        .ranked_ready(offer_id, side, profile.profile_id, &profile.game);
-    tracing::debug!(target: "ranked_queue", player = player.id, offer = offer_id, ?pairing, "ready");
-    Json(json!({ "paired": pairing == Pairing::Paired })).into_response()
+        .ranked_opponent(offer_id, side)
+        .filter(|_| paired);
+    Json(json!({ "paired": paired, "opponent_profile": opponent })).into_response()
 }
 
 pub(super) async fn challenge(
@@ -1786,16 +1840,18 @@ impl ProfilesState {
         search::advance(&self.pool, &self.busy_profiles(), &self.parties.shapes())
             .await
             .map_err(database_error)?;
-        self.advance_ranked_queue().await
+        self.advance_ranked_queue(false).await
     }
 
-    /// Moves the RANKED queue on (docs/profiles.md, "RANKED queue").
-    async fn advance_ranked_queue(&self) -> Result<(), Response> {
+    /// Moves the RANKED queue on (docs/profiles.md, "RANKED queue"); `wait`:
+    /// after another sweep, not in its place.
+    async fn advance_ranked_queue(&self, wait: bool) -> Result<(), Response> {
         ranked_queue::advance(
             &self.pool,
             &self.pairings,
             &self.busy_profiles(),
             &self.parties.shapes().paired,
+            wait,
         )
         .await
         .map_err(database_error)

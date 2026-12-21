@@ -12,9 +12,10 @@ CREATE TABLE ranked_queue (
     joined_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- The offer the entry has now, if any.
     offer_id   BIGINT,
-    -- Told to the player once: the opponent of an offer was gone, or the two
-    -- games found no connection.
-    notice     TEXT        CHECK (notice IN ('opponent_gone', 'no_connection')),
+    -- What the player is asked about, whether they stay, until they say:
+    -- nobody waited any more, the opponent of an offer was gone, the player
+    -- turned the connection down, or the two games found or kept none.
+    notice     TEXT        CHECK (notice IN ('already_gone', 'opponent_gone', 'turned_down', 'no_connection')),
     -- An opponent not to be offered again soon, after an offer that failed.
     avoid_id    BIGINT     REFERENCES players ON DELETE SET NULL,
     avoid_until TIMESTAMPTZ,
@@ -43,8 +44,9 @@ CREATE TABLE ranked_offers (
     -- Both accepted: their games are on their way to RANKED.
     going_at     TIMESTAMPTZ,
     ended_at     TIMESTAMPTZ,
+    -- After their games met: refused (the connection turned down) or lost.
     outcome      TEXT        CHECK (outcome IN ('played', 'declined', 'unanswered', 'left', 'gone',
-                                                'not_met')),
+                                                'not_met', 'refused', 'lost')),
     CHECK ((ended_at IS NULL) = (outcome IS NULL))
 );
 

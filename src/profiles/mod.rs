@@ -257,6 +257,7 @@ fn router_with(
         )
         .route("/api/v1/ranked/queue/answer", post(play::queue_answer))
         .route("/api/v1/ranked/queue/ready", post(play::queue_ready))
+        .route("/api/v1/ranked/queue/failed", post(play::queue_failed))
         .route("/api/v1/matches/current", get(play::current))
         .route("/api/v1/matches/{id}", get(play::get_match))
         .route("/api/v1/matches/{id}/accept", post(play::accept))

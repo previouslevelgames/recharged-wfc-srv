@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_offers o SET ended_at = now(), outcome = $2\n           FROM ranked_queue mine, ranked_queue theirs\n           WHERE mine.player_id = $1 AND mine.ended_at IS NULL AND mine.offer_id = o.offer_id\n             AND o.ended_at IS NULL AND o.going_at IS NOT NULL\n             AND theirs.entry_id = CASE WHEN o.first_entry = mine.entry_id THEN o.second_entry\n                                        ELSE o.first_entry END\n           RETURNING o.offer_id, mine.entry_id AS my_entry, theirs.entry_id AS their_entry,\n                     theirs.player_id AS their_player",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "my_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "their_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "their_player",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6066aa809458c5e3a997562ec3b322a2625967eab05fd7e4f7900ece727c3589"
+}
