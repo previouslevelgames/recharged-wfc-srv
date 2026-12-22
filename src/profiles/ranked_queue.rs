@@ -455,6 +455,32 @@ pub async fn waiting(
     Ok((row.count, row.since))
 }
 
+/// Of the WFC profiles `profiles` (in the game's own RANKED search), those
+/// that play for neither the player nor somebody they blocked or who
+/// blocked them: whom the player could meet there.
+pub async fn others_to_meet(
+    pool: &PgPool,
+    player_id: i64,
+    profiles: &[i32],
+) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT searcher.profile_id AS "profile_id!"
+           FROM unnest($2::INT[]) AS searcher(profile_id)
+           WHERE NOT EXISTS (
+               SELECT 1 FROM player_wfc_profiles w
+               WHERE w.profile_id = searcher.profile_id
+                 AND (w.player_id = $1
+                      OR EXISTS (SELECT 1 FROM blocks b
+                                 WHERE (b.player_id = w.player_id AND b.blocked_id = $1)
+                                    OR (b.player_id = $1 AND b.blocked_id = w.player_id))))
+           ORDER BY searcher.profile_id"#,
+        player_id,
+        profiles,
+    )
+    .fetch_all(pool)
+    .await
+}
+
 /// Moves the queue on, one sweep at a time: ends the stays of players who
 /// closed Recharged (`gone`), started a set (`left`, for `set`) or are in a
 /// party of two in `paired` (for `party`); ends the offers nobody answered in

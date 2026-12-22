@@ -1415,8 +1415,9 @@ asked. When whoever waited has left or found another match by then, the player
 waits alone: the answer says so (`notice` `already_gone`), and their game or
 launcher asks whether they stay, by joining again as `game` or `launcher`, or
 leave. `DELETE /api/v1/ranked/queue` leaves it (204); `?for=cup` says what for
-(the game leaves it for the cup, a Striker Challenge or a match of two players
-at one computer, `cup`, `challenge`, `local`), which only the reports read.
+(the game leaves it for the cup, a Striker Challenge, a match of two players
+at one computer or the game's own RANKED search, `cup`, `challenge`, `local`,
+`ranked`), which only the reports read.
 
 The server puts the two who waited longest together in an offer, at once when
 a second player joins. Nobody is offered whose game is in a match other than
@@ -1476,6 +1477,22 @@ since when the longest of them waits), else `null`: it says somebody waits,
 never who, and only counts players this one would be put together with, not
 those who have a `notice` to answer first. The answer asks again within 2
 seconds while the player has an offer.
+
+From 1.3.44 a request may say how the player's game would search RANKED:
+`Recharged-Ranked-Search: <AP> <RR>`, its online version word and the rules
+it plays RANKED by (`RR` 0, or left out, for the game's own). These answers
+then also have `ranked_searching`: `{"count", "since"}` while others are in
+the game's own RANKED search for one player whom that search would meet there
+now (how many, and since when the longest of them searches), else `null`. It
+counts the games the server browser would list for such a search, whose WFC
+login says it searches too: none kept for a set, none of the player's own or
+of somebody they blocked or who blocked them, and only those of players
+RANKED is for ("RANKED needs Discord"). So a player of an older Recharged, or
+anyone who searches RANKED from the game's own menus, shows beside the queue:
+TAKE IT sends the player's game into that search, where the two meet as any
+two RANKED players do (by skill once their windows reach each other), and a
+queued player leaves the queue for it (`?for=ranked`). Without the header
+there is no `ranked_searching`.
 
 With `RANKED_QUEUE_WEBHOOK`, a Discord channel's webhook, the channel hears
 when someone starts waiting and nobody else waits: "Someone is waiting for a

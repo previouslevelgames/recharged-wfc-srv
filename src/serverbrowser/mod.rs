@@ -873,6 +873,39 @@ pub fn explain(
     skip(filter.as_ref(), &steering, session).map(|skip| skip.describe(&steering, session))
 }
 
+/// The WFC profiles in the game's own RANKED search for one player that a
+/// RANKED search by a game of `version` (`AP`, the online version word)
+/// playing by `rules` (`RR`, 0 the game's own) would list now, with the
+/// games' `sessions` and the sets' `pairings`: no game kept for a set, and
+/// only as the filter of such a search asks (`NetworkLobby.cpp`; `CO` 0, the
+/// group of every game on a PC, which has no Wii address). Not by Discord or
+/// skill: their gates are the caller's.
+pub fn ranked_searchers(
+    pairings: &Pairings,
+    sessions: &[(SocketAddr, Session)],
+    version: u32,
+    rules: i64,
+) -> Vec<i32> {
+    let filter = format!(
+        "dwc_mver = 3 and maxplayers = 1 and numplayers < 1 and dwc_mtype = {RANKED_SEARCH} \
+         and dwc_mresv != dwc_pid and (AP = {version} and GT = 0 and CO = 0 \
+         and {RANKED_RULES} = {rules})"
+    );
+    let steering = Steering::search(pairings, None, sessions).by_rules(&filter);
+    let filter = Filter::parse(&filter);
+    let mut profiles: Vec<i32> = sessions
+        .iter()
+        .filter(|(_, session)| {
+            session.field("gamename") == Some(crate::GAME_NAME)
+                && skip(filter.as_ref(), &steering, session).is_none()
+        })
+        .filter_map(|(_, session)| profile(session))
+        .collect();
+    profiles.sort_unstable();
+    profiles.dedup();
+    profiles
+}
+
 /// Takes a NUL-terminated text off the front of `rest`.
 fn text(rest: &mut &[u8]) -> Option<String> {
     let end = rest.iter().position(|&byte| byte == 0)?;
@@ -1369,6 +1402,64 @@ mod tests {
         pairings.ready_one_on_one(7, 0, 1000000000, "R4QE");
         pairings.ready_one_on_one(7, 1, 1000000002, "R4QE");
         assert_eq!(found(None).profiles, [1000000002]);
+    }
+
+    #[test]
+    fn ranked_searchers_are_those_a_search_would_list() {
+        let master = Master::default();
+        // Recharged's games (protocol 2) searching: player 2 by the game's
+        // own rules, player 3 by the official rules 12345, player 4 by them
+        // with two players at one console, player 5 in a game already
+        // connected; player 6 an original Wii; a friend's host.
+        let recharged = |pid: &str, rules: &str, players: &str, couch: &str| {
+            let mut heartbeat = b"\x03\x5c\xd6s\x9f".to_vec();
+            for (name, value) in [
+                ("localip0", "192.168.1.131"),
+                ("localport", "53103"),
+                ("gamename", "mschargedwii"),
+                ("numplayers", players),
+                ("maxplayers", "1"),
+                ("dwc_pid", pid),
+                ("dwc_mtype", "0"),
+                ("dwc_mresv", "0"),
+                ("dwc_mver", "3"),
+                ("GT", couch),
+                ("AP", "1380122626"),
+                ("CO", "0"),
+                ("RR", rules),
+            ] {
+                for part in [name, value] {
+                    heartbeat.extend_from_slice(part.as_bytes());
+                    heartbeat.push(0);
+                }
+            }
+            heartbeat.extend_from_slice(&[0; 3]);
+            heartbeat
+        };
+        let at = |port: u16| SocketAddr::from(([192, 168, 1, 131], port));
+        master.answer(&recharged("1000000001", "0", "0", "0"), at(53102));
+        master.answer(&recharged("1000000002", "12345", "0", "0"), at(53103));
+        master.answer(&recharged("1000000003", "12345", "0", "2"), at(53104));
+        master.answer(&recharged("1000000004", "12345", "1", "0"), at(53105));
+        master.answer(&replace(SEARCHING, b"1000000001", b"1000000005"), at(53106));
+        master.answer(HOSTING, host());
+        let sessions = master.sessions();
+        let pairings = Pairings::default();
+
+        assert_eq!(
+            ranked_searchers(&pairings, &sessions, 1380122626, 0),
+            [1000000001]
+        );
+        assert_eq!(
+            ranked_searchers(&pairings, &sessions, 1380122626, 12345),
+            [1000000002]
+        );
+        // Another protocol meets none of them.
+        assert!(ranked_searchers(&pairings, &sessions, 1380122627, 12345).is_empty());
+
+        // A game kept for a set is nobody's to meet.
+        pairings.ready_one_on_one(7, 0, 1000000002, "R4QE");
+        assert!(ranked_searchers(&pairings, &sessions, 1380122626, 12345).is_empty());
     }
 
     #[test]
