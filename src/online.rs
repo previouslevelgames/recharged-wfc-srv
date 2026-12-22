@@ -221,27 +221,47 @@ mod tests {
         assert_eq!(fresh["wfc"], 3);
     }
 
+    /// The database's minute, as the samples take it.
+    async fn this_minute(pool: &PgPool) -> String {
+        sqlx::query_scalar("SELECT date_trunc('minute', now())::text")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     #[sqlx::test]
     async fn each_server_keeps_one_sample_a_minute(pool: PgPool) {
-        // Another server's sample of this minute stays beside this one's.
-        sqlx::query(
-            "INSERT INTO online_samples (at, server, wfc, playing, recharged)
-             VALUES (date_trunc('minute', now()), 'other', 4, 1, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        // Another server's sample of this minute stays beside this one's. A
+        // run that reaches the next minute would compare two minutes, so it
+        // starts again.
         let gpcm = Gpcm::new(pool.clone(), Arc::new(Tickets::default()), Arc::default());
-        sample(&pool, &gpcm).await.unwrap();
-        sample(&pool, &gpcm).await.unwrap();
-        let rows: Vec<(String, i32)> = sqlx::query_as(
-            "SELECT server, wfc FROM online_samples
-             WHERE at = date_trunc('minute', now()) ORDER BY server = 'other'",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert!(!server().is_empty());
-        assert_eq!(rows, [(server().to_owned(), 0), ("other".to_owned(), 4)]);
+        for _ in 0..3 {
+            let minute = this_minute(&pool).await;
+            sqlx::query(
+                "INSERT INTO online_samples (at, server, wfc, playing, recharged)
+                 VALUES ($1::timestamptz, 'other', 4, 1, 0)",
+            )
+            .bind(&minute)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sample(&pool, &gpcm).await.unwrap();
+            sample(&pool, &gpcm).await.unwrap();
+            if this_minute(&pool).await != minute {
+                continue;
+            }
+            let rows: Vec<(String, i32)> = sqlx::query_as(
+                "SELECT server, wfc FROM online_samples
+                 WHERE at = $1::timestamptz ORDER BY server = 'other'",
+            )
+            .bind(&minute)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(!server().is_empty());
+            assert_eq!(rows, [(server().to_owned(), 0), ("other".to_owned(), 4)]);
+            return;
+        }
+        panic!("every run reached the next minute");
     }
 }
