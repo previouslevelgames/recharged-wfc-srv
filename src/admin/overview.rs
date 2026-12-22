@@ -22,7 +22,7 @@ pub async fn read(pool: &PgPool, gpcm: &Gpcm, master: &Master) -> Result<Overvie
     let overview = Overview {
         database: database::summary(&mut tx).await?,
         players: players::totals(&mut tx, &presence).await?,
-        matchmaking: matchmaking::totals(master),
+        matchmaking: matchmaking::totals(&mut tx, master).await?,
         matches: matches::totals(&mut tx).await?,
         leaderboards: leaderboards::totals(&mut tx).await?,
     };

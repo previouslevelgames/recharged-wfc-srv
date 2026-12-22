@@ -1,0 +1,115 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.player_id AS \"player_id!\", q.via AS \"via!\", q.game AS \"game!\",\n                  q.joined_at AS \"joined_at!\", q.ended_at AS \"ended_at?\", q.outcome AS \"outcome?\",\n                  q.left_for AS \"left_for?\",\n                  extract(epoch FROM q.ended_at - q.joined_at)::BIGINT AS \"waited_secs?\",\n                  coalesce(q.outcome = 'played' AND o.outcome = 'played', false) AS \"offer_played!\"\n           FROM ranked_queue q\n           LEFT JOIN ranked_offers o ON o.offer_id = q.offer_id\n           WHERE greatest(q.joined_at, q.ended_at) > now() - make_interval(secs => $1)\n           ORDER BY greatest(q.joined_at, q.ended_at) DESC\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "player_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "via!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "via"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "game!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "joined_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "joined_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ended_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "outcome?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "left_for?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "left_for"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "waited_secs?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "offer_played!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "d6e46947e2709889429e735dc4b4bacbccd1d85c9393a8506c7ec7e54c86d17f"
+}

@@ -1487,7 +1487,8 @@ Every stay in the queue is kept (`ranked_queue`, with how it ended) and every
 offer (`ranked_offers`: when each player accepted, when the games went, how
 it ended: `played`, `declined`, `unanswered`, `left`, `gone`, `not_met`, and
 once the games met `refused` (the connection turned down) or `lost`); the log
-says each step under the target `ranked_queue`.
+says each step under the target `ranked_queue`. From 1.3.44 the dashboard's
+**Matchmaking** page shows the queue and its last day ([install.md](install.md#diagnosing-matchmaking)).
 
 ### RANKED needs Discord
 

@@ -40,7 +40,7 @@ mod parties;
 mod play;
 pub(crate) mod players;
 mod queue_posts;
-mod ranked_queue;
+pub(crate) mod ranked_queue;
 mod ranked_ticket;
 pub(crate) mod rules;
 pub(crate) mod rushes;

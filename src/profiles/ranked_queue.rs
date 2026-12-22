@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tracing::info;
 
-use super::matches::HEARTBEAT_TIMEOUT_SECS;
+/// For the dashboard's view of the queue (src/admin/queue.rs).
+pub(crate) use super::matches::HEARTBEAT_TIMEOUT_SECS;
 use crate::pairing::Pairings;
 
 /// How long both players have to accept an offer.

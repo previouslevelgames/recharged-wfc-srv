@@ -36,6 +36,7 @@ mod page;
 mod players;
 #[cfg(test)]
 mod preview;
+mod queue;
 mod rushes;
 mod session;
 mod sets;
@@ -614,7 +615,15 @@ async fn api_matchmaking(
         .page_data(
             &jar,
             &headers,
-            matchmaking::read(&state.pool, &state.master, &state.activity),
+            matchmaking::read(
+                &state.pool,
+                &matchmaking::Services {
+                    gpcm: &state.gpcm,
+                    master: &state.master,
+                    activity: &state.activity,
+                    pairings: &state.pairings,
+                },
+            ),
         )
         .await
 }
