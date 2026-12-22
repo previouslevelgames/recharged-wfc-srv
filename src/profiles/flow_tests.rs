@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 use super::{
-    Config,
+    Config, DiscordClient,
     parties::{self, Parties},
     router_with, rushes,
 };
@@ -21,6 +21,7 @@ use crate::{
     accounts,
     activity::Activity,
     gpcm::Gpcm,
+    master::Master,
     nas::Tickets,
     pairing::{Pairings, Visible},
 };
@@ -28,6 +29,7 @@ use crate::{
 struct World {
     app: Router,
     gpcm: Arc<Gpcm>,
+    master: Arc<Master>,
     pairings: Arc<Pairings>,
     parties: Arc<Parties>,
     pool: PgPool,
@@ -47,11 +49,13 @@ impl World {
             Arc::<Tickets>::default(),
             Arc::<Activity>::default(),
         ));
+        let master = Arc::<Master>::default();
         let pairings = Arc::<Pairings>::default();
         let parties = Arc::<Parties>::default();
         let app = router_with(
             pool.clone(),
             gpcm.clone(),
+            master.clone(),
             pairings.clone(),
             Arc::default(),
             config,
@@ -61,6 +65,7 @@ impl World {
         Self {
             app,
             gpcm,
+            master,
             pairings,
             parties,
             pool,
@@ -6908,6 +6913,173 @@ async fn a_ranked_queue_says_who_waits_for_whom(pool: PgPool) {
     .await
     .unwrap();
     assert!(waiting(&birnen).await.is_null());
+}
+
+/// A heartbeat of a game in the game's own RANKED search for one player:
+/// WFC profile `pid`, online version word `version`, rules `rules`.
+fn ranked_heartbeat(pid: i32, version: u32, rules: i64) -> Vec<u8> {
+    let mut packet = b"\x03\x5c\xd6s\x9f".to_vec();
+    for (name, value) in [
+        ("localip0", "192.168.1.131".to_owned()),
+        ("localport", "53103".to_owned()),
+        ("gamename", "mschargedwii".to_owned()),
+        ("numplayers", "0".to_owned()),
+        ("maxplayers", "1".to_owned()),
+        ("dwc_pid", pid.to_string()),
+        ("dwc_mtype", "0".to_owned()),
+        ("dwc_mresv", "0".to_owned()),
+        ("dwc_mver", "3".to_owned()),
+        ("GT", "0".to_owned()),
+        ("PI", pid.to_string()),
+        ("AP", version.to_string()),
+        ("CO", "0".to_owned()),
+        ("RR", rules.to_string()),
+    ] {
+        for part in [name, value.as_str()] {
+            packet.extend_from_slice(part.as_bytes());
+            packet.push(0);
+        }
+    }
+    packet.extend_from_slice(&[0; 3]);
+    packet
+}
+
+/// Somebody in the game's own RANKED search (an older Recharged's or any
+/// game's) shows to a player whose Recharged says how its game would search,
+/// as somebody in the queue does: only whom that search would meet.
+#[sqlx::test]
+async fn the_games_own_ranked_search_shows_beside_the_queue(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let his = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let hers = world.wfc_login(2, "R4QPbbbbbbb").await;
+    assert_eq!(world.prove(&mario, his).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&birnen, hers).await.0, StatusCode::OK);
+    // Her game searches RANKED (protocol 2, the game's own rules).
+    world.master.answer(
+        &ranked_heartbeat(hers, 1380122626, 0),
+        "198.51.100.2:51579".parse().unwrap(),
+    );
+    world.gpcm.fake_status(hers, 3);
+    let searching = async |token: &str, search: &str| {
+        world
+            .send_with(
+                "GET",
+                "/api/v1/matches/current",
+                token,
+                &[
+                    ("recharged-activity", "game"),
+                    ("recharged-ranked-search", search),
+                ],
+                Value::Null,
+            )
+            .await
+            .1["ranked_searching"]
+            .clone()
+    };
+    let found = searching(&mario, "1380122626 0").await;
+    assert_eq!(found["count"], 1, "{found}");
+    assert!(found["since"].is_i64(), "{found}");
+    assert_eq!(searching(&mario, "1380122626").await["count"], 1);
+    // Not his own game; nobody by other rules or another protocol; an
+    // answer without the header says nothing about it.
+    assert!(searching(&birnen, "1380122626 0").await.is_null());
+    assert!(searching(&mario, "1380122626 12345").await.is_null());
+    assert!(searching(&mario, "1380122627 0").await.is_null());
+    assert!(
+        world
+            .current(&mario)
+            .await
+            .get("ranked_searching")
+            .is_none()
+    );
+    assert!(
+        searching(&mario, "AP").await.is_null(),
+        "a header it can't read"
+    );
+
+    // Her game left the search (its session lasts a while): nobody.
+    world.gpcm.fake_status(hers, 1);
+    assert!(searching(&mario, "1380122626 0").await.is_null());
+    world.gpcm.fake_status(hers, 3);
+
+    // The queue's routes say it too.
+    let (status, joined) = world
+        .send_with(
+            "POST",
+            "/api/v1/ranked/queue",
+            &mario,
+            &[("recharged-ranked-search", "1380122626 0")],
+            json!({"game": "R4QE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["ranked_searching"]["count"], 1, "{joined}");
+
+    // One of them blocked the other.
+    sqlx::query(
+        "INSERT INTO blocks (player_id, blocked_id)
+         SELECT a.player_id, b.player_id FROM players a, players b
+         WHERE a.player_id < b.player_id",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(searching(&mario, "1380122626 0").await.is_null());
+}
+
+/// Where RANKED needs Discord, the game's own RANKED search shows only the
+/// games of players RANKED is for, as the server browser lists only those.
+#[sqlx::test]
+async fn the_games_own_ranked_search_shows_only_whom_ranked_is_for(pool: PgPool) {
+    let discord = DiscordClient {
+        client_id: "client".to_owned(),
+        client_secret: "secret".to_owned(),
+        endpoints: Default::default(),
+    };
+    let config = Config::new("http://127.0.0.1:8080", Some(discord), true).unwrap();
+    assert!(config.ranked_discord_only());
+    let world = World::with_config(pool, config);
+    // Mario's test name counts (test sign-in is on); the console searching
+    // plays for no player.
+    let mario = world.sign_in("Mario").await;
+    let console = world.wfc_login(3, "R4QEccccccc").await;
+    world.master.answer(
+        &ranked_heartbeat(console, 1380122626, 0),
+        "198.51.100.3:51580".parse().unwrap(),
+    );
+    world.gpcm.fake_status(console, 3);
+    let (_, current) = world
+        .send_with(
+            "GET",
+            "/api/v1/matches/current",
+            &mario,
+            &[("recharged-ranked-search", "1380122626 0")],
+            Value::Null,
+        )
+        .await;
+    assert!(current["ranked_searching"].is_null(), "{current}");
+
+    // A test player's game counts.
+    let peach = world.sign_in("Peach").await;
+    let hers = world.wfc_login(4, "R4QEddddddd").await;
+    assert_eq!(world.prove(&peach, hers).await.0, StatusCode::OK);
+    world.master.answer(
+        &ranked_heartbeat(hers, 1380122626, 0),
+        "198.51.100.4:51581".parse().unwrap(),
+    );
+    world.gpcm.fake_status(hers, 3);
+    let (_, current) = world
+        .send_with(
+            "GET",
+            "/api/v1/matches/current",
+            &mario,
+            &[("recharged-ranked-search", "1380122626 0")],
+            Value::Null,
+        )
+        .await;
+    assert_eq!(current["ranked_searching"]["count"], 1, "{current}");
 }
 
 /// The games met, but the match falls through before it starts: the two wait

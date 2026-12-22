@@ -116,6 +116,50 @@ const MATCH_COMMANDS = {
   0x40: ['Guest waiting', null],
   0x41: ['Host keepalive', null],
 };
+// The RANKED queue (docs/profiles.md, "RANKED queue"): Recharged's own,
+// in the database, not in the games' WFC sessions. An entry's state, with
+// its badge tone.
+const QUEUE_STATES = {
+  waiting: ['Waiting', 'warning'],
+  offered: ['Offered a match', 'accent'],
+  going: ['Going to RANKED', 'good'],
+};
+const QUEUE_VIA = { game: 'from the game', launcher: 'from the launcher', notice: 'from a notice that someone waits' };
+// Why nobody is put together with a waiting player now.
+const QUEUE_HELD = {
+  quiet: 'Recharged not heard from: leaves at the next sweep',
+  match: 'In a match: not offered until it ends',
+  online: 'In the game’s own online matchmaking or match',
+  challenged: 'A challenge waits for an answer',
+};
+// What a player who waits again is asked about, whether they stay.
+const QUEUE_NOTICES = {
+  already_gone: 'Asked whether to stay: whoever waited was gone',
+  opponent_gone: 'Asked whether to stay: the opponent fell through',
+  turned_down: 'Asked whether to stay: turned the connection down',
+  no_connection: 'Asked whether to stay: the games found no connection',
+};
+// How a stay in the queue ended, with its badge tone; `played` here is a
+// RANKED match with somebody else (the offer's own is the offer's event).
+const QUEUE_LEFT = {
+  played: ['Left: RANKED with another', 'good'],
+  left: ['Left the queue', null],
+  declined: ['Declined the offer', 'warning'],
+  unanswered: ['Didn’t answer the offer', 'warning'],
+  gone: ['Closed Recharged', null],
+  not_arrived: ['Never reached the search', 'critical'],
+};
+// How an offer ended, with its badge tone.
+const OFFER_OUTCOMES = {
+  played: ['Offer played', 'good'],
+  declined: ['Offer declined', 'warning'],
+  unanswered: ['Offer not answered', 'warning'],
+  left: ['Offer ended: a player left', null],
+  gone: ['Offer ended: Recharged closed', null],
+  not_met: ['Offer ended: games didn’t meet', 'critical'],
+  refused: ['Offer ended: connection turned down', 'warning'],
+  lost: ['Offer ended: connection lost', 'critical'],
+};
 const SEVERITY = ['good', 'warning', 'serious', 'critical'];
 // tracing's levels, as the log files write them, with their badge tone.
 const LEVELS = {
@@ -818,9 +862,9 @@ function renderOverview(data, now) {
         facts: [
           ['Sessions', count(games.sessions)],
           ['Ranked search', count(games.searching)],
-          ['With friends', count(games.with_friends)],
+          ['RANKED queue', count(games.queued)],
         ],
-        foot: 'QR2, server browser and NAT negotiation',
+        foot: `${count(games.with_friends)} with friends · QR2, server browser and NAT negotiation`,
       });
     }
     if (target.path === '/admin/matches') {
@@ -1125,8 +1169,23 @@ function relayReasonText(relayed) {
 // the page again.
 const openHeartbeats = new Set();
 
-/** Its WFC login, its games' master-server sessions now and how a set keeps
- * it: what decides whom its RANKED search meets. */
+/** What keeps a profile's game out of everyone else's searches: a set, or
+ * an offer of the RANKED queue, whose ranked search lists only the other
+ * player's game. */
+function keptFor(technical) {
+  let what = null;
+  if (technical.queue_offer != null) what = `RANKED queue offer ${technical.queue_offer}`;
+  else if (technical.set != null) what = `Set ${technical.set}`;
+  else if (technical.sees !== 'everyone') what = 'A set';
+  if (!what) return 'Nothing: its RANKED search lists every game';
+  if (technical.sees === 'only') {
+    return `${what}: lists only ${technical.others.length === 1 ? 'profile' : 'profiles'} ${technical.others.join(', ')}`;
+  }
+  return `${what}: lists nobody until the other games are ready`;
+}
+
+/** Its WFC login, its games' master-server sessions now and how a set or a
+ * RANKED queue offer keeps it: what decides whom its RANKED search meets. */
 function connectionCard(profile, technical, now) {
   const online = profile.online;
   const facts = [
@@ -1139,14 +1198,7 @@ function connectionCard(profile, technical, now) {
     ['Login id', technical.login_id ? h('code', null, technical.login_id) : '—'],
     ['Nick', h('code', null, technical.unique_nick)],
     ['Game id', h('code', null, profile.gsbrcd)],
-    [
-      'Sets',
-      technical.sees === 'everyone'
-        ? 'No set keeps its game'
-        : technical.sees === 'only'
-          ? `Kept for a set: lists only ${technical.others.length === 1 ? 'profile' : 'profiles'} ${technical.others.join(', ')}`
-          : 'Kept for a set: lists nobody until all the set’s games are ready',
-    ],
+    ['Kept for', keptFor(technical)],
   ];
   const sessions = table(
     [
@@ -1307,12 +1359,104 @@ function eventDetail(event, names) {
   return missed.length ? [filter, ...missed] : filter;
 }
 
+/** A player of the RANKED queue, to their profile's page. */
+function queuePlayer(player, sub) {
+  const name = profileLink(player.name || `Player ${player.player_id}`, player.profile_id);
+  return [name, h('span', { class: 'sub' }, sub ?? (player.profile_id == null ? 'No WFC profile' : `Profile ${player.profile_id}`))];
+}
+
+function queueState(entry) {
+  const [name, tone] = QUEUE_STATES[entry.state] || [entry.state, null];
+  const offer = entry.offer;
+  let sub;
+  if (offer && entry.state === 'offered') {
+    const mine = offer.accepted ? 'Accepted' : 'Not answered';
+    const theirs = offer.opponent_accepted ? 'the opponent accepted' : 'the opponent hasn’t';
+    sub = `${mine}, ${theirs} · ${offer.expires_in} s left`;
+  } else if (offer) {
+    let arrived = 'neither game yet';
+    if (offer.arrived && offer.opponent_arrived) arrived = 'both games';
+    else if (offer.arrived) arrived = 'this game';
+    else if (offer.opponent_arrived) arrived = 'the opponent’s game';
+    sub = offer.met ? 'The games met: choosing teams' : `In the RANKED search: ${arrived} · ${offer.expires_in} s left`;
+  } else if (entry.held) {
+    sub = entry.held === 'match' && entry.match_kind ? `${QUEUE_HELD.match} (${entry.match_kind})` : QUEUE_HELD[entry.held] || entry.held;
+  } else {
+    sub = 'Can be offered a match';
+  }
+  const notice = entry.notice && h('span', { class: 'sub' }, QUEUE_NOTICES[entry.notice] || entry.notice);
+  return [badge(tone, name), h('span', { class: 'sub' }, sub), notice];
+}
+
+/** The opponent of an entry's offer, or whom it is kept apart from. */
+function queueWith(entry, now) {
+  if (entry.offer) {
+    const offer = entry.offer;
+    const sub = [`Offer ${offer.offer_id} · `, ago(offer.offered_at, now)];
+    return offer.opponent ? queuePlayer(offer.opponent, sub) : ['—', h('span', { class: 'sub' }, sub)];
+  }
+  if (!entry.apart.length) return '—';
+  return entry.apart.map((apart) =>
+    h(
+      'span',
+      { class: 'sub', title: apart.why === 'blocked' ? 'One of them blocked the other' : 'Their last offer fell through' },
+      apart.why === 'blocked'
+        ? `Not with ${apart.player.name}: blocked`
+        : `Not with ${apart.player.name} for ${duration(apart.secs)}: their offer fell through`,
+    ),
+  );
+}
+
+function queueRecharged(entry) {
+  const [name] = RECHARGED[entry.activity] || RECHARGED.launcher;
+  const kind = entry.activity === 'match' && entry.match_kind ? ` (${entry.match_kind})` : '';
+  const heard = entry.heard_secs == null ? 'Never heard from' : `Heard ${duration(entry.heard_secs)} ago`;
+  return [`${name}${kind}`, h('span', { class: 'sub' }, heard)];
+}
+
+// A RANKED queue event in Recent activity.
+function queueWhat(event) {
+  const offer = event.offer_id != null ? ` · offer ${event.offer_id}` : '';
+  let name;
+  let tone = 'accent';
+  if (event.kind === 'joined') name = 'Joined the queue';
+  else if (event.kind === 'offered') name = 'Queue offer';
+  else if (event.kind === 'accepted') [name, tone] = ['Offer accepted', 'good'];
+  else if (event.kind === 'going') [name, tone] = ['Going to RANKED', 'good'];
+  else if (event.kind === 'offer_ended') [name, tone] = OFFER_OUTCOMES[event.outcome] || [`Offer ${event.outcome}`, null];
+  else [name, tone] = QUEUE_LEFT[event.outcome] || [`Left: ${event.outcome}`, null];
+  return [badge(tone, name), h('span', { class: 'sub' }, `RANKED queue${offer}`)];
+}
+
+function queueWho(event) {
+  if (event.players) {
+    const [first, second] = event.players;
+    return h('div', { class: 'pair' }, h('div', null, queuePlayer(first)), h('span', { class: 'sub' }, '↔'), h('div', null, queuePlayer(second)));
+  }
+  return queuePlayer(event.player);
+}
+
+function queueDetail(event) {
+  if (event.kind === 'joined') return [QUEUE_VIA[event.via] || event.via, h('span', { class: 'sub' }, event.game)];
+  if (event.kind === 'left') {
+    const what = event.left_for ? `for ${event.left_for}` : null;
+    return [`Waited ${duration(event.waited_secs)}`, what && h('span', { class: 'sub' }, what)];
+  }
+  return '—';
+}
+
 function renderMatchmaking(data, now) {
   const content = data.content;
   if (!content) return [unreachable(data.error)];
-  const { totals, sessions, activity } = content;
+  const { totals, sessions, activity, queue } = content;
   const names = eventNames(content.names, content.players);
   const idle = totals.sessions - totals.searching - totals.with_friends;
+  const waiting = queue.entries.filter((entry) => entry.state === 'waiting').length;
+  // The games' events and the queue's in one list, the latest first.
+  const events = [
+    ...activity.map((event) => ({ at: event.last_at, event })),
+    ...queue.events.map((event) => ({ at: event.at, queue: event })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 
   return [
     h(
@@ -1322,6 +1466,7 @@ function renderMatchmaking(data, now) {
       tile('Ranked search', count(totals.searching), 'Looking for an opponent'),
       tile('With friends', count(totals.with_friends), 'Hosting, joining or searching'),
       tile('Not matchmaking', count(idle), 'Online in the menus'),
+      tile('RANKED queue', count(totals.queued), `${count(waiting)} waiting · in Recharged, not on WFC`),
     ),
     card(
       'Sessions',
@@ -1334,7 +1479,13 @@ function renderMatchmaking(data, now) {
               ? ['—', h('span', { class: 'sub' }, 'No profile until matchmaking')]
               : [who(g.player, g.mii_name), h('span', { class: 'sub' }, `Profile ${g.profile_id}`)]),
           },
-          { label: 'Doing', cell: (g) => matchState(g) },
+          {
+            label: 'Doing',
+            cell: (g) => {
+              const kept = g.queue_offer != null ? `RANKED queue offer ${g.queue_offer}` : g.set != null ? `Kept for set ${g.set}` : null;
+              return [...matchState(g), kept && h('span', { class: 'sub' }, kept)];
+            },
+          },
           { label: 'Mode', cell: (g) => matchMode(g) },
           { label: 'Points', num: true, cell: (g) => (g.points == null ? '—' : integer.format(g.points)) },
           { label: 'Address', cell: (g) => [g.address, h('span', { class: 'sub' }, g.local_address ? `Local ${g.local_address}` : '')] },
@@ -1345,24 +1496,40 @@ function renderMatchmaking(data, now) {
       ),
     ),
     card(
+      'RANKED queue',
+      'Recharged’s own queue, the longest waiting first: its players reach WFC only when their games go to RANKED for an offer',
+      table(
+        [
+          { label: 'Player', cell: (e) => queuePlayer(e.player, `${e.game} · ${QUEUE_VIA[e.via] || e.via}`) },
+          { label: 'State', cell: (e) => queueState(e) },
+          { label: 'Waiting', cell: (e) => h('time', { datetime: e.joined_at, title: dateTime.format(new Date(e.joined_at)) }, duration(since(e.joined_at, now))) },
+          { label: 'With', cell: (e) => queueWith(e, now) },
+          { label: 'Recharged', cell: (e) => queueRecharged(e) },
+        ],
+        queue.entries,
+        'Nobody is in the queue. A player joins it with QUEUE RANKED in the launcher or PLAY RANKED in the game.',
+      ),
+    ),
+    card(
       'Recent activity',
-      'The latest searches, match commands and NAT negotiations, kept in memory until the server restarts',
+      'The latest searches, match commands and NAT negotiations, kept in memory until the server restarts, and the RANKED queue’s of the last day',
       table(
         [
           {
             label: 'When',
-            cell: (e) => {
-              const last = ago(e.last_at, now);
-              const first = ago(e.first_at, now);
+            cell: ({ event, queue: e }) => {
+              if (e) return ago(e.at, now);
+              const last = ago(event.last_at, now);
+              const first = ago(event.first_at, now);
               return [last, first.textContent === last.textContent ? null : h('span', { class: 'sub' }, ['since ', first])];
             },
           },
-          { label: 'What', cell: (e) => eventWhat(e) },
-          { label: 'Who', cell: (e) => eventWho(e, names) },
-          { label: 'Filter', class: 'query', cell: (e) => eventDetail(e, names) },
+          { label: 'What', cell: ({ event, queue: e }) => (e ? queueWhat(e) : eventWhat(event)) },
+          { label: 'Who', cell: ({ event, queue: e }) => (e ? queueWho(e) : eventWho(event, names)) },
+          { label: 'Detail', class: 'query', cell: ({ event, queue: e }) => (e ? queueDetail(e) : eventDetail(event, names)) },
         ],
-        activity,
-        'Nothing yet. Searches, reservations and NAT negotiations appear here as games make them.',
+        events,
+        'Nothing yet. Searches, reservations, NAT negotiations and the RANKED queue appear here as games make them.',
       ),
     ),
   ];

@@ -40,7 +40,7 @@ mod parties;
 mod play;
 pub(crate) mod players;
 mod queue_posts;
-mod ranked_queue;
+pub(crate) mod ranked_queue;
 mod ranked_ticket;
 pub(crate) mod rules;
 pub(crate) mod rushes;
@@ -72,6 +72,7 @@ use crate::{
     bans,
     gpcm::Gpcm,
     html::{escape, label_page},
+    master::Master,
     pairing::Pairings,
 };
 
@@ -120,6 +121,8 @@ struct ProfilesState {
     save_sign_ins: mii_sign_in::PerAddress,
     /// Who is logged in to WFC with which login ticket.
     gpcm: Arc<Gpcm>,
+    /// The games' sessions: who is in the game's own RANKED search.
+    master: Arc<Master>,
     /// Matches' games kept for RANKED, which the server browser reads.
     pairings: Arc<Pairings>,
     /// The country of an address, for players' flags.
@@ -144,9 +147,11 @@ const SWEEP_AFTER_START: Duration = Duration::from_secs(2 * 60);
 
 /// `ranked_key` signs the RANKED tickets unless the configuration has a key.
 /// `restarted`: the server may have been gone just now, not new.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn router(
     pool: PgPool,
     gpcm: Arc<Gpcm>,
+    master: Arc<Master>,
     pairings: Arc<Pairings>,
     countries: Arc<countries::Countries>,
     mut config: Config,
@@ -158,6 +163,7 @@ pub(crate) fn router(
     router_with(
         pool,
         gpcm,
+        master,
         pairings,
         countries,
         config,
@@ -167,9 +173,11 @@ pub(crate) fn router(
 }
 
 /// [`router`] with `parties`, which the tests keep a hand on.
+#[allow(clippy::too_many_arguments)]
 fn router_with(
     pool: PgPool,
     gpcm: Arc<Gpcm>,
+    master: Arc<Master>,
     pairings: Arc<Pairings>,
     countries: Arc<countries::Countries>,
     config: Config,
@@ -201,6 +209,7 @@ fn router_with(
         name_asks: names::asks(),
         save_sign_ins: mii_sign_in::PerAddress::save_sign_ins(),
         gpcm,
+        master,
         pairings,
         countries,
         page,

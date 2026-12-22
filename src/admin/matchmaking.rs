@@ -2,17 +2,22 @@
 //! sends heartbeats, and what each is doing in matchmaking (docs/login.md,
 //! "Sessions" and "Filters"). DWC adds its keys to the heartbeats once
 //! matchmaking starts; before that a session is only online. Then the latest
-//! searches, match commands and NAT negotiations ([`Activity`]).
+//! searches, match commands and NAT negotiations ([`Activity`]), and the
+//! RANKED queue, which lives in the database: its players show up in the
+//! sessions only once their games go to RANKED for an offer ([`queue`]).
 
 use std::{collections::HashMap, net::SocketAddr};
 
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 
+use super::{page::snapshot, queue};
 use crate::{
     activity::{Activity, Event, What},
+    gpcm::Gpcm,
     master::{Master, Session},
+    pairing::Pairings,
 };
 
 /// Events the page shows, the latest (a set's timeline reads further back).
@@ -22,6 +27,16 @@ const SHOWN_EVENTS: usize = 100;
 /// friends, hosting a friend battle, joining one.
 const ANYBODY: u8 = 0;
 const JOINING: u8 = 3;
+
+/// The services the page reads, besides the database.
+pub struct Services<'a> {
+    /// Who is in the game's own online matchmaking or match, for the queue.
+    pub gpcm: &'a Gpcm,
+    pub master: &'a Master,
+    pub activity: &'a Activity,
+    /// The games kept for sets and for the queue's offers.
+    pub pairings: &'a Pairings,
+}
 
 #[derive(Serialize)]
 pub struct Matchmaking {
@@ -34,6 +49,7 @@ pub struct Matchmaking {
     /// the Recharged players they are bound to.
     names: HashMap<i32, String>,
     players: HashMap<i32, String>,
+    queue: queue::Queue,
 }
 
 #[derive(Serialize)]
@@ -44,6 +60,8 @@ pub struct Totals {
     searching: usize,
     /// Searching among friends, hosting a friend battle or joining one.
     with_friends: usize,
+    /// In the RANKED queue.
+    queued: i64,
 }
 
 #[derive(Serialize)]
@@ -72,11 +90,15 @@ struct Game {
     natneg: bool,
     /// Whether it answered the challenge.
     listed: bool,
+    /// The set its game is kept for, or the RANKED queue's offer: then its
+    /// ranked search lists only the other game.
+    set: Option<i64>,
+    queue_offer: Option<i64>,
     #[serde(with = "time::serde::rfc3339")]
     heard_at: OffsetDateTime,
 }
 
-pub fn totals(master: &Master) -> Totals {
+pub async fn totals(conn: &mut PgConnection, master: &Master) -> Result<Totals, sqlx::Error> {
     let sessions = games(master);
     let count = |matching: fn(u8) -> bool| {
         sessions
@@ -84,25 +106,41 @@ pub fn totals(master: &Master) -> Totals {
             .filter(|(_, session)| number(session, "dwc_mtype").is_some_and(matching))
             .count()
     };
-    Totals {
+    Ok(Totals {
         sessions: sessions.len(),
         searching: count(|kind| kind == ANYBODY),
         with_friends: count(|kind| (ANYBODY + 1..=JOINING).contains(&kind)),
-    }
+        queued: queue::queued(conn).await?,
+    })
 }
 
-pub async fn read(
-    pool: &PgPool,
-    master: &Master,
-    activity: &Activity,
-) -> Result<Matchmaking, sqlx::Error> {
-    let totals = totals(master);
+pub async fn read(pool: &PgPool, services: &Services<'_>) -> Result<Matchmaking, sqlx::Error> {
+    let Services {
+        gpcm,
+        master,
+        activity,
+        pairings,
+    } = *services;
+    let busy: Vec<i32> = gpcm
+        .presence()
+        .into_iter()
+        .filter(|(_, presence)| matches!(presence.status, Some(2..=6)))
+        .map(|(profile_id, _)| profile_id)
+        .collect();
+    let mut tx = snapshot(pool).await?;
+    let totals = totals(&mut tx, master).await?;
     let now = OffsetDateTime::now_utc();
     let sessions = games(master);
     let mut games: Vec<Game> = sessions
         .iter()
         .map(|(address, session)| Game::new(*address, session, now))
         .collect();
+    for game in &mut games {
+        if let Some(profile_id) = game.profile_id {
+            game.set = pairings.set_of(profile_id);
+            game.queue_offer = pairings.offer_of(profile_id);
+        }
+    }
 
     // A negotiation's games by the profile of the session at their address.
     let by_address: HashMap<String, i32> = games
@@ -145,12 +183,14 @@ pub async fn read(
         "SELECT profile_id, ingamesn FROM profiles WHERE profile_id = ANY($1)",
         &profiles,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .map(|row| (row.profile_id, row.ingamesn))
     .collect();
-    let players = crate::profiles::players::names_of_profiles(pool, &profiles).await?;
+    let players = crate::profiles::players::names_of_profiles(&mut *tx, &profiles).await?;
+    let queue = queue::read(&mut tx, pairings, &busy).await?;
+    tx.commit().await?;
     for game in &mut games {
         game.mii_name = game
             .profile_id
@@ -172,6 +212,7 @@ pub async fn read(
             .filter_map(|(profile, name)| Some((profile, name?)))
             .collect(),
         players,
+        queue,
     })
 }
 
@@ -209,6 +250,8 @@ impl Game {
             points: number(session, "PT"),
             natneg: session.field("natneg").is_some_and(|natneg| natneg != "0"),
             listed: session.listed,
+            set: None,
+            queue_offer: None,
             heard_at: now - session.quiet_for(),
         }
     }
@@ -248,10 +291,17 @@ mod tests {
         master.answer(SEARCHING, "192.168.1.131:53103".parse().unwrap());
         master.answer(HOSTING, "172.17.0.1:44719".parse().unwrap());
 
-        let totals = totals(&master);
+        let mut conn = pool.acquire().await.unwrap();
+        let totals = totals(&mut conn, &master).await.unwrap();
+        drop(conn);
         assert_eq!(
-            (totals.sessions, totals.searching, totals.with_friends),
-            (3, 1, 1)
+            (
+                totals.sessions,
+                totals.searching,
+                totals.with_friends,
+                totals.queued
+            ),
+            (3, 1, 1, 0)
         );
         let activity = Activity::default();
         activity.search(
@@ -263,7 +313,16 @@ mod tests {
             },
         );
         activity.negotiation(1, "172.17.0.1:44719".parse().ok());
-        let page = read(&pool, &master, &activity).await.unwrap();
+        let gpcm = Gpcm::new(pool.clone(), Default::default(), Default::default());
+        let pairings = Pairings::default();
+        let services = Services {
+            gpcm: &gpcm,
+            master: &master,
+            activity: &activity,
+            pairings: &pairings,
+        };
+        let page = read(&pool, &services).await.unwrap();
+        assert!(page.queue.is_empty());
         let [first, second, online] = &page.sessions[..] else {
             panic!("three sessions");
         };

@@ -275,7 +275,14 @@ the games won and under them each game's goals, and the goals of the game
 being played ([live score](reports.md#live-score)); a match
 opens its own page (e.g. `/admin/matches/12`) with both players, whether the
 [NAT relay](#nat-relay) carried their games, each game as both sides saw it,
-and the reports as they came. **Players** lists the profiles online first:
+and the reports as they came. **Matchmaking** lists each game's
+master-server session and what it does in matchmaking, then the RANKED queue
+([profiles.md](profiles.md#ranked-queue), from 1.3.44): who waits, since when
+and from where, their offer with its opponent, what keeps a player from an
+offer now and whom from, and what their Recharged does; its players reach the
+sessions only once an offer sends their games to RANKED. Its recent activity
+holds the latest searches, match commands and NAT negotiations, and the
+queue's joins, offers, answers and ends of the last day. **Players** lists the profiles online first:
 logged in to WFC, then those whose Recharged player has the launcher or game
 open without that login (**In the launcher**, **In the game**, **In a match**:
 a heartbeat in the last minute), each on the Mii that player plays with (one
@@ -293,7 +300,8 @@ last, whether the relay carries it now, its record in the reported matches by
 mode (series and games won, lost and drawn, goals, captains), its standing on
 the leaderboards, its matches and the ones the relay carried. For diagnosing,
 **Connection now** shows where its WFC login came from (GPCM and NAS), its
-DWC status, login id and game id, whether a set keeps it, and each
+DWC status, login id and game id, whether a set or a RANKED queue offer
+keeps it, and each
 master-server session of its game with the network version (`AP`: the disc's
 region and build, or the Recharged protocol), mode, region group, points and
 every heartbeat field; **Client** the builds and systems it reported and what
@@ -417,13 +425,26 @@ profiles as the server sees them right now: the WFC login with its DWC status
 and since when, every master-server session of the profile's games with all
 its heartbeat fields and its network version (`AP`, decoded: `original` with
 the disc's region and build, or `recharged` with the port's protocol), and
-whether a set keeps it. `searches` then takes each one's latest ranked search
+whether a set or a RANKED queue offer keeps it (`set`, `queue_offer`).
+`searches` then takes each one's latest ranked search
 and says whether it lists the other's game now (`lists`), and if not, why:
 the part of the filter the other's session fails, with its value (such as
 `AP = 1380122625 (AP is 467902516)`: two versions that never meet), a set
 that keeps one of the games, or no session at all (the other game's
 heartbeats don't arrive). `events` holds the two profiles' latest
 matchmaking events. Without `with`, it shows one profile.
+
+A player in the RANKED queue is in no matchmaking until an offer sends their
+game to RANKED. `GET /admin/api/matchmaking` has `queue`: `entries`, everyone
+in it now, the longest waiting first, with `state` and `notice` (as
+`ranked_queue` in [profiles.md](profiles.md#ranked-queue)), `held` (why
+nobody is put together with them now: `quiet`, their Recharged unheard for a
+minute; `match`; `online`, in the game's own online matchmaking or match; or
+`challenged`), `apart` (the waiting players they are not put together with:
+`blocked`, or `failed` for `secs` after an offer of theirs fell through) and
+`offer` (the opponent, both answers, the seconds left, and whether each game
+reached the RANKED search and met), and `events`, the last day's joins,
+offers, answers and ends, the latest first.
 
 Each search event (here and on the **Matchmaking** page) also keeps the
 profiles it found and, for every other game in a ranked search it left out,

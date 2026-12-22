@@ -47,6 +47,7 @@ const EMAIL: &str = "preview@example.com";
 async fn preview_the_dashboard(pool: PgPool) {
     seed(&pool).await;
     seed_rushes(&pool).await;
+    seed_queue(&pool).await;
     seed_api_keys(&pool).await;
     seed_maintenance(&pool).await;
     serve(pool, true).await;
@@ -173,6 +174,143 @@ async fn seed_rushes(pool: &PgPool) {
 
 /// Two daily maintenance runs, one with a failed task, an owner's run, and
 /// when it runs.
+/// The RANKED queue with the Rushes' players: one waits in the launcher,
+/// kept from another who blocked them and plays a friend; two have an offer
+/// one accepted; two more go to RANKED. Before that, a played offer two
+/// hours ago, one declined, and someone who closed Recharged.
+async fn seed_queue(pool: &PgPool) {
+    let ids: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT display_name, player_id FROM players WHERE display_name = ANY($1)",
+    )
+    .bind(vec!["Kiki", "Lumi", "Toadette99", "Rex", "Mona", "Pyro"])
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    let [kiki, lumi, toadette, rex, mona, pyro] =
+        ["Kiki", "Lumi", "Toadette99", "Rex", "Mona", "Pyro"].map(|name| ids[name]);
+    sqlx::query(
+        "UPDATE players SET heartbeat_at = now() - interval '4 seconds',
+                            activity = CASE player_id WHEN $1 THEN 'match' WHEN $2 THEN 'match'
+                                                      WHEN $3 THEN 'game' END,
+                            match_kind = CASE player_id WHEN $1 THEN 'friends' WHEN $2 THEN 'cpu' END
+         WHERE player_id = ANY($4)",
+    )
+    .bind(mona)
+    .bind(pyro)
+    .bind(rex)
+    .bind(vec![kiki, lumi, toadette, rex, mona, pyro])
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO blocks (player_id, blocked_id) VALUES ($1, $2)")
+        .bind(mona)
+        .bind(kiki)
+        .execute(pool)
+        .await
+        .unwrap();
+    // A stay: (player, via, joined, ended and how; minutes ago).
+    let stay = |player: i64, via: &'static str, joined: f64, ended: Option<(f64, &'static str)>| async move {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO ranked_queue (player_id, via, game, joined_at, ended_at, outcome, left_for)
+             VALUES ($1, $2, 'R4QE', now() - make_interval(secs => $3 * 60),
+                     now() - make_interval(secs => $4 * 60), $5,
+                     CASE WHEN $5 = 'left' THEN 'cup' END)
+             RETURNING entry_id",
+        )
+        .bind(player)
+        .bind(via)
+        .bind(joined)
+        .bind(ended.map(|(minutes, _)| minutes))
+        .bind(ended.map(|(_, outcome)| outcome))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    // An offer: (entries, offered, accepted by each, going, ended and how;
+    // minutes ago).
+    let offer = |entries: [i64; 2],
+                 offered: f64,
+                 accepted: [Option<f64>; 2],
+                 going: Option<f64>,
+                 ended: Option<(f64, &'static str)>| async move {
+        let offer_id: i64 = sqlx::query_scalar(
+            "INSERT INTO ranked_offers (first_entry, second_entry, offered_at, first_accepted_at,
+                                        second_accepted_at, going_at, ended_at, outcome)
+             VALUES ($1, $2, now() - make_interval(secs => $3 * 60),
+                     now() - make_interval(secs => $4 * 60), now() - make_interval(secs => $5 * 60),
+                     now() - make_interval(secs => $6 * 60), now() - make_interval(secs => $7 * 60),
+                     $8)
+             RETURNING offer_id",
+        )
+        .bind(entries[0])
+        .bind(entries[1])
+        .bind(offered)
+        .bind(accepted[0])
+        .bind(accepted[1])
+        .bind(going)
+        .bind(ended.map(|(minutes, _)| minutes))
+        .bind(ended.map(|(_, outcome)| outcome))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE ranked_queue SET offer_id = $1 WHERE entry_id = ANY($2)")
+            .bind(offer_id)
+            .bind(entries.to_vec())
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+
+    // Two hours ago: Kiki and Rex played; Lumi declined Mona, who left for a
+    // cup later; Pyro closed Recharged.
+    let played = [
+        stay(kiki, "launcher", 140.0, Some((120.0, "played"))).await,
+        stay(rex, "game", 130.0, Some((120.0, "played"))).await,
+    ];
+    offer(
+        played,
+        125.0,
+        [Some(125.0), Some(124.5)],
+        Some(124.5),
+        Some((120.0, "played")),
+    )
+    .await;
+    let declined = [
+        stay(lumi, "game", 55.0, Some((50.0, "declined"))).await,
+        stay(mona, "notice", 52.0, Some((40.0, "left"))).await,
+    ];
+    offer(
+        declined,
+        50.5,
+        [None, Some(50.4)],
+        None,
+        Some((50.0, "declined")),
+    )
+    .await;
+    stay(pyro, "game", 30.0, Some((25.0, "gone"))).await;
+
+    // Now.
+    let kiki_now = stay(kiki, "launcher", 3.2, None).await;
+    sqlx::query("UPDATE ranked_queue SET notice = 'opponent_gone' WHERE entry_id = $1")
+        .bind(kiki_now)
+        .execute(pool)
+        .await
+        .unwrap();
+    stay(mona, "game", 2.5, None).await;
+    let offered = [
+        stay(rex, "game", 1.4, None).await,
+        stay(lumi, "notice", 0.4, None).await,
+    ];
+    offer(offered, 0.2, [Some(0.15), None], None, None).await;
+    let going = [
+        stay(toadette, "launcher", 6.0, None).await,
+        stay(pyro, "game", 4.0, None).await,
+    ];
+    offer(going, 1.5, [Some(1.4), Some(1.0)], Some(1.0), None).await;
+}
+
 async fn seed_maintenance(pool: &PgPool) {
     crate::maintenance::note(crate::maintenance::Config::from_env().unwrap().as_ref());
     sqlx::query(

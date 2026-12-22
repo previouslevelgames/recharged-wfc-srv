@@ -2,7 +2,7 @@
 //! the rule sets, proving a WFC login, who is online, and sets from the
 //! challenge through Ready to play! to the result.
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use axum::{
     Json,
@@ -30,7 +30,10 @@ use super::{
     rules::{self, RuleSet, Rules},
     rushes, search,
 };
-use crate::pairing::{Pairing, Seat};
+use crate::{
+    pairing::{Pairing, Seat},
+    serverbrowser,
+};
 
 /// The rule sets a challenge can pick, and the one RANKED plays by: while a
 /// Ranked Rush with rules of its own runs, its rule set is the official one
@@ -285,6 +288,28 @@ pub(super) async fn search_stop(
     }
 }
 
+/// The RANKED search the player's game would make, as their Recharged says
+/// it (`Recharged-Ranked-Search: <AP> <RR>`): the game's online version word
+/// and the rules it plays RANKED by (`RR`, 0 the game's own; left out: 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RankedSearch {
+    version: u32,
+    rules: i64,
+}
+
+impl RankedSearch {
+    fn of(headers: &HeaderMap) -> Option<Self> {
+        let text = headers.get("recharged-ranked-search")?.to_str().ok()?;
+        let mut parts = text.split_ascii_whitespace();
+        let version = parts.next()?.parse().ok()?;
+        let rules = match parts.next() {
+            Some(rules) => rules.parse().ok().filter(|rules| *rules >= 0)?,
+            None => 0,
+        };
+        parts.next().is_none().then_some(Self { version, rules })
+    }
+}
+
 /// The player's place in the RANKED queue as `GET /api/v1/matches/current`
 /// and the queue's routes answer it.
 struct QueueView {
@@ -294,15 +319,39 @@ struct QueueView {
     /// together with, and since when the longest of them does: `{"count",
     /// "since"}`, or null when nobody waits.
     waiting: Value,
+    /// Who is in the game's own RANKED search whom the player's game would
+    /// meet there ([`ProfilesState::ranked_searching`]), when their Recharged
+    /// says how it would search ([`RankedSearch`]).
+    searching: Option<Value>,
     /// An offer to answer or games on their way: the player's Recharged asks
     /// again soon.
     busy: bool,
 }
 
-async fn queue_view(state: &ProfilesState, player_id: i64) -> Result<QueueView, sqlx::Error> {
+impl QueueView {
+    /// The queue's fields in an answer.
+    fn put(self, body: &mut Value) {
+        body["ranked_queue"] = json!(self.entry);
+        body["ranked_queue_ended"] = json!(self.ended);
+        body["ranked_waiting"] = self.waiting;
+        if let Some(searching) = self.searching {
+            body["ranked_searching"] = searching;
+        }
+    }
+}
+
+async fn queue_view(
+    state: &ProfilesState,
+    player_id: i64,
+    search: Option<RankedSearch>,
+) -> Result<QueueView, sqlx::Error> {
     let (entry, ended) = ranked_queue::get(&state.pool, player_id).await?;
     let (count, since) =
         ranked_queue::waiting(&state.pool, player_id, &state.busy_profiles()).await?;
+    let searching = match search {
+        Some(search) => Some(state.ranked_searching(player_id, search).await?),
+        None => None,
+    };
     let busy = entry.as_ref().is_some_and(|entry| entry.state != "waiting");
     Ok(QueueView {
         entry,
@@ -312,17 +361,15 @@ async fn queue_view(state: &ProfilesState, player_id: i64) -> Result<QueueView, 
         } else {
             Value::Null
         },
+        searching,
         busy,
     })
 }
 
 fn queue_answer_body(view: QueueView) -> Response {
-    Json(json!({
-        "ranked_queue": view.entry,
-        "ranked_queue_ended": view.ended,
-        "ranked_waiting": view.waiting,
-    }))
-    .into_response()
+    let mut body = json!({});
+    view.put(&mut body);
+    Json(body).into_response()
 }
 
 #[derive(Deserialize)]
@@ -419,7 +466,7 @@ pub(super) async fn queue_join(
     {
         return database_error(error);
     }
-    match queue_view(&state, player.id).await {
+    match queue_view(&state, player.id, RankedSearch::of(&headers)).await {
         Ok(mut view) => {
             // Alone in the queue. From a notice that someone waits, they are
             // too late: the player is told, and their game or launcher asks
@@ -507,7 +554,7 @@ pub(super) async fn queue_answer(
         Ok(Answered::Accepted { .. }) => {}
         Err(error) => return database_error(error),
     }
-    match queue_view(&state, player.id).await {
+    match queue_view(&state, player.id, RankedSearch::of(&headers)).await {
         Ok(view) => queue_answer_body(view),
         Err(error) => database_error(error),
     }
@@ -534,7 +581,7 @@ pub(super) async fn queue_failed(
         Ok(ended) => state.pairings.end_offers(ended),
         Err(error) => return database_error(error),
     }
-    match queue_view(&state, player.id).await {
+    match queue_view(&state, player.id, RankedSearch::of(&headers)).await {
         Ok(view) => queue_answer_body(view),
         Err(error) => database_error(error),
     }
@@ -787,8 +834,9 @@ pub(super) async fn current(
         Ok(found) => found,
         Err(error) => return database_error(error),
     };
-    // Their place in the RANKED queue, and whether others wait there.
-    let queue = match queue_view(&state, player.id).await {
+    // Their place in the RANKED queue, and whether others wait there (or
+    // search in the game's own RANKED search).
+    let queue = match queue_view(&state, player.id, RankedSearch::of(&headers)).await {
         Ok(queue) => queue,
         Err(error) => return database_error(error),
     };
@@ -814,31 +862,31 @@ pub(super) async fn current(
                 _ => 5,
             };
             match state.view(&found, &player).await {
-                Ok(view) => Json(json!({
-                    "match": view,
-                    "search": searching,
-                    "party": party,
-                    "ranked_queue": queue.entry,
-                    "ranked_queue_ended": queue.ended,
-                    "ranked_waiting": queue.waiting,
-                    "poll_interval": soon(if searching.is_some() { 2 } else { poll_interval }),
-                    "server_time": server_time,
-                }))
-                .into_response(),
+                Ok(view) => {
+                    let mut body = json!({
+                        "match": view,
+                        "search": searching,
+                        "party": party,
+                        "poll_interval": soon(if searching.is_some() { 2 } else { poll_interval }),
+                        "server_time": server_time,
+                    });
+                    queue.put(&mut body);
+                    Json(body).into_response()
+                }
                 Err(error) => database_error(error),
             }
         }
-        Ok(None) => Json(json!({
-            "match": null,
-            "search": searching,
-            "party": party,
-            "ranked_queue": queue.entry,
-            "ranked_queue_ended": queue.ended,
-            "ranked_waiting": queue.waiting,
-            "poll_interval": soon(if searching.is_some() { 2 } else { 5 }),
-            "server_time": server_time,
-        }))
-        .into_response(),
+        Ok(None) => {
+            let mut body = json!({
+                "match": null,
+                "search": searching,
+                "party": party,
+                "poll_interval": soon(if searching.is_some() { 2 } else { 5 }),
+                "server_time": server_time,
+            });
+            queue.put(&mut body);
+            Json(body).into_response()
+        }
         Err(error) => database_error(error),
     }
 }
@@ -2039,6 +2087,55 @@ impl ProfilesState {
             .filter(|(_, presence)| matches!(presence.status, Some(2..=6)))
             .map(|(profile_id, _)| profile_id)
             .collect()
+    }
+
+    /// Who is in the game's own RANKED search for one player whom `search`,
+    /// a RANKED search by the player's game, would meet there now
+    /// (docs/profiles.md, "RANKED queue"): searching by DWC's status too (a
+    /// session outlasts its search a while), no game kept for a set, none of
+    /// the player's own, of somebody they blocked or who blocked them, and
+    /// where RANKED needs Discord only those of Discord players with their
+    /// mariostrikers.gg profile. `{"count", "since"}`, since when the
+    /// longest of them searches, or null for nobody.
+    async fn ranked_searching(
+        &self,
+        player_id: i64,
+        search: RankedSearch,
+    ) -> Result<Value, sqlx::Error> {
+        let since: HashMap<i32, Option<OffsetDateTime>> = self
+            .gpcm
+            .presence()
+            .into_iter()
+            .filter(|(_, presence)| presence.status == Some(3))
+            .map(|(profile_id, presence)| (profile_id, presence.status_since))
+            .collect();
+        let mut profiles = serverbrowser::ranked_searchers(
+            &self.pairings,
+            &self.master.sessions(),
+            search.version,
+            search.rules,
+        );
+        profiles.retain(|profile_id| since.contains_key(profile_id));
+        if !profiles.is_empty() {
+            profiles = ranked_queue::others_to_meet(&self.pool, player_id, &profiles).await?;
+        }
+        if self.config.ranked_discord_only() && !profiles.is_empty() {
+            let ready =
+                serverbrowser::DiscordGate::new(self.pool.clone(), self.config.test_sign_in)
+                    .players(&profiles)
+                    .await
+                    .ready;
+            profiles.retain(|profile_id| ready.contains(profile_id));
+        }
+        if profiles.is_empty() {
+            return Ok(Value::Null);
+        }
+        let longest = profiles
+            .iter()
+            .filter_map(|profile_id| since.get(profile_id).copied().flatten())
+            .min()
+            .unwrap_or_else(OffsetDateTime::now_utc);
+        Ok(json!({ "count": profiles.len(), "since": longest.unix_timestamp() }))
     }
 
     async fn respond(&self, status: StatusCode, found: &Match, player: &Player) -> Response {

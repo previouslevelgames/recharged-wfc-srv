@@ -308,6 +308,23 @@ impl Pairings {
     pub fn search_kept(&self, profile_id: i32) -> bool {
         self.search_visible_to(profile_id) != Visible::Everyone
     }
+
+    /// The RANKED queue's offer `profile_id`'s game is kept for, if it is:
+    /// its ranked search lists only the other player's game.
+    pub fn offer_of(&self, profile_id: i32) -> Option<i64> {
+        let now = Instant::now();
+        let offers = self.offers.lock().unwrap();
+        offers
+            .iter()
+            .find(|(_, set)| {
+                set.seats
+                    .iter()
+                    .flatten()
+                    .flat_map(|games| games.ready.iter().chain(&games.replaced))
+                    .any(|ready| ready.profile_id == profile_id && ready.live(now))
+            })
+            .map(|(&offer_id, _)| offer_id)
+    }
 }
 
 /// `profile_id` leaves every seat of `sets`.
@@ -604,6 +621,10 @@ mod tests {
         assert_eq!(pairings.visible_to(1), Visible::Everyone);
         assert!(!pairings.kept(1));
         assert_eq!(pairings.set_of(1), None);
+        // The offer that keeps each, for the dashboard.
+        assert_eq!(pairings.offer_of(1), Some(9));
+        assert_eq!(pairings.offer_of(2), Some(9));
+        assert_eq!(pairings.offer_of(3), None);
         // Met as long as one of them says so.
         assert!(!pairings.ranked_met(9));
         pairings.ranked_ready(9, 0, 1, "R4QE", true);
@@ -613,6 +634,7 @@ mod tests {
         pairings.end_offers([9]);
         assert_eq!(pairings.ranked_opponent(9, 0), None);
         assert_eq!(pairings.search_visible_to(1), Visible::Everyone);
+        assert_eq!(pairings.offer_of(1), None);
         assert_eq!(pairings.ranked_arrived(9), [false, false]);
     }
 

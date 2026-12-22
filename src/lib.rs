@@ -254,6 +254,7 @@ impl App {
             router = router.merge(profiles::router(
                 self.pool.clone(),
                 self.gpcm.clone(),
+                self.master.clone(),
                 self.pairings.clone(),
                 countries,
                 config,

@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.offer_id AS \"offer_id!\", o.offered_at AS \"offered_at!\",\n                  o.first_accepted_at AS \"first_accepted_at?\",\n                  o.second_accepted_at AS \"second_accepted_at?\", o.going_at AS \"going_at?\",\n                  o.ended_at AS \"ended_at?\", o.outcome AS \"outcome?\",\n                  f.player_id AS \"first_player!\", s.player_id AS \"second_player!\"\n           FROM ranked_offers o\n           JOIN ranked_queue f ON f.entry_id = o.first_entry\n           JOIN ranked_queue s ON s.entry_id = o.second_entry\n           WHERE greatest(o.offered_at, o.first_accepted_at, o.second_accepted_at, o.going_at,\n                          o.ended_at) > now() - make_interval(secs => $1)\n           ORDER BY greatest(o.offered_at, o.first_accepted_at, o.second_accepted_at, o.going_at,\n                             o.ended_at) DESC\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "offered_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offered_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "first_accepted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "first_accepted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "second_accepted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "second_accepted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "going_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "going_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ended_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "outcome?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "first_player!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "second_player!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "c6e7043b5ed178aa9713690e711e82c89ab6a8798f68db242bb40abcb873c19b"
+}

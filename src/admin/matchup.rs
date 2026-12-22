@@ -63,13 +63,19 @@ pub struct Live {
     /// Its games' master-server sessions, the freshest first.
     sessions: Vec<GameSession>,
     /// Whom its ranked search may list: `everyone`, `only` its set's other
-    /// games, or `nobody` (a set keeps it and another of the set's games is
-    /// not ready).
+    /// games (or its RANKED queue opponent's), or `nobody` (a set or an offer
+    /// keeps it and another of their games is not ready).
     sees: &'static str,
-    /// With `only`: the profiles of the set's other games.
+    /// With `only`: the profiles of the set's other games, or of the other
+    /// game of the RANKED queue's offer.
     others: Vec<i32>,
-    /// Whether a set keeps its game out of everyone else's searches.
+    /// Whether a set or an offer keeps its game out of everyone else's
+    /// searches.
     kept: bool,
+    /// The set that keeps it, or the RANKED queue's offer (its match is
+    /// RANKED, rated as any other); none: neither does.
+    set: Option<i64>,
+    queue_offer: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -260,6 +266,8 @@ pub fn live(sessions: &[(SocketAddr, Session)], pairings: &Pairings, profile_id:
         sees,
         others,
         kept: pairings.search_kept(profile_id),
+        set: pairings.set_of(profile_id),
+        queue_offer: pairings.offer_of(profile_id),
     }
 }
 

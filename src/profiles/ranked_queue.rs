@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tracing::info;
 
-use super::matches::HEARTBEAT_TIMEOUT_SECS;
+/// For the dashboard's view of the queue (src/admin/queue.rs).
+pub(crate) use super::matches::HEARTBEAT_TIMEOUT_SECS;
 use crate::pairing::Pairings;
 
 /// How long both players have to accept an offer.
@@ -452,6 +453,32 @@ pub async fn waiting(
     .fetch_one(pool)
     .await?;
     Ok((row.count, row.since))
+}
+
+/// Of the WFC profiles `profiles` (in the game's own RANKED search), those
+/// that play for neither the player nor somebody they blocked or who
+/// blocked them: whom the player could meet there.
+pub async fn others_to_meet(
+    pool: &PgPool,
+    player_id: i64,
+    profiles: &[i32],
+) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT searcher.profile_id AS "profile_id!"
+           FROM unnest($2::INT[]) AS searcher(profile_id)
+           WHERE NOT EXISTS (
+               SELECT 1 FROM player_wfc_profiles w
+               WHERE w.profile_id = searcher.profile_id
+                 AND (w.player_id = $1
+                      OR EXISTS (SELECT 1 FROM blocks b
+                                 WHERE (b.player_id = w.player_id AND b.blocked_id = $1)
+                                    OR (b.player_id = $1 AND b.blocked_id = w.player_id))))
+           ORDER BY searcher.profile_id"#,
+        player_id,
+        profiles,
+    )
+    .fetch_all(pool)
+    .await
 }
 
 /// Moves the queue on, one sweep at a time: ends the stays of players who
