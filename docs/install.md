@@ -437,11 +437,13 @@ matchmaking events. Without `with`, it shows one profile.
 A player in the RANKED queue is in no matchmaking until an offer sends their
 game to RANKED. `GET /admin/api/matchmaking` has `queue`: `entries`, everyone
 in it now, the longest waiting first, with `state` and `notice` (as
-`ranked_queue` in [profiles.md](profiles.md#ranked-queue)), `held` (why
+`ranked_queue` in [profiles.md](profiles.md#ranked-queue)), `elo` (with
+RANKED by skill on, their ELO, if the server knows it), `held` (why
 nobody is put together with them now: `quiet`, their Recharged unheard for a
 minute; `match`; `online`, in the game's own online matchmaking or match; or
 `challenged`), `apart` (the waiting players they are not put together with:
-`blocked`, or `failed` for `secs` after an offer of theirs fell through) and
+`blocked`; `failed` for `secs` after an offer of theirs fell through; or
+`skill` for `secs`, their ELOs `gap` apart, until a window takes it in) and
 `offer` (the opponent, both answers, the seconds left, and whether each game
 reached the RANKED search and met), and `events`, the last day's joins,
 offers, answers and ends, the latest first.

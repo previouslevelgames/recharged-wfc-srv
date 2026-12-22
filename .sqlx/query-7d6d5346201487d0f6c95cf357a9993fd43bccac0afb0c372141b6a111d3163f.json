@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.entry_id, q.player_id,\n                  CASE WHEN q.avoid_until > now() THEN q.avoid_id END AS avoid_id,\n                  extract(epoch FROM now() - q.joined_at)::BIGINT AS \"waited!\",\n                  (SELECT i.external_id FROM player_identities i\n                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS \"discord?\"\n           FROM ranked_queue q JOIN players p ON p.player_id = q.player_id\n           WHERE q.ended_at IS NULL AND q.offer_id IS NULL\n             AND p.heartbeat_at > now() - make_interval(secs => $1)\n             AND (coalesce(p.activity, '') <> 'match' OR p.match_kind IN ('cpu', 'training'))\n             AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles w\n                             WHERE w.player_id = q.player_id AND w.profile_id = ANY($2))\n             AND NOT EXISTS (SELECT 1 FROM matches m\n                             WHERE m.state = 'challenged'\n                               AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner))\n           ORDER BY q.joined_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "player_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_queue",
+            "name": "player_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "avoid_id",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "waited!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "discord?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7d6d5346201487d0f6c95cf357a9993fd43bccac0afb0c372141b6a111d3163f"
+}

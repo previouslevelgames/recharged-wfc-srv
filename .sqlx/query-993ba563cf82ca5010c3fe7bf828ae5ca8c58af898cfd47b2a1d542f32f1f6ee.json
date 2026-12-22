@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.entry_id AS \"entry_id!\", q.player_id AS \"player_id!\", q.via AS \"via!\",\n                  q.game AS \"game!\", q.joined_at AS \"joined_at!\", q.notice AS \"notice?\",\n                  p.activity AS \"activity?\", p.match_kind AS \"match_kind?\",\n                  extract(epoch FROM now() - p.heartbeat_at)::BIGINT AS \"heard_secs?\",\n                  CASE WHEN q.avoid_until > now() THEN q.avoid_id END AS \"avoid_id?\",\n                  extract(epoch FROM q.avoid_until - now())::BIGINT AS \"avoid_secs?\",\n                  EXISTS (SELECT 1 FROM player_wfc_profiles w\n                          WHERE w.player_id = q.player_id AND w.profile_id = ANY($1)) AS \"online!\",\n                  EXISTS (SELECT 1 FROM matches m\n                          WHERE m.state = 'challenged'\n                            AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner))\n                      AS \"challenged!\",\n                  o.offer_id AS \"offer_id?\", o.offered_at AS \"offered_at?\",\n                  (o.first_entry = q.entry_id) AS \"first?\",\n                  CASE WHEN o.first_entry = q.entry_id THEN o.second_entry ELSE o.first_entry END\n                      AS \"opponent_entry?\",\n                  (o.first_accepted_at IS NOT NULL) AS \"first_accepted?\",\n                  (o.second_accepted_at IS NOT NULL) AS \"second_accepted?\",\n                  extract(epoch FROM now() - o.offered_at)::BIGINT AS \"offered_secs?\",\n                  extract(epoch FROM now() - o.going_at)::BIGINT AS \"going_secs?\"\n           FROM ranked_queue q\n           JOIN players p ON p.player_id = q.player_id\n           LEFT JOIN ranked_offers o ON o.offer_id = q.offer_id AND o.ended_at IS NULL\n           WHERE q.ended_at IS NULL\n           ORDER BY q.joined_at, q.entry_id",
+  "query": "SELECT q.entry_id AS \"entry_id!\", q.player_id AS \"player_id!\", q.via AS \"via!\",\n                  q.game AS \"game!\", q.joined_at AS \"joined_at!\", q.notice AS \"notice?\",\n                  extract(epoch FROM now() - q.joined_at)::BIGINT AS \"waited!\",\n                  (SELECT i.external_id FROM player_identities i\n                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS \"discord?\",\n                  p.activity AS \"activity?\", p.match_kind AS \"match_kind?\",\n                  extract(epoch FROM now() - p.heartbeat_at)::BIGINT AS \"heard_secs?\",\n                  CASE WHEN q.avoid_until > now() THEN q.avoid_id END AS \"avoid_id?\",\n                  extract(epoch FROM q.avoid_until - now())::BIGINT AS \"avoid_secs?\",\n                  EXISTS (SELECT 1 FROM player_wfc_profiles w\n                          WHERE w.player_id = q.player_id AND w.profile_id = ANY($1)) AS \"online!\",\n                  EXISTS (SELECT 1 FROM matches m\n                          WHERE m.state = 'challenged'\n                            AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner))\n                      AS \"challenged!\",\n                  o.offer_id AS \"offer_id?\", o.offered_at AS \"offered_at?\",\n                  (o.first_entry = q.entry_id) AS \"first?\",\n                  CASE WHEN o.first_entry = q.entry_id THEN o.second_entry ELSE o.first_entry END\n                      AS \"opponent_entry?\",\n                  (o.first_accepted_at IS NOT NULL) AS \"first_accepted?\",\n                  (o.second_accepted_at IS NOT NULL) AS \"second_accepted?\",\n                  extract(epoch FROM now() - o.offered_at)::BIGINT AS \"offered_secs?\",\n                  extract(epoch FROM now() - o.going_at)::BIGINT AS \"going_secs?\"\n           FROM ranked_queue q\n           JOIN players p ON p.player_id = q.player_id\n           LEFT JOIN ranked_offers o ON o.offer_id = q.offer_id AND o.ended_at IS NULL\n           WHERE q.ended_at IS NULL\n           ORDER BY q.joined_at, q.entry_id",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,18 @@
       },
       {
         "ordinal": 6,
+        "name": "waited!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "discord?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
         "name": "activity?",
         "type_info": "Text",
         "origin": {
@@ -81,7 +93,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "match_kind?",
         "type_info": "Text",
         "origin": {
@@ -92,37 +104,37 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "heard_secs?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "avoid_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "avoid_secs?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "online!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "challenged!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "offer_id?",
         "type_info": "Int8",
         "origin": {
@@ -133,7 +145,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "offered_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -144,37 +156,37 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "first?",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "opponent_entry?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 19,
         "name": "first_accepted?",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 20,
         "name": "second_accepted?",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 21,
         "name": "offered_secs?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 22,
         "name": "going_secs?",
         "type_info": "Int8",
         "origin": "Expression"
@@ -192,6 +204,8 @@
       false,
       false,
       true,
+      null,
+      null,
       true,
       true,
       null,
@@ -209,5 +223,5 @@
       null
     ]
   },
-  "hash": "3626d25b363bbc88c306f1cae09be6cc631458fef9158a23d55a4342a86eb107"
+  "hash": "993ba563cf82ca5010c3fe7bf828ae5ca8c58af898cfd47b2a1d542f32f1f6ee"
 }

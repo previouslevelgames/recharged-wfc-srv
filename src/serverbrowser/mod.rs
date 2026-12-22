@@ -25,7 +25,7 @@
 mod crypt;
 mod discord;
 mod filter;
-mod skill;
+pub(crate) mod skill;
 
 use std::{
     collections::HashSet,

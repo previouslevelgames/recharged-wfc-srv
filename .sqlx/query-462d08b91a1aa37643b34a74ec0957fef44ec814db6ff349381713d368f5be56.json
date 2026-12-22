@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT extract(epoch FROM q.joined_at)::BIGINT AS \"joined!\",\n                  extract(epoch FROM now() - q.joined_at)::BIGINT AS \"waited!\",\n                  (SELECT i.external_id FROM player_identities i\n                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS \"discord?\"\n           FROM ranked_queue q JOIN players p ON p.player_id = q.player_id\n           WHERE q.ended_at IS NULL AND q.offer_id IS NULL AND q.notice IS NULL\n             AND q.player_id <> $2\n             AND p.heartbeat_at > now() - make_interval(secs => $1)\n             AND (coalesce(p.activity, '') <> 'match' OR p.match_kind IN ('cpu', 'training'))\n             AND NOT EXISTS (SELECT 1 FROM player_wfc_profiles w\n                             WHERE w.player_id = q.player_id AND w.profile_id = ANY($3))\n             AND NOT EXISTS (SELECT 1 FROM matches m\n                             WHERE m.state = 'challenged'\n                               AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner))\n             AND NOT EXISTS (SELECT 1 FROM blocks b\n                             WHERE (b.player_id = q.player_id AND b.blocked_id = $2)\n                                OR (b.player_id = $2 AND b.blocked_id = q.player_id))\n             AND NOT coalesce(q.avoid_id = $2 AND q.avoid_until > now(), false)\n             AND NOT EXISTS (SELECT 1 FROM ranked_queue mine\n                             WHERE mine.player_id = $2 AND mine.ended_at IS NULL\n                               AND mine.avoid_id = q.player_id AND mine.avoid_until > now())",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "joined!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "waited!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "discord?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "462d08b91a1aa37643b34a74ec0957fef44ec814db6ff349381713d368f5be56"
+}

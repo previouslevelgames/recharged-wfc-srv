@@ -3,7 +3,7 @@
 //! updates; until an owner switches one, the environment's value stands.
 
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 
 /// Sign-in with a name alone, without Discord (docs/profiles.md).
@@ -29,19 +29,23 @@ pub struct Switch {
 }
 
 /// The switch `name`, if an owner ever set it.
-pub async fn get(pool: &PgPool, name: &str) -> Result<Option<Switch>, sqlx::Error> {
+pub async fn get(conn: impl PgExecutor<'_>, name: &str) -> Result<Option<Switch>, sqlx::Error> {
     sqlx::query_as!(
         Switch,
         "SELECT enabled, changed_by, changed_at FROM switches WHERE name = $1",
         name
     )
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
 }
 
 /// Whether `name` is on: the owner's switch, else `default`.
-pub async fn enabled(pool: &PgPool, name: &str, default: bool) -> Result<bool, sqlx::Error> {
-    Ok(get(pool, name)
+pub async fn enabled(
+    conn: impl PgExecutor<'_>,
+    name: &str,
+    default: bool,
+) -> Result<bool, sqlx::Error> {
+    Ok(get(conn, name)
         .await?
         .map_or(default, |switch| switch.enabled))
 }

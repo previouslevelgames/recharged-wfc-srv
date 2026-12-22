@@ -1,11 +1,12 @@
 //! The RANKED queue (docs/profiles.md, "RANKED queue"). A player who wants a
 //! RANKED match joins it and goes on doing something else: a match against
 //! the computer, a Strikers 101 lesson, the menus, or only the launcher. The
-//! server puts the two who waited longest together in an offer, and both
-//! have [`OFFER_SECS`] to accept. Whoever took a notice that someone waits has
-//! said yes with that: only the one who waited is asked. Then their games go
-//! to RANKED by themselves, and the server browser lists each only the other
-//! ([`Pairings::ranked_ready`]). Their match is rated like any RANKED match.
+//! server puts the two who waited longest together in an offer (with RANKED
+//! by skill on, those closest in ELO: [`pairs`]), and both have
+//! [`OFFER_SECS`] to accept. Whoever took a notice that someone waits has
+//! said yes with that. Then their games go to RANKED by themselves, and the
+//! server browser lists each only the other ([`Pairings::ranked_ready`]).
+//! Their match is rated like any RANKED match.
 //!
 //! When the opponent of an offer declines, doesn't answer, closes Recharged
 //! or never reaches the search, the other player goes back to the queue,
@@ -24,7 +25,7 @@ use tracing::info;
 
 /// For the dashboard's view of the queue (src/admin/queue.rs).
 pub(crate) use super::matches::HEARTBEAT_TIMEOUT_SECS;
-use crate::pairing::Pairings;
+use crate::{pairing::Pairings, profiles::mariostrikers, serverbrowser::skill, switches};
 
 /// How long both players have to accept an offer.
 pub const OFFER_SECS: i64 = 30;
@@ -37,6 +38,73 @@ pub const GOING_SECS: i64 = 150;
 pub const AVOID_SECS: i64 = 300;
 /// How long the end of a stay in the queue is still told.
 pub const ENDED_TOLD_SECS: i64 = 60;
+/// RANKED by skill (docs/profiles.md, "RANKED queue"): a waiting player's ELO
+/// window widens by [`skill::FIRST_WINDOW`] each time they have waited this
+/// long more…
+pub const SKILL_WIDENS_SECS: i64 = 120;
+/// …and from this long on takes in anybody.
+pub const SKILL_OPEN_SECS: i64 = 600;
+
+/// A waiting player as RANKED by skill sees them: their ELO on
+/// mariostrikers.gg (none: unknown, or RANKED by skill off) and how long they
+/// have waited, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skill {
+    pub elo: Option<i64>,
+    pub waited: i64,
+}
+
+impl Skill {
+    /// How far apart in ELO they are from `other`; none when either ELO is
+    /// unknown.
+    pub fn gap(self, other: Skill) -> Option<i64> {
+        Some((self.elo? - other.elo?).abs())
+    }
+
+    /// In how many seconds they and `other` may be put together: 0 when
+    /// their ELOs are within the wider of their two windows (the window of
+    /// whoever waited longer, which starts at [`skill::FIRST_WINDOW`]), or
+    /// either is unknown.
+    pub fn meets_in(self, other: Skill) -> i64 {
+        let Some(gap) = self.gap(other) else {
+            return 0;
+        };
+        // How long a wait it takes for a window that wide.
+        let steps = (gap + skill::FIRST_WINDOW - 1) / skill::FIRST_WINDOW - 1;
+        let wait = (steps.max(0) * SKILL_WIDENS_SECS).min(SKILL_OPEN_SECS);
+        (wait - self.waited.max(other.waited)).max(0)
+    }
+}
+
+/// Which of the waiting players `waiting` (the longest waiting first) are put
+/// together, as indexes into it, each pair's longer waiting first. Never two
+/// `apart` (one blocked the other, or their last offer fell through) nor two
+/// whom RANKED by skill keeps apart for now ([`Skill::meets_in`]). The pairs
+/// closest in ELO go first, then those with an ELO unknown, each time the
+/// longest waiting first: without ELOs, the longest waiting first.
+pub fn pairs(waiting: &[Skill], apart: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+    let mut candidates = Vec::new();
+    for first in 0..waiting.len() {
+        for second in first + 1..waiting.len() {
+            if apart(first, second) || waiting[first].meets_in(waiting[second]) > 0 {
+                continue;
+            }
+            let gap = waiting[first].gap(waiting[second]);
+            candidates.push((gap.is_none(), gap.unwrap_or(0), first, second));
+        }
+    }
+    candidates.sort_unstable();
+    let mut taken = vec![false; waiting.len()];
+    let mut pairs = Vec::new();
+    for (_, _, first, second) in candidates {
+        if !taken[first] && !taken[second] {
+            taken[first] = true;
+            taken[second] = true;
+            pairs.push((first, second));
+        }
+    }
+    pairs
+}
 
 /// The advisory lock that keeps two sweeps from pairing the same players.
 const ADVANCE_LOCK: i64 = 0x5241_4e4b_4544_5155; // "RANKEDQU"
@@ -420,15 +488,29 @@ pub async fn failed(
 /// How many players other than `player_id` wait in the queue now whom they
 /// would be put together with if they joined, and since when the longest of
 /// them waits (unix seconds): what the notices that someone waits say,
-/// without saying who. The conditions are those of [`advance`]'s pairing;
-/// only a player asked whether they stay isn't counted until they say.
+/// without saying who. The conditions are those of [`advance`]'s pairing,
+/// RANKED by skill's too; only a player asked whether they stay isn't
+/// counted until they say.
 pub async fn waiting(
     pool: &PgPool,
     player_id: i64,
     busy: &[i32],
 ) -> Result<(i64, Option<i64>), sqlx::Error> {
-    let row = sqlx::query!(
-        r#"SELECT count(*) AS "count!", min(extract(epoch FROM q.joined_at))::BIGINT AS since
+    waiting_by(pool, player_id, busy, mariostrikers::elo).await
+}
+
+/// [`waiting`], with the ELOs from `elo`.
+pub(crate) async fn waiting_by(
+    pool: &PgPool,
+    player_id: i64,
+    busy: &[i32],
+    elo: impl Fn(&str) -> Option<i64>,
+) -> Result<(i64, Option<i64>), sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT extract(epoch FROM q.joined_at)::BIGINT AS "joined!",
+                  extract(epoch FROM now() - q.joined_at)::BIGINT AS "waited!",
+                  (SELECT i.external_id FROM player_identities i
+                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS "discord?"
            FROM ranked_queue q JOIN players p ON p.player_id = q.player_id
            WHERE q.ended_at IS NULL AND q.offer_id IS NULL AND q.notice IS NULL
              AND q.player_id <> $2
@@ -450,9 +532,34 @@ pub async fn waiting(
         player_id,
         busy,
     )
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
-    Ok((row.count, row.since))
+    if rows.is_empty() {
+        return Ok((0, None));
+    }
+    // Who joined now would wait 0 s; anybody meets a player whose ELO is
+    // unknown.
+    let mine = if switches::enabled(pool, switches::RANKED_BY_SKILL, false).await? {
+        discord_id(pool, player_id).await?.as_deref().and_then(&elo)
+    } else {
+        None
+    };
+    let me = Skill {
+        elo: mine,
+        waited: 0,
+    };
+    let met: Vec<i64> = rows
+        .iter()
+        .filter(|row| {
+            let theirs = Skill {
+                elo: mine.and_then(|_| row.discord.as_deref().and_then(&elo)),
+                waited: row.waited,
+            };
+            me.meets_in(theirs) == 0
+        })
+        .map(|row| row.joined)
+        .collect();
+    Ok((met.len() as i64, met.into_iter().min()))
 }
 
 /// Of the WFC profiles `profiles` (in the game's own RANKED search), those
@@ -485,19 +592,32 @@ pub async fn others_to_meet(
 /// closed Recharged (`gone`), started a set (`left`, for `set`) or are in a
 /// party of two in `paired` (for `party`); ends the offers nobody answered in
 /// time, those whose games went to a match (`played`) and those whose games
-/// didn't meet in time; then puts waiting players together, the longest
-/// waiting first. Nobody is offered whose game is in a match other than
-/// against the computer or a Strikers 101 lesson, nor whose WFC profile is
-/// in `busy` (the game's own online matchmaking or match), nor somebody they
-/// blocked or who blocked them. Ended offers leave `pairings`. While another
-/// sweep runs this one waits for it (`wait`: a player just joined, whose
-/// answer says whether somebody was there), or leaves the queue to it.
+/// didn't meet in time; then puts waiting players together ([`pairs`]: the
+/// longest waiting first, with RANKED by skill on those closest in ELO).
+/// Nobody is offered whose game is in a match other than against the
+/// computer or a Strikers 101 lesson, nor whose WFC profile is in `busy` (the
+/// game's own online matchmaking or match), nor somebody they blocked or who
+/// blocked them. Ended offers leave `pairings`. While another sweep runs this
+/// one waits for it (`wait`: a player just joined, whose answer says whether
+/// somebody was there), or leaves the queue to it.
 pub async fn advance(
     pool: &PgPool,
     pairings: &Pairings,
     busy: &[i32],
     paired: &[i64],
     wait: bool,
+) -> Result<(), sqlx::Error> {
+    advance_by(pool, pairings, busy, paired, wait, mariostrikers::elo).await
+}
+
+/// [`advance`], with the ELOs from `elo`.
+pub(crate) async fn advance_by(
+    pool: &PgPool,
+    pairings: &Pairings,
+    busy: &[i32],
+    paired: &[i64],
+    wait: bool,
+    elo: impl Fn(&str) -> Option<i64>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     if wait {
@@ -720,11 +840,13 @@ pub async fn advance(
         ended_offers.push(offer.offer_id);
     }
 
-    // Put the waiting players together, the longest waiting first.
+    // Put the waiting players together.
     let waiting = sqlx::query!(
         r#"SELECT q.entry_id, q.player_id,
                   CASE WHEN q.avoid_until > now() THEN q.avoid_id END AS avoid_id,
-                  extract(epoch FROM now() - q.joined_at)::BIGINT AS "waited!"
+                  extract(epoch FROM now() - q.joined_at)::BIGINT AS "waited!",
+                  (SELECT i.external_id FROM player_identities i
+                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS "discord?"
            FROM ranked_queue q JOIN players p ON p.player_id = q.player_id
            WHERE q.ended_at IS NULL AND q.offer_id IS NULL
              AND p.heartbeat_at > now() - make_interval(secs => $1)
@@ -759,16 +881,19 @@ pub async fn advance(
                             == (second.player_id, first.player_id)
                 })
         };
-        let mut taken = vec![false; waiting.len()];
-        for first in 0..waiting.len() {
-            if taken[first] {
-                continue;
-            }
-            let Some(second) =
-                (first + 1..waiting.len()).find(|&second| !taken[second] && !apart(first, second))
-            else {
-                continue;
-            };
+        let by_skill = switches::enabled(&mut *tx, switches::RANKED_BY_SKILL, false).await?;
+        let skills: Vec<Skill> = waiting
+            .iter()
+            .map(|entry| Skill {
+                elo: if by_skill {
+                    entry.discord.as_deref().and_then(&elo)
+                } else {
+                    None
+                },
+                waited: entry.waited,
+            })
+            .collect();
+        for (first, second) in pairs(&skills, apart) {
             let offer_id = sqlx::query_scalar!(
                 "INSERT INTO ranked_offers (first_entry, second_entry) VALUES ($1, $2)
                  RETURNING offer_id",
@@ -786,11 +911,10 @@ pub async fn advance(
             )
             .execute(&mut *tx)
             .await?;
-            taken[first] = true;
-            taken[second] = true;
             info!(target: "ranked_queue", offer = offer_id, first = waiting[first].player_id,
                   second = waiting[second].player_id, first_waited = waiting[first].waited,
-                  second_waited = waiting[second].waited, "offered");
+                  second_waited = waiting[second].waited, first_elo = skills[first].elo,
+                  second_elo = skills[second].elo, "offered");
         }
     }
     tx.commit().await?;
@@ -853,4 +977,83 @@ async fn back_to_waiting_in(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(elo: Option<i64>, waited: i64) -> Skill {
+        Skill { elo, waited }
+    }
+
+    #[test]
+    fn the_longer_wait_widens_the_elo_window_until_anybody_meets() {
+        let fresh = skill(Some(1500), 0);
+        assert_eq!(fresh.meets_in(skill(Some(1600), 0)), 0);
+        // 101 apart: the second window, after two minutes of either's wait.
+        assert_eq!(fresh.meets_in(skill(Some(1601), 0)), 120);
+        assert_eq!(fresh.meets_in(skill(Some(1601), 100)), 20);
+        assert_eq!(skill(Some(1601), 100).meets_in(fresh), 20);
+        assert_eq!(fresh.meets_in(skill(Some(1601), 120)), 0);
+        // 499 apart needs the fifth window (500), from eight minutes on.
+        assert_eq!(fresh.meets_in(skill(Some(1999), 300)), 180);
+        assert_eq!(fresh.meets_in(skill(Some(1899), 300)), 60);
+        // From ten minutes on, anybody.
+        assert_eq!(fresh.meets_in(skill(Some(4000), 0)), SKILL_OPEN_SECS);
+        assert_eq!(fresh.meets_in(skill(Some(4000), 599)), 1);
+        assert_eq!(fresh.meets_in(skill(Some(4000), 600)), 0);
+        // An unknown ELO meets anybody.
+        assert_eq!(fresh.meets_in(skill(None, 0)), 0);
+        assert_eq!(skill(None, 0).meets_in(skill(Some(4000), 0)), 0);
+        assert_eq!(fresh.gap(skill(Some(1450), 0)), Some(50));
+        assert_eq!(fresh.gap(skill(None, 0)), None);
+    }
+
+    #[test]
+    fn the_pairs_closest_in_elo_go_first() {
+        // The longest waiting first.
+        let waiting = [
+            skill(Some(1500), 90),
+            skill(Some(1900), 80),
+            skill(Some(1880), 30),
+            skill(Some(1450), 10),
+        ];
+        assert_eq!(pairs(&waiting, |_, _| false), [(1, 2), (0, 3)]);
+        assert_eq!(pairs(&waiting, |a, b| (a, b) == (1, 2)), [(0, 3)]);
+        // Three within reach of each other: the two closest, though the
+        // first waited longest.
+        let waiting = [
+            skill(Some(1500), 90),
+            skill(Some(1580), 50),
+            skill(Some(1590), 10),
+        ];
+        assert_eq!(pairs(&waiting, |_, _| false), [(1, 2)]);
+        // 290 apart: after four minutes' wait.
+        let waiting = [skill(Some(1500), 250), skill(Some(1790), 0)];
+        assert_eq!(pairs(&waiting, |_, _| false), [(0, 1)]);
+        let waiting = [skill(Some(1500), 200), skill(Some(1790), 0)];
+        assert_eq!(pairs(&waiting, |_, _| false), []);
+    }
+
+    #[test]
+    fn unknown_elos_meet_anybody_after_the_known_pairs() {
+        let waiting = [
+            skill(None, 90),
+            skill(Some(1500), 50),
+            skill(Some(1550), 10),
+        ];
+        assert_eq!(pairs(&waiting, |_, _| false), [(1, 2)]);
+        let waiting = [skill(None, 90), skill(Some(1500), 50)];
+        assert_eq!(pairs(&waiting, |_, _| false), [(0, 1)]);
+        // Without ELOs (RANKED by skill off): the longest waiting first.
+        let waiting = [
+            skill(None, 90),
+            skill(None, 50),
+            skill(None, 10),
+            skill(None, 5),
+        ];
+        assert_eq!(pairs(&waiting, |_, _| false), [(0, 1), (2, 3)]);
+        assert_eq!(pairs(&waiting, |a, b| (a, b) == (0, 1)), [(0, 2), (1, 3)]);
+    }
 }
