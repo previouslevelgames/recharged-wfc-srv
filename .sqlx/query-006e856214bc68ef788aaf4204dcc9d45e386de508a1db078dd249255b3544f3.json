@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_queue SET offer_id = $1, notice = NULL\n                 WHERE entry_id IN ($2, $3) AND ended_at IS NULL AND offer_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "006e856214bc68ef788aaf4204dcc9d45e386de508a1db078dd249255b3544f3"
+}

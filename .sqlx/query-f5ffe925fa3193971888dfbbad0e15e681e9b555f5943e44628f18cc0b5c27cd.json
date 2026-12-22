@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_offers\n         SET first_accepted_at = CASE WHEN first_entry = $2 THEN coalesce(first_accepted_at, now())\n                                      ELSE first_accepted_at END,\n             second_accepted_at = CASE WHEN second_entry = $2 THEN coalesce(second_accepted_at, now())\n                                       ELSE second_accepted_at END\n         WHERE offer_id = $1 AND ended_at IS NULL AND going_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f5ffe925fa3193971888dfbbad0e15e681e9b555f5943e44628f18cc0b5c27cd"
+}

@@ -238,7 +238,7 @@ pub async fn names(
 pub fn live(sessions: &[(SocketAddr, Session)], pairings: &Pairings, profile_id: i32) -> Live {
     let mut games: Vec<&(SocketAddr, Session)> = sessions_of(sessions, profile_id).collect();
     games.sort_by_key(|(_, session)| session.quiet_for());
-    let (sees, others) = match pairings.visible_to(profile_id) {
+    let (sees, others) = match pairings.search_visible_to(profile_id) {
         Visible::Everyone => ("everyone", Vec::new()),
         Visible::Only(others) => ("only", others),
         Visible::Nobody => ("nobody", Vec::new()),
@@ -259,7 +259,7 @@ pub fn live(sessions: &[(SocketAddr, Session)], pairings: &Pairings, profile_id:
             .collect(),
         sees,
         others,
-        kept: pairings.kept(profile_id),
+        kept: pairings.search_kept(profile_id),
     }
 }
 

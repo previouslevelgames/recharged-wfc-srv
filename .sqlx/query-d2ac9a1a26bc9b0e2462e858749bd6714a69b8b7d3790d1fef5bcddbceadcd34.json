@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.offer_id, (o.first_entry = q.entry_id) AS \"first!\"\n           FROM ranked_queue q JOIN ranked_offers o ON o.offer_id = q.offer_id\n           WHERE q.player_id = $1 AND q.ended_at IS NULL AND o.ended_at IS NULL\n             AND o.going_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "offer_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "offer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "first!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "d2ac9a1a26bc9b0e2462e858749bd6714a69b8b7d3790d1fef5bcddbceadcd34"
+}

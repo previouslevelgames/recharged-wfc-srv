@@ -39,6 +39,8 @@ mod names;
 mod parties;
 mod play;
 pub(crate) mod players;
+mod queue_posts;
+mod ranked_queue;
 mod ranked_ticket;
 pub(crate) mod rules;
 pub(crate) mod rushes;
@@ -128,6 +130,8 @@ struct ProfilesState {
     ranked_tickets: ranked_ticket::TicketKey,
     /// The parties of two and local players 2, in memory.
     parties: Arc<parties::Parties>,
+    /// The Discord channel that hears when someone waits in the RANKED queue.
+    queue_posts: queue_posts::QueuePosts,
     /// Until then no set ends because a player was not heard from: nobody was
     /// while the server was gone ([`SWEEP_AFTER_START`]).
     unheard_until: Option<Instant>,
@@ -186,6 +190,7 @@ fn router_with(
         None => ranked_ticket::TicketKey::for_this_run(),
     };
     info!(target: "profiles", public_key = %ranked_ticket::hex(&ranked_tickets.public_key()), "RANKED tickets signed");
+    let queue_posts = queue_posts::QueuePosts::new(config.ranked_queue_webhook.clone());
     let state = Arc::new(ProfilesState {
         config,
         pool,
@@ -201,6 +206,7 @@ fn router_with(
         page,
         ranked_tickets,
         parties,
+        queue_posts,
         unheard_until,
     });
     let mut router = Router::new()
@@ -245,6 +251,13 @@ fn router_with(
             "/api/v1/search",
             post(play::search_start).delete(play::search_stop),
         )
+        .route(
+            "/api/v1/ranked/queue",
+            post(play::queue_join).delete(play::queue_leave),
+        )
+        .route("/api/v1/ranked/queue/answer", post(play::queue_answer))
+        .route("/api/v1/ranked/queue/ready", post(play::queue_ready))
+        .route("/api/v1/ranked/queue/failed", post(play::queue_failed))
         .route("/api/v1/matches/current", get(play::current))
         .route("/api/v1/matches/{id}", get(play::get_match))
         .route("/api/v1/matches/{id}/accept", post(play::accept))

@@ -7,7 +7,8 @@ use reqwest::Url;
 /// Every variable the profile service reads. `PUBLIC_URL` is shared with
 /// `/admin`; Discord's client, test sign-in, or both turn the service on. It
 /// also reads `SERVER_LABEL`, `GEOIP_COUNTRY_DB`, `MARIOSTRIKERS_API_KEY`,
-/// `MARIOSTRIKERS_URL`, `RANKED_NEEDS_DISCORD` and `RANKED_TICKET_KEY`.
+/// `MARIOSTRIKERS_URL`, `RANKED_NEEDS_DISCORD`, `RANKED_TICKET_KEY` and
+/// `RANKED_QUEUE_WEBHOOK`.
 pub const VARIABLES: [&str; 4] = [
     "PUBLIC_URL",
     "DISCORD_CLIENT_ID",
@@ -43,6 +44,10 @@ pub struct Config {
     /// `RANKED_TICKET_KEY`: the seed of the key that signs RANKED tickets
     /// (docs/profiles.md, "RANKED tickets"); none, a key for each run.
     pub ranked_ticket_key: Option<[u8; 32]>,
+    /// `RANKED_QUEUE_WEBHOOK`: a Discord channel's webhook, which hears when
+    /// someone starts waiting in the RANKED queue (docs/profiles.md, "RANKED
+    /// queue"); none, no posts.
+    pub ranked_queue_webhook: Option<Url>,
 }
 
 #[derive(Clone)]
@@ -118,6 +123,9 @@ impl Config {
         config.ranked_ticket_key = get("RANKED_TICKET_KEY")
             .map(|seed| super::ranked_ticket::parse_seed(&seed))
             .transpose()?;
+        config.ranked_queue_webhook = get("RANKED_QUEUE_WEBHOOK")
+            .map(|address| webhook(&address))
+            .transpose()?;
         Ok(Some(config))
     }
 
@@ -135,6 +143,7 @@ impl Config {
             mariostrikers: None,
             ranked_needs_discord: true,
             ranked_ticket_key: None,
+            ranked_queue_webhook: None,
         })
     }
 
@@ -160,6 +169,7 @@ impl fmt::Debug for Config {
             .field("mariostrikers", &self.mariostrikers)
             .field("ranked_needs_discord", &self.ranked_needs_discord)
             .field("ranked_ticket_key", &self.ranked_ticket_key.is_some())
+            .field("ranked_queue_webhook", &self.ranked_queue_webhook.is_some())
             .finish()
     }
 }
@@ -185,6 +195,17 @@ fn switch(
         Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => Ok(false),
         Some(value) => Err(format!("{name}: {value} is not true or false")),
     }
+}
+
+/// A webhook's address: HTTPS (HTTP for tests on one PC), with a path. It
+/// holds the webhook's token, so the error doesn't repeat it.
+fn webhook(address: &str) -> Result<Url, String> {
+    let url = Url::parse(address)
+        .map_err(|error| format!("RANKED_QUEUE_WEBHOOK is no address ({error})"))?;
+    if !matches!(url.scheme(), "https" | "http") || url.host().is_none() || url.path() == "/" {
+        return Err("RANKED_QUEUE_WEBHOOK: a Discord webhook's address, https://discord.com/api/webhooks/...".into());
+    }
+    Ok(url)
 }
 
 /// mariostrikers.gg's settings: none without `MARIOSTRIKERS_API_KEY`; the
@@ -350,6 +371,30 @@ mod tests {
         assert!(!format!("{config:?}").contains("ff"));
         assert!(with("not a key").is_err());
         assert_eq!(with("").unwrap().unwrap().ranked_ticket_key, None);
+    }
+
+    #[test]
+    fn the_ranked_queue_webhook_is_an_address_kept_out_of_logs() {
+        let with = |address: &'static str| {
+            from(&[
+                ("PUBLIC_URL", "https://wfc.example.com"),
+                ("PROFILES_TEST_SIGN_IN", "true"),
+                ("RANKED_QUEUE_WEBHOOK", address),
+            ])
+        };
+        let config = with("https://discord.com/api/webhooks/1/secrettoken")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            config.ranked_queue_webhook.as_ref().map(Url::as_str),
+            Some("https://discord.com/api/webhooks/1/secrettoken")
+        );
+        assert!(!format!("{config:?}").contains("secrettoken"));
+        let refused = with("discord.com/api/webhooks/1/secrettoken").unwrap_err();
+        assert!(!refused.contains("secrettoken"), "{refused}");
+        assert!(with("https://discord.com").is_err());
+        assert!(with("ftp://discord.com/api/webhooks/1/x").is_err());
+        assert_eq!(with("").unwrap().unwrap().ranked_queue_webhook, None);
     }
 
     #[test]

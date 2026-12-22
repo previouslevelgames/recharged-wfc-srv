@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ranked_offers SET ended_at = now(), outcome = $2\n         WHERE offer_id = $1 AND ended_at IS NULL\n         RETURNING first_entry, second_entry",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "first_entry"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "second_entry",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ranked_offers",
+            "name": "second_entry"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4b723e141b7a3f940321c0b36ddfe4a76ad45d96aab0a2099c6ffce4d605a18a"
+}

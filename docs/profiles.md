@@ -1398,6 +1398,97 @@ else's search lists any of them. A set's
 games don't count on the RANKED boards ([gamestats2.md](gamestats2.md),
 "`put2.asp`").
 
+### RANKED queue
+
+From 1.3.43 a player can wait for a RANKED match while they do something
+else (a match against the computer, a Strikers 101 lesson, the menus, only the
+launcher): `POST /api/v1/ranked/queue` with `"game"`, the first four
+characters of their game's id, and `"via"` where they join from (`game`, the
+default, `launcher`, or `notice`: a notice that someone waits). As for RANKED,
+only without a party (409 `in_party`) and without a set to play (409); where
+RANKED needs Discord, 403 `ranked_needs_discord` for a player without it and
+403 `mariostrikers_profile` for one the site has no profile for. A search for
+a random opponent stops. Joining again keeps the player's place. Joining with
+`notice` (TAKE IT) is the player's yes to the match with whoever waits: their
+side of the offer is accepted at once, and only the other player is still
+asked. When whoever waited has left or found another match by then, the player
+waits alone: the answer says so (`notice` `already_gone`), and their game or
+launcher asks whether they stay, by joining again as `game` or `launcher`, or
+leave. `DELETE /api/v1/ranked/queue` leaves it (204); `?for=cup` says what for
+(the game leaves it for the cup, a Striker Challenge or a match of two players
+at one computer, `cup`, `challenge`, `local`), which only the reports read.
+
+The server puts the two who waited longest together in an offer, at once when
+a second player joins. Nobody is offered whose game is in a match other than
+against the computer or a Strikers 101 lesson (`Recharged-Match` `cpu` or
+`training`; see "Activity"), in the game's own online matchmaking or match,
+with a challenge waiting, nor somebody they blocked or who blocked them. Both
+answer within 30 seconds (a player who took a notice has already): `POST
+/api/v1/ranked/queue/answer` with `{"accept": true}` or `false` (not now: the
+player leaves the queue). Once both accepted, their games go to RANKED by
+themselves and say every few seconds that they are online, as a set's do
+("Meeting in RANKED"): `POST /api/v1/ranked/queue/ready` with
+`{"profile_id", "met"}` (`met`: the game is connected to the opponent's),
+answered `{"paired", "opponent_profile"}`: the opponent's WFC profile once
+both are ready, `null` before. The two meet in RANKED as a set's games do, but
+their match is RANKED: it counts on the boards and goes to mariostrikers.gg as
+any other. The stay in the queue ends (`played`) once a game of theirs plays a
+RANKED match.
+
+When the opponent declines, doesn't answer, closes Recharged, meets somebody
+else in RANKED on the way, or their game doesn't reach the search within 150
+seconds, the other player waits again with their place and is told so
+(`notice` `opponent_gone`); when both games reached the search but found no
+connection, both wait again (`no_connection`) and are not put together for 5
+minutes. Games that met have no such limit: they choose their teams. Whoever
+didn't answer leaves the queue (`unanswered`), as whoever declined does
+(`declined`), and whoever never reached the search (`not_arrived`). A player
+who closed Recharged (`gone`), started a set or joined a party (`left`) leaves
+it too. The queue moves on with every request to the server.
+
+When the match falls through after the games met and before it started, the
+games say so: `POST /api/v1/ranked/queue/failed` with `{"why"}`, answered as
+joining is. Both then wait again with their places, told why, and are not
+put together for 5 minutes; when both games say it, the first counts.
+
+| `why` | meaning | this player | the opponent |
+| --- | --- | --- | --- |
+| `declined` | the player turned the connection down on the game's own screen | `turned_down` | `opponent_gone` |
+| `opponent_declined` | the opponent did | `opponent_gone` | `turned_down` |
+| `unanswered` | the player didn't answer there in time | leaves the queue (`unanswered`) | `opponent_gone` |
+| `opponent_unanswered` | the opponent didn't | `opponent_gone` | nothing: their game says `unanswered` |
+| `lost` | the connection was lost | `no_connection` | `no_connection` |
+
+With every `notice`, the player's game or launcher asks whether they stay in
+the queue (it joins again, which keeps their place) or leave it. The notice
+stands until they say, or until their next offer; meanwhile they wait on.
+
+`GET /api/v1/matches/current` (and the queue's routes) has `ranked_queue`:
+`{"since", "via", "state", "offer", "notice"}`, `state` `waiting`, `offered`
+(answer the offer) or `going` (both accepted), `offer` `{"expires_in",
+"accepted", "opponent_accepted"}` while there is one (`expires_in`: seconds
+left to answer, or for the games to meet); `null` outside the queue. For a
+minute after a stay ended, `ranked_queue_ended` says how: `{"outcome",
+"left_for", "secs_ago"}`, `outcome` `played`, `left`, `declined`,
+`unanswered`, `gone` or `not_arrived`. `ranked_waiting` is `{"count",
+"since"}` while others wait in the queue without an offer (how many, and
+since when the longest of them waits), else `null`: it says somebody waits,
+never who, and only counts players this one would be put together with, not
+those who have a `notice` to answer first. The answer asks again within 2
+seconds while the player has an offer.
+
+With `RANKED_QUEUE_WEBHOOK`, a Discord channel's webhook, the channel hears
+when someone starts waiting and nobody else waits: "Someone is waiting for a
+RANKED match. Open Recharged and take it!", never who, at most once in 15
+minutes, without mentions. A player who took a notice too late counts once
+they stay.
+
+Every stay in the queue is kept (`ranked_queue`, with how it ended) and every
+offer (`ranked_offers`: when each player accepted, when the games went, how
+it ended: `played`, `declined`, `unanswered`, `left`, `gone`, `not_met`, and
+once the games met `refused` (the connection turned down) or `lost`); the log
+says each step under the target `ranked_queue`.
+
 ### RANKED needs Discord
 
 With Discord sign-in, RANKED outside a set is for Discord players: a ranked

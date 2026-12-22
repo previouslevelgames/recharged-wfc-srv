@@ -35,6 +35,13 @@ struct World {
 
 impl World {
     fn new(pool: PgPool) -> Self {
+        Self::with_config(
+            pool,
+            Config::new("http://127.0.0.1:8080", None, true).unwrap(),
+        )
+    }
+
+    fn with_config(pool: PgPool, config: Config) -> Self {
         let gpcm = Arc::new(Gpcm::new(
             pool.clone(),
             Arc::<Tickets>::default(),
@@ -42,7 +49,6 @@ impl World {
         ));
         let pairings = Arc::<Pairings>::default();
         let parties = Arc::<Parties>::default();
-        let config = Config::new("http://127.0.0.1:8080", None, true).unwrap();
         let app = router_with(
             pool.clone(),
             gpcm.clone(),
@@ -6223,4 +6229,827 @@ async fn the_game_shows_the_ranked_rush_and_the_player_s_place(pool: PgPool) {
     assert_eq!(shown["me"]["place"], 2);
     // No row says the opponents' ELO, which over one match is one player's.
     assert_eq!(shown["me"].get("opponents_elo"), None);
+}
+
+/// The RANKED queue (docs/profiles.md, "RANKED queue"): one player joins in
+/// the game and plays against the computer, another from the launcher; both
+/// accept the offer, their games meet in RANKED, and the match is rated (no
+/// set keeps the games).
+#[sqlx::test]
+async fn a_ranked_queue_from_join_to_match(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let his = world.wfc_login(2, "R4QPbbbbbbb").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&birnen, his).await.0, StatusCode::OK);
+    let against_cpu = [("recharged-activity", "match"), ("recharged-match", "cpu")];
+    let in_ranked = [
+        ("recharged-activity", "match"),
+        ("recharged-match", "ranked"),
+    ];
+
+    let (status, body) = world
+        .send_from(
+            "POST",
+            "/api/v1/ranked/queue",
+            &mario,
+            Some("game"),
+            json!({"game": "R4QE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["state"], "waiting", "{body}");
+    assert_eq!(body["ranked_queue"]["via"], "game");
+    assert!(body["ranked_waiting"].is_null(), "{body}");
+
+    // Somebody waits, says the launcher, without saying who.
+    let (_, current) = world
+        .send("GET", "/api/v1/matches/current", &birnen, Value::Null)
+        .await;
+    assert_eq!(current["ranked_waiting"]["count"], 1, "{current}");
+    assert!(current["ranked_queue"].is_null());
+
+    // Mario plays against the computer meanwhile.
+    let (status, _) = world
+        .send_with(
+            "GET",
+            "/api/v1/matches/current",
+            &mario,
+            &against_cpu,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Birnen joins from the launcher: the offer goes out at once.
+    let (status, body) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue",
+            &birnen,
+            json!({"game": "R4QP", "via": "launcher"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["state"], "offered", "{body}");
+    assert_eq!(body["ranked_queue"]["offer"]["accepted"], false);
+    let (_, current) = world
+        .send_with(
+            "GET",
+            "/api/v1/matches/current",
+            &mario,
+            &against_cpu,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(current["ranked_queue"]["state"], "offered", "{current}");
+    assert_eq!(current["poll_interval"], 2);
+    about(&current["ranked_queue"]["offer"]["expires_in"], 30);
+
+    let (status, body) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &mario,
+            json!({"accept": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["offer"]["accepted"], true, "{body}");
+    assert_eq!(body["ranked_queue"]["offer"]["opponent_accepted"], false);
+    // Not ready before both accepted.
+    let (status, _) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &mario,
+            json!({"profile_id": mine}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &birnen,
+            json!({"accept": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["state"], "going", "{body}");
+    about(&body["ranked_queue"]["offer"]["expires_in"], 150);
+
+    // Their games come online and meet each other alone.
+    let (status, answer) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &mario,
+            json!({"profile_id": mine}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["paired"], false);
+    assert!(answer["opponent_profile"].is_null(), "{answer}");
+    assert_eq!(world.pairings.search_visible_to(mine), Visible::Nobody);
+    let (status, _) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &birnen,
+            json!({"profile_id": mine}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "not his profile");
+    let (_, answer) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &birnen,
+            json!({"profile_id": his}),
+        )
+        .await;
+    assert_eq!(answer["paired"], true, "{answer}");
+    assert_eq!(answer["opponent_profile"], mine, "{answer}");
+    assert_eq!(
+        world.pairings.search_visible_to(mine),
+        Visible::Only(vec![his])
+    );
+    assert_eq!(
+        world.pairings.search_visible_to(his),
+        Visible::Only(vec![mine])
+    );
+    // No set: the match is rated.
+    assert_eq!(world.pairings.visible_to(mine), Visible::Everyone);
+    assert!(!world.pairings.kept(his));
+
+    // They choose their teams for longer than the games had to meet.
+    let (_, answer) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &mario,
+            json!({"profile_id": mine, "met": true}),
+        )
+        .await;
+    assert_eq!(answer["opponent_profile"], his, "{answer}");
+    sqlx::query("UPDATE ranked_offers SET going_at = now() - interval '200 seconds'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    for token in [&mario, &birnen] {
+        let (_, current) = world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await;
+        assert_eq!(current["ranked_queue"]["state"], "going", "{current}");
+        assert_eq!(current["ranked_queue"]["offer"]["expires_in"], 0);
+    }
+
+    // Their RANKED match starts: the stay in the queue is over.
+    for token in [&mario, &birnen] {
+        world
+            .send_with(
+                "GET",
+                "/api/v1/matches/current",
+                token,
+                &in_ranked,
+                Value::Null,
+            )
+            .await;
+    }
+    let (_, current) = world
+        .send_with(
+            "GET",
+            "/api/v1/matches/current",
+            &mario,
+            &in_ranked,
+            Value::Null,
+        )
+        .await;
+    assert!(current["ranked_queue"].is_null(), "{current}");
+    assert_eq!(current["ranked_queue_ended"]["outcome"], "played");
+    assert_eq!(world.pairings.search_visible_to(mine), Visible::Everyone);
+    let outcome: String =
+        sqlx::query_scalar("SELECT outcome FROM ranked_offers ORDER BY offer_id DESC LIMIT 1")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(outcome, "played");
+}
+
+/// The Discord channel hears when someone starts waiting alone, never who,
+/// and nothing while somebody already waits.
+#[sqlx::test]
+async fn a_ranked_queue_alone_is_posted_to_the_channel(pool: PgPool) {
+    use axum::{Json, Router, extract::State, routing::post};
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let channel = Router::new()
+        .route(
+            "/api/webhooks/1/secret",
+            post(
+                |State(sent): State<Arc<tokio::sync::mpsc::UnboundedSender<Value>>>,
+                 Json(body): Json<Value>| async move {
+                    sent.send(body).unwrap();
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(Arc::new(sent));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, channel).await.unwrap() });
+    let mut config = Config::new("http://127.0.0.1:8080", None, true).unwrap();
+    config.ranked_queue_webhook = Some(
+        format!("http://{address}/api/webhooks/1/secret")
+            .parse()
+            .unwrap(),
+    );
+    let world = World::with_config(pool, config);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let join_via = async |token: &str, via: &str| {
+        world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue",
+                token,
+                json!({"game": "R4QE", "via": via}),
+            )
+            .await
+    };
+    let join = async |token: &str| join_via(token, "game").await;
+
+    // Mario takes a notice too late: nothing yet, he may leave again.
+    let (status, body) = join_via(&mario, "notice").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["notice"], "already_gone", "{body}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), received.recv())
+            .await
+            .is_err()
+    );
+    // He stays: his game joins again.
+    assert_eq!(join(&mario).await.0, StatusCode::OK);
+    let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["content"], super::queue_posts::TEXT);
+    assert!(!body.to_string().contains("Mario"), "{body}");
+    // Somebody waits: an offer, no post.
+    let (_, offered) = join(&birnen).await;
+    assert_eq!(offered["ranked_queue"]["state"], "offered", "{offered}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), received.recv())
+            .await
+            .is_err()
+    );
+}
+
+/// Opponents who decline, don't answer or never come: the other player goes
+/// back to waiting, keeping their place, and is asked whether they stay.
+#[sqlx::test]
+async fn a_ranked_queue_opponent_who_is_gone(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let peach = world.sign_in("Peach").await;
+    let luigi = world.sign_in("Luigi").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    let join = async |token: &str| {
+        world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue",
+                token,
+                json!({"game": "R4QE"}),
+            )
+            .await
+    };
+    let queue = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1
+    };
+
+    assert_eq!(join(&mario).await.0, StatusCode::OK);
+    let since = queue(&mario).await["ranked_queue"]["since"].clone();
+    let (_, body) = join(&birnen).await;
+    assert_eq!(body["ranked_queue"]["state"], "offered", "{body}");
+
+    // Birnen: not now. He leaves the queue; Mario waits again, and is asked
+    // whether he stays until he says so (his game joins again).
+    let (status, body) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &birnen,
+            json!({"accept": false}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["ranked_queue"].is_null(), "{body}");
+    assert_eq!(body["ranked_queue_ended"]["outcome"], "declined");
+    let current = queue(&mario).await;
+    assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+    assert_eq!(current["ranked_queue"]["notice"], "opponent_gone");
+    assert_eq!(current["ranked_queue"]["since"], since, "his place stays");
+    assert_eq!(
+        queue(&mario).await["ranked_queue"]["notice"],
+        "opponent_gone"
+    );
+    let (_, body) = join(&mario).await;
+    assert!(body["ranked_queue"]["notice"].is_null(), "{body}");
+    assert_eq!(body["ranked_queue"]["since"], since, "his place stays");
+    assert!(queue(&mario).await["ranked_queue"]["notice"].is_null());
+
+    // Peach comes; Mario accepts, she doesn't answer in time.
+    assert_eq!(join(&peach).await.0, StatusCode::OK);
+    world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &mario,
+            json!({"accept": true}),
+        )
+        .await;
+    sqlx::query("UPDATE ranked_offers SET offered_at = now() - interval '31 seconds'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let current = queue(&mario).await;
+    assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+    assert_eq!(current["ranked_queue"]["notice"], "opponent_gone");
+    let current = queue(&peach).await;
+    assert!(current["ranked_queue"].is_null(), "{current}");
+    assert_eq!(current["ranked_queue_ended"]["outcome"], "unanswered");
+
+    // Luigi comes; both accept, his game never reaches the search.
+    assert_eq!(join(&luigi).await.0, StatusCode::OK);
+    for token in [&mario, &luigi] {
+        let (status, _) = world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue/answer",
+                token,
+                json!({"accept": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(queue(&mario).await["ranked_queue"]["state"], "going");
+    let (_, answer) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/ready",
+            &mario,
+            json!({"profile_id": mine}),
+        )
+        .await;
+    assert_eq!(answer["paired"], false, "{answer}");
+    sqlx::query("UPDATE ranked_offers SET going_at = now() - interval '151 seconds'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let current = queue(&mario).await;
+    assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+    assert_eq!(current["ranked_queue"]["notice"], "opponent_gone");
+    assert_eq!(world.pairings.search_visible_to(mine), Visible::Everyone);
+    let current = queue(&luigi).await;
+    assert_eq!(
+        current["ranked_queue_ended"]["outcome"], "not_arrived",
+        "{current}"
+    );
+
+    // Luigi joins again: not put together with Mario so soon.
+    assert_eq!(join(&luigi).await.0, StatusCode::OK);
+    assert_eq!(queue(&luigi).await["ranked_queue"]["state"], "waiting");
+
+    // Mario leaves for the cup.
+    let (status, _) = world
+        .send(
+            "DELETE",
+            "/api/v1/ranked/queue?for=cup",
+            &mario,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let current = queue(&mario).await;
+    assert_eq!(
+        current["ranked_queue_ended"]["outcome"], "left",
+        "{current}"
+    );
+    assert_eq!(current["ranked_queue_ended"]["left_for"], "cup");
+}
+
+/// One of the two meets somebody else in RANKED on the way: the other waits
+/// again, told that their opponent is gone.
+#[sqlx::test]
+async fn a_ranked_queue_opponent_who_plays_somebody_else(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    for token in [&mario, &birnen] {
+        world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue",
+                token,
+                json!({"game": "R4QE"}),
+            )
+            .await;
+    }
+    for token in [&mario, &birnen] {
+        world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue/answer",
+                token,
+                json!({"accept": true}),
+            )
+            .await;
+    }
+    let mut current = Value::Null;
+    for _ in 0..2 {
+        (_, current) = world
+            .send_with(
+                "GET",
+                "/api/v1/matches/current",
+                &birnen,
+                &[
+                    ("recharged-activity", "match"),
+                    ("recharged-match", "ranked"),
+                ],
+                Value::Null,
+            )
+            .await;
+    }
+    assert_eq!(
+        current["ranked_queue_ended"]["outcome"], "played",
+        "{current}"
+    );
+    let (_, current) = world
+        .send("GET", "/api/v1/matches/current", &mario, Value::Null)
+        .await;
+    assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+    assert_eq!(current["ranked_queue"]["notice"], "opponent_gone");
+    assert!(current["ranked_waiting"].is_null(), "{current}");
+}
+
+/// Somebody waits, says a notice, but they left or found another match before
+/// the player took it: the player waits, and is asked whether they stay.
+#[sqlx::test]
+async fn a_ranked_queue_notice_taken_too_late(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let peach = world.sign_in("Peach").await;
+    let take = async |token: &str, via: &str| {
+        let (status, body) = world
+            .send(
+                "POST",
+                "/api/v1/ranked/queue",
+                token,
+                json!({"game": "R4QE", "via": via}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["ranked_queue"].clone()
+    };
+    let queue = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1
+    };
+
+    // Mario waited, and left.
+    take(&mario, "game").await;
+    assert_eq!(queue(&birnen).await["ranked_waiting"]["count"], 1);
+    world
+        .send("DELETE", "/api/v1/ranked/queue", &mario, Value::Null)
+        .await;
+    let entry = take(&birnen, "notice").await;
+    assert_eq!(entry["state"], "waiting", "{entry}");
+    assert_eq!(entry["notice"], "already_gone", "{entry}");
+    // Asked until he says: he stays, with his place.
+    let current = queue(&birnen).await;
+    assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+    assert_eq!(
+        current["ranked_queue"]["notice"], "already_gone",
+        "{current}"
+    );
+    // Nobody hears that he waits before he says so.
+    assert!(queue(&peach).await["ranked_waiting"].is_null());
+    let again = take(&birnen, "game").await;
+    assert!(again["notice"].is_null(), "{again}");
+    assert_eq!(again["since"], entry["since"]);
+    assert_eq!(queue(&peach).await["ranked_waiting"]["count"], 1);
+
+    // Peach takes the notice about Birnen first, then Mario.
+    let entry = take(&peach, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
+    let entry = take(&mario, "notice").await;
+    assert_eq!(entry["state"], "waiting", "{entry}");
+    assert_eq!(entry["notice"], "already_gone", "{entry}");
+    // Peach leaves after all: Birnen, told so, meets Mario instead. Mario's
+    // TAKE IT came too late for a match, so both are asked.
+    world
+        .send("DELETE", "/api/v1/ranked/queue", &peach, Value::Null)
+        .await;
+    for token in [&birnen, &mario] {
+        let current = queue(token).await;
+        assert_eq!(current["ranked_queue"]["state"], "offered", "{current}");
+        assert!(current["ranked_queue"]["notice"].is_null(), "{current}");
+        assert_eq!(
+            current["ranked_queue"]["offer"]["accepted"], false,
+            "{current}"
+        );
+    }
+}
+
+/// TAKE IT on a notice that someone waits is the player's yes to the match:
+/// only the one who waited is asked, and their yes sends both games.
+#[sqlx::test]
+async fn a_ranked_queue_taker_is_asked_nothing_more(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let peach = world.sign_in("Peach").await;
+    let post = async |token: &str, path: &str, body: Value| {
+        let (status, answer) = world.send("POST", path, token, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["ranked_queue"].clone()
+    };
+    let join = async |token: &str, via: &str| {
+        post(
+            token,
+            "/api/v1/ranked/queue",
+            json!({"game": "R4QE", "via": via}),
+        )
+        .await
+    };
+    let queue = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1["ranked_queue"]
+            .clone()
+    };
+
+    // Mario waits, Birnen takes it.
+    join(&mario, "game").await;
+    let entry = join(&birnen, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
+    assert_eq!(entry["offer"]["opponent_accepted"], false);
+    let entry = queue(&mario).await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], false, "{entry}");
+    assert_eq!(entry["offer"]["opponent_accepted"], true);
+    // Mario's yes is the last one needed.
+    let entry = post(
+        &mario,
+        "/api/v1/ranked/queue/answer",
+        json!({"accept": true}),
+    )
+    .await;
+    assert_eq!(entry["state"], "going", "{entry}");
+    assert_eq!(queue(&birnen).await["state"], "going");
+
+    // The next time Mario doesn't want to: Birnen is told, and waits. That
+    // TAKE IT was for the one match: the next offer asks Birnen as well.
+    for token in [&mario, &birnen] {
+        world
+            .send("DELETE", "/api/v1/ranked/queue", token, Value::Null)
+            .await;
+    }
+    join(&mario, "game").await;
+    assert_eq!(join(&birnen, "notice").await["offer"]["accepted"], true);
+    world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue/answer",
+            &mario,
+            json!({"accept": false}),
+        )
+        .await;
+    let entry = queue(&birnen).await;
+    assert_eq!(entry["state"], "waiting", "{entry}");
+    assert_eq!(entry["notice"], "opponent_gone", "{entry}");
+    join(&peach, "game").await;
+    let entry = queue(&birnen).await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], false, "{entry}");
+
+    // Already in the queue as well (the notice was still up in the launcher):
+    // it answers the offer that is there.
+    let entry = join(&birnen, "notice").await;
+    assert_eq!(entry["state"], "offered", "{entry}");
+    assert_eq!(entry["offer"]["accepted"], true, "{entry}");
+}
+
+/// Nobody hears of a player waiting whom they would not be put together with.
+#[sqlx::test]
+async fn a_ranked_queue_says_who_waits_for_whom(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let his = world.wfc_login(1, "R4QEaaaaaaa").await;
+    assert_eq!(world.prove(&mario, his).await.0, StatusCode::OK);
+    let waiting = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1["ranked_waiting"]
+            .clone()
+    };
+    world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue",
+            &mario,
+            json!({"game": "R4QE"}),
+        )
+        .await;
+    assert_eq!(waiting(&birnen).await["count"], 1);
+    assert!(waiting(&mario).await.is_null(), "not himself");
+
+    // He plays somebody else meanwhile: no offer for him, so no notice.
+    let play = async |kind: &str| {
+        world
+            .send_with(
+                "GET",
+                "/api/v1/matches/current",
+                &mario,
+                &[("recharged-activity", "match"), ("recharged-match", kind)],
+                Value::Null,
+            )
+            .await
+    };
+    play("local").await;
+    assert!(waiting(&birnen).await.is_null());
+    play("cpu").await;
+    assert_eq!(waiting(&birnen).await["count"], 1);
+
+    // One of them blocked the other.
+    sqlx::query(
+        "INSERT INTO blocks (player_id, blocked_id)
+         SELECT a.player_id, b.player_id FROM players a, players b
+         WHERE a.player_id < b.player_id",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert!(waiting(&birnen).await.is_null());
+}
+
+/// The games met, but the match falls through before it starts: the two wait
+/// again with their places, told why once, and are not put together again
+/// soon; whoever didn't answer the game's connection screen leaves.
+#[sqlx::test]
+async fn a_ranked_queue_match_that_falls_through(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let birnen = world.sign_in("Birnen").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let his = world.wfc_login(2, "R4QPbbbbbbb").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&birnen, his).await.0, StatusCode::OK);
+    let post = async |token: &str, route: &str, body: Value| {
+        world
+            .send("POST", &format!("/api/v1/ranked/queue{route}"), token, body)
+            .await
+    };
+    let queue = async |token: &str| {
+        world
+            .send("GET", "/api/v1/matches/current", token, Value::Null)
+            .await
+            .1
+    };
+    let outcome = async || -> String {
+        sqlx::query_scalar("SELECT outcome FROM ranked_offers ORDER BY offer_id DESC LIMIT 1")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap()
+    };
+
+    // Without an offer there is nothing to end.
+    let (status, body) = post(&mario, "/failed", json!({"why": "lost"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["ranked_queue"].is_null(), "{body}");
+    let (status, _) = post(&mario, "/failed", json!({"why": "bored"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // What each game says, then what both players are told, whether the
+    // other stays, and how the offer ended.
+    for (says, me, them, them_after, ended) in [
+        (
+            "declined",
+            "turned_down",
+            Some("opponent_gone"),
+            "waiting",
+            "refused",
+        ),
+        (
+            "opponent_declined",
+            "opponent_gone",
+            Some("turned_down"),
+            "waiting",
+            "refused",
+        ),
+        (
+            "opponent_unanswered",
+            "opponent_gone",
+            None,
+            "waiting",
+            "unanswered",
+        ),
+        (
+            "lost",
+            "no_connection",
+            Some("no_connection"),
+            "waiting",
+            "lost",
+        ),
+    ] {
+        for token in [&mario, &birnen] {
+            assert_eq!(
+                post(token, "", json!({"game": "R4QE"})).await.0,
+                StatusCode::OK
+            );
+        }
+        let since = queue(&mario).await["ranked_queue"]["since"].clone();
+        // An offer both didn't accept yet can't fall through this way.
+        post(&mario, "/answer", json!({"accept": true})).await;
+        post(&mario, "/failed", json!({"why": says})).await;
+        assert_eq!(queue(&mario).await["ranked_queue"]["state"], "offered");
+        post(&birnen, "/answer", json!({"accept": true})).await;
+        for (token, profile) in [(&mario, mine), (&birnen, his)] {
+            post(token, "/ready", json!({"profile_id": profile, "met": true})).await;
+        }
+        assert_eq!(
+            world.pairings.search_visible_to(mine),
+            Visible::Only(vec![his])
+        );
+
+        let (status, body) = post(&mario, "/failed", json!({"why": says})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ranked_queue"]["state"], "waiting", "{says}: {body}");
+        assert_eq!(body["ranked_queue"]["notice"], me, "{says}: {body}");
+        assert_eq!(body["ranked_queue"]["since"], since, "his place stays");
+        assert_eq!(world.pairings.search_visible_to(mine), Visible::Everyone);
+        assert_eq!(outcome().await, ended, "{says}");
+        // The other game says it too, from its side: told as the first said.
+        let (_, body) = post(&birnen, "/failed", json!({"why": "lost"})).await;
+        assert_eq!(body["ranked_queue"]["state"], them_after, "{says}: {body}");
+        match them {
+            Some(them) => assert_eq!(body["ranked_queue"]["notice"], them, "{says}"),
+            None => assert!(body["ranked_queue"]["notice"].is_null(), "{says}: {body}"),
+        }
+        assert_eq!(outcome().await, ended, "{says}: the first one counts");
+
+        // Both stay: they wait on, apart for now, and don't hear of each
+        // other.
+        for token in [&mario, &birnen] {
+            post(token, "", json!({"game": "R4QE"})).await;
+            let current = queue(token).await;
+            assert_eq!(current["ranked_queue"]["state"], "waiting", "{current}");
+            assert!(current["ranked_queue"]["notice"].is_null(), "{current}");
+            assert!(current["ranked_waiting"].is_null(), "{current}");
+        }
+        sqlx::query("UPDATE ranked_queue SET avoid_until = now()")
+            .execute(&world.pool)
+            .await
+            .unwrap();
+        assert_eq!(queue(&mario).await["ranked_queue"]["state"], "offered");
+        for token in [&mario, &birnen] {
+            world
+                .send("DELETE", "/api/v1/ranked/queue", token, Value::Null)
+                .await;
+        }
+    }
+
+    // Mario didn't answer on the connection screen: he leaves the queue.
+    for token in [&mario, &birnen] {
+        post(token, "", json!({"game": "R4QE"})).await;
+        post(token, "/answer", json!({"accept": true})).await;
+    }
+    for token in [&mario, &birnen] {
+        post(token, "/answer", json!({"accept": true})).await;
+    }
+    assert_eq!(queue(&mario).await["ranked_queue"]["state"], "going");
+    let (_, body) = post(&mario, "/failed", json!({"why": "unanswered"})).await;
+    assert!(body["ranked_queue"].is_null(), "{body}");
+    assert_eq!(body["ranked_queue_ended"]["outcome"], "unanswered");
+    let (_, body) = post(&birnen, "/failed", json!({"why": "opponent_unanswered"})).await;
+    assert_eq!(body["ranked_queue"]["state"], "waiting", "{body}");
+    assert_eq!(body["ranked_queue"]["notice"], "opponent_gone");
+    assert_eq!(outcome().await, "unanswered");
 }
