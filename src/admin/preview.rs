@@ -381,6 +381,7 @@ async fn serve(pool: PgPool, seed_streams_too: bool) {
         Vec::new()
     };
     let router = app.router(None, None).merge(super::router(
+        pool.clone(),
         pool,
         app.gpcm.clone(),
         app.master.clone(),

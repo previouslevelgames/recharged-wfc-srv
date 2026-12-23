@@ -49,6 +49,8 @@ const GAME_NAME: &str = "mschargedwii";
 #[derive(Clone)]
 pub struct App {
     pool: sqlx::PgPool,
+    /// `/admin`'s connections ([`App::with_admin_pool`]).
+    admin_pool: sqlx::PgPool,
     tickets: Arc<nas::Tickets>,
     gpcm: Arc<gpcm::Gpcm>,
     master: Arc<master::Master>,
@@ -124,6 +126,7 @@ impl App {
             streams: None,
             ranked_discord: None,
             ranked_skill: None,
+            admin_pool: pool.clone(),
             pool,
             tickets,
             run,
@@ -154,6 +157,14 @@ impl App {
             Some(run) => run.stop(&self.pool).await,
             None => Ok(()),
         }
+    }
+
+    /// `/admin` reads and changes the database on the connections of `pool`,
+    /// to the same database: a long report or CSV download then never keeps
+    /// a game's login waiting for one. Without it `/admin` shares the games'.
+    pub fn with_admin_pool(mut self, pool: sqlx::PgPool) -> Self {
+        self.admin_pool = pool;
+        self
     }
 
     /// Keeps replays of ranked games with a top player, with `config`.
@@ -238,6 +249,7 @@ impl App {
             .is_some_and(|config| config.mariostrikers.is_some());
         if let Some(config) = admin {
             router = router.merge(admin::router(
+                self.admin_pool.clone(),
                 self.pool.clone(),
                 self.gpcm.clone(),
                 self.master.clone(),

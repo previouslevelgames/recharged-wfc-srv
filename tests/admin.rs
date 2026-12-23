@@ -16,7 +16,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use recharged_wfc_srv::admin::Config;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 
 const PUBLIC_URL: &str = "http://127.0.0.1:8080";
@@ -139,6 +139,58 @@ async fn an_admin_signs_in_sees_every_section_and_signs_out(pool: PgPool) {
     assert!(!browser.cookies.contains_key("wfc_admin"));
     assert_eq!(browser.get("/admin/api/overview").await.0, 401);
     assert_eq!(browser.get("/admin/api/matches/12").await.0, 401);
+}
+
+/// Neither waits for the other's connections: a long CSV download never keeps
+/// a login waiting, and a busy evening never the dashboard.
+#[sqlx::test]
+async fn the_pages_and_the_games_have_connections_of_their_own(pool: PgPool) {
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let (config, google) = fake_google().await;
+    let app = recharged_wfc_srv::App::new(pool.clone()).with_admin_pool(admin_pool.clone());
+    let mut browser = Browser::new(app.router(Some(config), None));
+    sign_in(&mut browser, &google, "admin@example.com").await;
+
+    // Every connection of the games' in use.
+    let max = pool.options().get_max_connections();
+    let mut busy = Vec::new();
+    for _ in 0..max {
+        busy.push(pool.acquire().await.unwrap());
+    }
+    for path in PAGES {
+        // The logs are files, and off here.
+        let api = match path.trim_start_matches("/admin").trim_start_matches('/') {
+            "logs" => continue,
+            "" => "overview",
+            page => page,
+        };
+        let (status, _, body) = browser.get(&format!("/admin/api/{api}")).await;
+        assert_eq!(status, 200, "{api}");
+        let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(data["error"].is_null(), "{api}: {}", data["error"]);
+        // The pages show the games' connections, not their own.
+        assert_eq!(
+            data["server"]["pool"],
+            serde_json::json!({ "size": max, "idle": 0, "max": max }),
+            "{api}"
+        );
+    }
+    drop(busy);
+
+    // The dashboard's only one in use, as during a download.
+    let download = admin_pool.acquire().await.unwrap();
+    let online = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        browser.get("/api/v1/online"),
+    );
+    assert_eq!(online.await.expect("the games' own connections").0, 200);
+    drop(download);
+    // The test's database goes once nothing is connected to it.
+    admin_pool.close().await;
 }
 
 #[sqlx::test]

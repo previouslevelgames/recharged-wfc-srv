@@ -300,6 +300,17 @@ h1 .server-label {
   background: var(--critical);
 }
 
+.server-version {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+/* The last answer's version says nothing about a server that is away. */
+.server-version:empty,
+.live[data-state="error"] + .server-version {
+  display: none;
+}
+
 @keyframes pulse {
   70% {
     box-shadow: 0 0 0 6px transparent;

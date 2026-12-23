@@ -137,7 +137,10 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
 
 struct AdminState {
     config: Config,
+    /// The dashboard's connections...
     pool: PgPool,
+    /// ...and the games' endpoints', only to show how busy they are.
+    game_pool: PgPool,
     /// Who is logged in, for the Players page.
     gpcm: Arc<Gpcm>,
     /// The games' sessions and what they did lately, for the Matchmaking
@@ -172,6 +175,7 @@ struct AdminState {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn router(
     pool: PgPool,
+    game_pool: PgPool,
     gpcm: Arc<Gpcm>,
     master: Arc<Master>,
     activity: Arc<Activity>,
@@ -192,6 +196,7 @@ pub(crate) fn router(
     let state = Arc::new(AdminState {
         config,
         pool,
+        game_pool,
         gpcm,
         master,
         activity,
@@ -442,7 +447,7 @@ impl AdminState {
             )
                 .into_response();
         };
-        Json(PageData::read(&self.pool, viewer, self.started_at, read).await).into_response()
+        Json(PageData::read(&self.game_pool, viewer, self.started_at, read).await).into_response()
     }
 }
 

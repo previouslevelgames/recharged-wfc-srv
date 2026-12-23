@@ -7061,6 +7061,11 @@ function renderViewer(viewer) {
   for (const item of document.querySelectorAll('#nav [data-owner]')) item.hidden = !viewer.owner;
 }
 
+/** The running version in the bar that stays on screen, for a look after an update. */
+function renderVersion(data) {
+  document.getElementById('server-version').textContent = `Version ${data.server.version}`;
+}
+
 function renderFooter(data, now) {
   document.getElementById('footer').replaceChildren(
     `Version ${data.server.version} · Revision `,
@@ -7072,6 +7077,7 @@ function renderFooter(data, now) {
 function render(data) {
   const now = Date.parse(data.now);
   renderViewer(data.viewer);
+  renderVersion(data);
   renderFooter(data, now);
   let body;
   if (route.id) body = section.detail(data, now);
