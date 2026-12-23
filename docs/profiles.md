@@ -1420,7 +1420,8 @@ at one computer or the game's own RANKED search, `cup`, `challenge`, `local`,
 `ranked`), which only the reports read.
 
 The server puts the two who waited longest together in an offer, at once when
-a second player joins. Nobody is offered whose game is in a match other than
+a second player joins (with RANKED by skill on, the two closest in ELO: see
+below). Nobody is offered whose game is in a match other than
 against the computer or a Strikers 101 lesson (`Recharged-Match` `cpu` or
 `training`; see "Activity"), in the game's own online matchmaking or match,
 with a challenge waiting, nor somebody they blocked or who blocked them. Both
@@ -1464,6 +1465,17 @@ With every `notice`, the player's game or launcher asks whether they stay in
 the queue (it joins again, which keeps their place) or leave it. The notice
 stands until they say, or until their next offer; meanwhile they wait on.
 
+From 1.3.44, with **RANKED by skill** switched on (see "RANKED by skill"), the
+queue puts together only players whose ELOs on mariostrikers.gg are near: no
+further apart than the wider of their two windows, 100 for a player who has
+waited less than 2 minutes, then 200, 300, 400 and 500, each 2 minutes later,
+and anybody once one of them has waited 10 minutes. A player whose ELO the
+server doesn't know meets anybody. Of the players who may meet, the two
+closest in ELO are put together first, then those with an ELO unknown, each
+time the longest waiting first: a player whose nearest opponent is far waits
+on while a closer pair plays. Switched off, the queue goes by the wait alone.
+The server's log has both ELOs with each offer.
+
 `GET /api/v1/matches/current` (and the queue's routes) has `ranked_queue`:
 `{"since", "via", "state", "offer", "notice"}`, `state` `waiting`, `offered`
 (answer the offer) or `going` (both accepted), `offer` `{"expires_in",
@@ -1474,8 +1486,9 @@ minute after a stay ended, `ranked_queue_ended` says how: `{"outcome",
 `unanswered`, `gone` or `not_arrived`. `ranked_waiting` is `{"count",
 "since"}` while others wait in the queue without an offer (how many, and
 since when the longest of them waits), else `null`: it says somebody waits,
-never who, and only counts players this one would be put together with, not
-those who have a `notice` to answer first. The answer asks again within 2
+never who, and only counts players this one would be put together with
+(RANKED by skill too, as if they joined now), not those who have a `notice`
+to answer first. The answer asks again within 2
 seconds while the player has an offer.
 
 From 1.3.44 a request may say how the player's game would search RANKED:
@@ -1490,7 +1503,8 @@ of somebody they blocked or who blocked them, and only those of players
 RANKED is for ("RANKED needs Discord"). So a player of an older Recharged, or
 anyone who searches RANKED from the game's own menus, shows beside the queue:
 TAKE IT sends the player's game into that search, where the two meet as any
-two RANKED players do (by skill once their windows reach each other), and a
+two RANKED players do (by skill once their windows reach each other, within
+a minute of their searches: `ranked_searching` doesn't go by skill), and a
 queued player leaves the queue for it (`?for=ranked`). Without the header
 there is no `ranked_searching`.
 
@@ -1548,7 +1562,8 @@ more than 100 from the searching player's 1000 (RANKED by skill)" for a game
 left out so. It is off unless an owner switches **RANKED by skill** on on
 `/admin`'s Settings page (`PUT /admin/api/settings/ranked-by-skill` with
 `{"enabled": true}`), which holds across restarts; switched off again, RANKED
-lists as without it, from the next search on.
+lists as without it, from the next search on. From 1.3.44 the RANKED queue
+goes by it too, with windows that widen more slowly (see "RANKED queue").
 
 ### RANKED tickets
 

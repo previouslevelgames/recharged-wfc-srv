@@ -1396,15 +1396,16 @@ function queueWith(entry, now) {
     return offer.opponent ? queuePlayer(offer.opponent, sub) : ['—', h('span', { class: 'sub' }, sub)];
   }
   if (!entry.apart.length) return '—';
-  return entry.apart.map((apart) =>
-    h(
-      'span',
-      { class: 'sub', title: apart.why === 'blocked' ? 'One of them blocked the other' : 'Their last offer fell through' },
+  return entry.apart.map((apart) => {
+    const name = apart.player.name;
+    const [text, title] =
       apart.why === 'blocked'
-        ? `Not with ${apart.player.name}: blocked`
-        : `Not with ${apart.player.name} for ${duration(apart.secs)}: their offer fell through`,
-    ),
-  );
+        ? [`Not with ${name}: blocked`, 'One of them blocked the other']
+        : apart.why === 'skill'
+          ? [`Not with ${name} for ${duration(apart.secs)}: ${apart.gap} ELO apart`, 'RANKED by skill: their ELO windows widen the longer they wait']
+          : [`Not with ${name} for ${duration(apart.secs)}: their offer fell through`, 'Their last offer fell through'];
+    return h('span', { class: 'sub', title }, text);
+  });
 }
 
 function queueRecharged(entry) {
@@ -1500,7 +1501,7 @@ function renderMatchmaking(data, now) {
       'Recharged’s own queue, the longest waiting first: its players reach WFC only when their games go to RANKED for an offer',
       table(
         [
-          { label: 'Player', cell: (e) => queuePlayer(e.player, `${e.game} · ${QUEUE_VIA[e.via] || e.via}`) },
+          { label: 'Player', cell: (e) => queuePlayer(e.player, `${e.game} · ${QUEUE_VIA[e.via] || e.via}${e.elo == null ? '' : ` · ELO ${e.elo}`}`) },
           { label: 'State', cell: (e) => queueState(e) },
           { label: 'Waiting', cell: (e) => h('time', { datetime: e.joined_at, title: dateTime.format(new Date(e.joined_at)) }, duration(since(e.joined_at, now))) },
           { label: 'With', cell: (e) => queueWith(e, now) },

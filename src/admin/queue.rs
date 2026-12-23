@@ -12,7 +12,11 @@ use time::OffsetDateTime;
 
 use crate::{
     pairing::Pairings,
-    profiles::ranked_queue::{GOING_SECS, HEARTBEAT_TIMEOUT_SECS, OFFER_SECS},
+    profiles::{
+        mariostrikers,
+        ranked_queue::{GOING_SECS, HEARTBEAT_TIMEOUT_SECS, OFFER_SECS, Skill},
+    },
+    switches,
 };
 
 /// How far back the queue's events go, in seconds: a day.
@@ -57,6 +61,9 @@ struct Entry {
     match_kind: Option<String>,
     /// Seconds since their Recharged was last heard from; none: never.
     heard_secs: Option<i64>,
+    /// Their ELO on mariostrikers.gg, which RANKED by skill puts them
+    /// together by; none: unknown, or RANKED by skill off.
+    elo: Option<i64>,
     /// While waiting, why nobody is put together with them now: `quiet`
     /// (Recharged not heard from: they leave at the next sweep), `match` (in
     /// a match other than against the computer or a Strikers 101 lesson),
@@ -72,11 +79,14 @@ struct Entry {
 #[derive(Serialize)]
 struct Apart {
     player: Who,
-    /// `blocked` (one blocked the other) or `failed` (their last offer fell
-    /// through: not again for a while).
+    /// `blocked` (one blocked the other), `failed` (their last offer fell
+    /// through: not again for a while) or `skill` (RANKED by skill: their
+    /// ELOs are further apart than the wider of their windows, for now).
     why: &'static str,
-    /// For `failed`: seconds until they may be put together again.
+    /// For `failed` and `skill`: seconds until they may be put together.
     secs: Option<i64>,
+    /// For `skill`: how far apart their ELOs are.
+    gap: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -160,9 +170,22 @@ pub async fn read(
     pairings: &Pairings,
     busy: &[i32],
 ) -> Result<Queue, sqlx::Error> {
+    read_by(conn, pairings, busy, mariostrikers::elo).await
+}
+
+/// [`read`], with the ELOs from `elo`.
+async fn read_by(
+    conn: &mut PgConnection,
+    pairings: &Pairings,
+    busy: &[i32],
+    elo: impl Fn(&str) -> Option<i64>,
+) -> Result<Queue, sqlx::Error> {
     let live = sqlx::query!(
         r#"SELECT q.entry_id AS "entry_id!", q.player_id AS "player_id!", q.via AS "via!",
                   q.game AS "game!", q.joined_at AS "joined_at!", q.notice AS "notice?",
+                  extract(epoch FROM now() - q.joined_at)::BIGINT AS "waited!",
+                  (SELECT i.external_id FROM player_identities i
+                   WHERE i.player_id = q.player_id AND i.provider = 'discord') AS "discord?",
                   p.activity AS "activity?", p.match_kind AS "match_kind?",
                   extract(epoch FROM now() - p.heartbeat_at)::BIGINT AS "heard_secs?",
                   CASE WHEN q.avoid_until > now() THEN q.avoid_id END AS "avoid_id?",
@@ -256,6 +279,24 @@ pub async fn read(
         .iter()
         .map(|entry| (entry.entry_id, entry.player_id))
         .collect();
+    let by_skill = switches::enabled(&mut *conn, switches::RANKED_BY_SKILL, false).await?;
+    let skills: HashMap<i64, Skill> = live
+        .iter()
+        .map(|entry| {
+            let elo = if by_skill {
+                entry.discord.as_deref().and_then(&elo)
+            } else {
+                None
+            };
+            (
+                entry.entry_id,
+                Skill {
+                    elo,
+                    waited: entry.waited,
+                },
+            )
+        })
+        .collect();
     let entries = live
         .iter()
         .map(|entry| {
@@ -324,15 +365,23 @@ pub async fn read(
                         .filter(|(one, two)| one.avoid_id == Some(two.player_id))
                         .filter_map(|(one, _)| one.avoid_secs)
                         .max();
-                    let (why, secs) = if blocked {
-                        ("blocked", None)
+                    let (mine, theirs) = (skills[&entry.entry_id], skills[&other.entry_id]);
+                    let (why, secs, gap) = if blocked {
+                        ("blocked", None, None)
+                    } else if let Some(secs) = failed {
+                        ("failed", Some(secs), None)
                     } else {
-                        ("failed", Some(failed?))
+                        let secs = mine.meets_in(theirs);
+                        if secs == 0 {
+                            return None;
+                        }
+                        ("skill", Some(secs), mine.gap(theirs))
                     };
                     Some(Apart {
                         player: who(other.player_id),
                         why,
                         secs,
+                        gap,
                     })
                 })
                 .collect();
@@ -346,6 +395,7 @@ pub async fn read(
                 activity: entry.activity.clone(),
                 match_kind: entry.match_kind.clone(),
                 heard_secs: entry.heard_secs,
+                elo: skills[&entry.entry_id].elo,
                 held,
                 apart,
                 offer,
@@ -523,6 +573,92 @@ mod tests {
             .iter()
             .find(|entry| entry.player.name == name)
             .unwrap_or_else(|| panic!("{name} in the queue"))
+    }
+
+    #[sqlx::test]
+    async fn ranked_by_skill_puts_the_closest_together_and_shows_who_is_too_far(pool: PgPool) {
+        let made = players(&pool, &["Kiki", "Rex", "Mona", "Lumi", "Sam"]).await;
+        let [(kiki, _), (rex, _), (mona, _), (lumi, _), (sam, _)] = made[..] else {
+            panic!("five players");
+        };
+        // All but Sam signed in with Discord: Sam's ELO is unknown.
+        for (player, discord) in [(kiki, "1"), (rex, "2"), (mona, "3"), (lumi, "4")] {
+            sqlx::query(
+                "INSERT INTO player_identities (provider, external_id, player_id, username)
+                 VALUES ('discord', $1, $2, $1)",
+            )
+            .bind(discord)
+            .bind(player)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let elo = |discord: &str| match discord {
+            "1" => Some(1500),
+            "2" => Some(1900),
+            "3" => Some(1590),
+            "4" => Some(1580),
+            _ => None,
+        };
+        switches::set(&pool, switches::RANKED_BY_SKILL, true, "test")
+            .await
+            .unwrap();
+        let pairings = Pairings::default();
+        for player in [kiki, rex] {
+            assert!(
+                ranked_queue::join(&pool, player, "game", "R4QE")
+                    .await
+                    .unwrap()
+            );
+        }
+        ranked_queue::advance_by(&pool, &pairings, &[], &[], true, elo)
+            .await
+            .unwrap();
+        // 400 apart: not before a window that wide, six minutes on.
+        let mut conn = pool.acquire().await.unwrap();
+        let now = read_by(&mut conn, &pairings, &[], elo).await.unwrap();
+        let kiki_entry = entry(&now, "Kiki");
+        assert_eq!((kiki_entry.state, kiki_entry.elo), ("waiting", Some(1500)));
+        let [apart] = &kiki_entry.apart[..] else {
+            panic!("Kiki kept apart from Rex");
+        };
+        assert_eq!(
+            (apart.player.player_id, apart.why, apart.gap),
+            (rex, "skill", Some(400))
+        );
+        assert!(apart.secs.is_some_and(|secs| (350..=360).contains(&secs)));
+        // Somebody not in the queue is told of those they would meet.
+        let told = |player| ranked_queue::waiting_by(&pool, player, &[], elo);
+        assert_eq!(told(lumi).await.unwrap().0, 1);
+        assert_eq!(told(sam).await.unwrap().0, 2);
+        // Mona and Lumi join: the two closest are put together, though Kiki
+        // waited longer and is within reach of both.
+        for player in [mona, lumi] {
+            assert!(
+                ranked_queue::join(&pool, player, "game", "R4QE")
+                    .await
+                    .unwrap()
+            );
+        }
+        ranked_queue::advance_by(&pool, &pairings, &[], &[], true, elo)
+            .await
+            .unwrap();
+        let now = read_by(&mut conn, &pairings, &[], elo).await.unwrap();
+        let offer = entry(&now, "Mona").offer.as_ref().expect("Mona's offer");
+        assert_eq!(offer.opponent.as_ref().map(|who| who.player_id), Some(lumi));
+        assert_eq!(entry(&now, "Kiki").state, "waiting");
+        // Switched off: no ELOs, the longest waiting first.
+        switches::set(&pool, switches::RANKED_BY_SKILL, false, "test")
+            .await
+            .unwrap();
+        ranked_queue::advance_by(&pool, &pairings, &[], &[], true, elo)
+            .await
+            .unwrap();
+        let now = read_by(&mut conn, &pairings, &[], elo).await.unwrap();
+        let kiki_entry = entry(&now, "Kiki");
+        assert_eq!(kiki_entry.elo, None);
+        let offer = kiki_entry.offer.as_ref().expect("Kiki's offer");
+        assert_eq!(offer.opponent.as_ref().map(|who| who.player_id), Some(rex));
     }
 
     fn kinds(queue: &Queue) -> Vec<String> {
