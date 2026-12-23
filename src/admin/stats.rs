@@ -11,14 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::TryStreamExt;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, postgres::PgPoolCopyExt};
+use sqlx::PgPool;
 use time::{Date, Duration, Month, OffsetDateTime, Time};
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 use crate::gamestats::season;
@@ -27,6 +28,8 @@ use crate::gamestats::season;
 const SEASON: i32 = 0;
 /// The span shown when the page names none: the last 30 days.
 const DEFAULT_DAYS: i64 = 30;
+/// The rows of a CSV read before the browser has taken those before them.
+const ROWS_AHEAD: usize = 64;
 /// The years a span may name.
 const YEARS: std::ops::RangeInclusive<i32> = 2020..=2100;
 
@@ -579,7 +582,7 @@ pub async fn csv(pool: &PgPool, query: &Query, table: Table) -> Response {
              TO STDOUT WITH (FORMAT csv, HEADER)"
         ),
     };
-    let rows = match pool.copy_out_raw(&statement).await {
+    let rows = match copy_out(pool, statement).await {
         Ok(rows) => rows,
         Err(error) => {
             warn!(target: "admin", %error, csv = table.name(), "stats CSV failed");
@@ -608,6 +611,47 @@ pub async fn csv(pool: &PgPool, query: &Query, table: Table) -> Response {
         .into_response()
 }
 
+/// The rows of `statement`, a `COPY ... TO STDOUT`, as the database writes
+/// them. A download given up on leaves the rest unread, where the
+/// connection's next query would look for its answer: so the connection is
+/// closed with the download instead of going back to `pool`, which also ends
+/// the COPY.
+async fn copy_out(
+    pool: &PgPool,
+    statement: String,
+) -> sqlx::Result<impl Stream<Item = sqlx::Result<Bytes>> + use<>> {
+    let mut conn = pool.acquire().await?;
+    conn.close_on_drop();
+    let (opened, open) = oneshot::channel();
+    let (sender, receiver) = mpsc::channel(ROWS_AHEAD);
+    // The rows borrow the connection: a task holds both.
+    tokio::spawn(async move {
+        let mut rows = match conn.copy_out_raw(&statement).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                let _ = opened.send(Err(error));
+                return;
+            }
+        };
+        let _ = opened.send(Ok(()));
+        loop {
+            let row = tokio::select! {
+                row = rows.next() => row,
+                () = sender.closed() => None,
+            };
+            let Some(row) = row else { break };
+            if sender.send(row).await.is_err() {
+                break;
+            }
+        }
+    });
+    open.await.map_err(|_| sqlx::Error::WorkerCrashed)??;
+    Ok(stream::unfold(receiver, |mut receiver| async move {
+        let row = receiver.recv().await?;
+        Some((row, receiver))
+    }))
+}
+
 /// `2026-12-04 00:00:00+00`, the start of a day of [`YEARS`], for SQL.
 fn midnight(day: Date) -> String {
     format!("{day} 00:00:00+00")
@@ -619,6 +663,7 @@ mod tests {
         body::to_bytes,
         http::{Request, header},
     };
+    use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt;
 
     use super::*;
@@ -1044,6 +1089,37 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(empty.played.map(|mode| mode.sets), [0, 0]);
+    }
+
+    /// The dashboard's next read gets its own answer, not a leftover row.
+    #[sqlx::test]
+    async fn a_csv_given_up_on_leaves_the_pages_a_connection_that_works(pool: PgPool) {
+        // One connection, so the next read cannot get another.
+        let one = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            let response = csv(&one, &Query::default(), Table::Moments).await;
+            assert_eq!(response.status(), 200);
+            let mut body = response.into_body().into_data_stream();
+            let header = body.next().await.unwrap().unwrap();
+            assert!(header.starts_with(b"match_id,"), "{header:?}");
+            drop(body);
+            let answer: i32 = sqlx::query_scalar("SELECT 1")
+                .fetch_one(&one)
+                .await
+                .unwrap();
+            assert_eq!(answer, 1);
+        }
+        // Refused by the database: said at once, not in the file.
+        assert!(
+            copy_out(&one, "COPY nothing TO STDOUT".into())
+                .await
+                .is_err()
+        );
+        one.close().await;
     }
 
     #[sqlx::test]
