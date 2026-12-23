@@ -75,6 +75,13 @@ fn var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// How many connections to the database the games' endpoints and the server's
+/// own work share.
+const CONNECTIONS: u32 = 5;
+/// ...and how many `/admin` has: a maintenance run takes two, a CSV download
+/// one for as long as it lasts, and a page one.
+const ADMIN_CONNECTIONS: u32 = 4;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let logs = init_tracing()?;
@@ -92,8 +99,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     // Names the server's connections in pg_stat_activity and on /admin.
     .application_name("recharged-wfc-srv");
+    // The dashboard's own, opened as its pages ask.
+    let admin_pool = PgPoolOptions::new()
+        .max_connections(ADMIN_CONNECTIONS)
+        .connect_lazy_with(database.clone().application_name("recharged-wfc-srv-admin"));
     let pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(CONNECTIONS)
         .connect_with(database)
         .await?;
     sqlx::migrate!().run(&pool).await?;
@@ -175,6 +186,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let app = App::start(pool)
         .await?
+        .with_admin_pool(admin_pool)
         .with_replays(replays)
         .with_ranked_discord(profiles.as_ref())
         .with_ranked_skill(profiles.as_ref());

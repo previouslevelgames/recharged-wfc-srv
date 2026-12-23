@@ -32,7 +32,7 @@ struct Server {
     revision: &'static str,
     #[serde(with = "time::serde::rfc3339")]
     started_at: OffsetDateTime,
-    /// The connection pool, shared with the game's endpoints.
+    /// The games' endpoints' connection pool. The dashboard has its own.
     pool: Pool,
 }
 
@@ -45,8 +45,9 @@ struct Pool {
 
 impl<T> PageData<T> {
     /// Reads the page's content with `read`, or why it could not.
+    /// `game_pool` is only shown.
     pub async fn read<E: Display>(
-        pool: &PgPool,
+        game_pool: &PgPool,
         viewer: Account,
         started_at: OffsetDateTime,
         read: impl Future<Output = Result<T, E>>,
@@ -70,9 +71,9 @@ impl<T> PageData<T> {
                 revision: crate::REVISION,
                 started_at,
                 pool: Pool {
-                    size: pool.size(),
-                    idle: pool.num_idle(),
-                    max: pool.options().get_max_connections(),
+                    size: game_pool.size(),
+                    idle: game_pool.num_idle(),
+                    max: game_pool.options().get_max_connections(),
                 },
             },
             content,
