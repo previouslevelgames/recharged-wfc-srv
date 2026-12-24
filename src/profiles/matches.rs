@@ -1024,6 +1024,42 @@ async fn release_stopped(
     Ok(())
 }
 
+/// `player_id` goes for a match that is no set's (the RANKED queue, a random
+/// opponent): whether a set keeps them from it. A challenge waiting for its
+/// answer does, a set whose games are on their way or playing, and a
+/// tournament's with somebody ready for it, but none this player's side has
+/// reported: they are done with it, only the other side's report is missing.
+/// If none does, their stopped sets are called off, as by another set
+/// ([`release_stopped`]).
+pub async fn keeps(pool: &PgPool, player_id: i64) -> Result<bool, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    lock_players(&mut transaction, &[player_id]).await?;
+    let kept = sqlx::query_scalar!(
+        "SELECT EXISTS (
+             SELECT 1 FROM matches m
+             WHERE m.state = 'challenged' AND $1 IN (m.home, m.away)
+                OR m.state = 'accepted'
+                   AND $1 IN (m.home, m.away, m.home_partner, m.away_partner)
+                   AND (m.go_at IS NOT NULL OR m.playing_at IS NOT NULL
+                        OR m.tournament_set_id IS NOT NULL
+                           AND (m.home_ready_at IS NOT NULL OR m.away_ready_at IS NOT NULL))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM match_reports r
+                       WHERE r.match_id = m.match_id
+                         AND r.player_id = CASE WHEN $1 IN (m.home, m.home_partner)
+                                                THEN m.home ELSE m.away END))
+         AS \"kept!\"",
+        player_id,
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !kept {
+        release_stopped(&mut transaction, player_id, None).await?;
+    }
+    transaction.commit().await?;
+    Ok(kept)
+}
+
 /// The challenged player accepts (their Ready to play!: with the
 /// challenger's, the set goes) or declines. The accept takes each side's
 /// online partner and players as the parties stand then (`side_of`): the

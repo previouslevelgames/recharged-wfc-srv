@@ -379,7 +379,8 @@ A player can search for a random opponent by rules they choose: `POST
 `"rules": {…}` and `"name"`) and `"game"`, the first four characters of their
 game's id (`R4QE`). It answers `{"search": {"rule_set", "rules", "since",
 "asked"}}` (`since` in Unix seconds, `asked` how many players it asked so
-far); 409 while the player has a set to play. Searching again starts over with
+far); 409 while the player has a set to play, as for the RANKED queue (see
+there). Searching again starts over with
 the new rules; `DELETE /api/v1/search` stops (204), withdrawing the
 challenge that waits for an answer (`cancelled`).
 
@@ -1405,7 +1406,10 @@ else (a match against the computer, a Strikers 101 lesson, the menus, only the
 launcher): `POST /api/v1/ranked/queue` with `"game"`, the first four
 characters of their game's id, and `"via"` where they join from (`game`, the
 default, `launcher`, or `notice`: a notice that someone waits). As for RANKED,
-only without a party (409 `in_party`) and without a set to play (409); where
+only without a party (409 `in_party`) and without a set to play (409: a
+challenge waiting for its answer, a set that goes or plays, or a tournament's
+with a player ready for it). A set the player has reported no longer counts,
+and their stopped sets are called off, as another set calls them off. Where
 RANKED needs Discord, 403 `ranked_needs_discord` for a player without it and
 403 `mariostrikers_profile` for one the site has no profile for. A search for
 a random opponent stops. Joining again keeps the player's place. Joining with

@@ -232,11 +232,9 @@ pub(super) async fn search_start(
         Ok(rule_set) => rule_set,
         Err(response) => return response,
     };
-    match matches::current(&state.pool, player.id).await {
-        Ok(Some(found)) if found.is_open() => {
-            return json_error(StatusCode::CONFLICT, "you have a set to play");
-        }
-        Ok(_) => {}
+    match matches::keeps(&state.pool, player.id).await {
+        Ok(true) => return json_error(StatusCode::CONFLICT, "you have a set to play"),
+        Ok(false) => {}
         Err(error) => return database_error(error),
     }
     if let Err(error) = search::start(
@@ -419,11 +417,9 @@ pub(super) async fn queue_join(
     if !ranked_queue::via_known(&request.via) {
         return json_error(StatusCode::BAD_REQUEST, "via: game, launcher or notice");
     }
-    match matches::current(&state.pool, player.id).await {
-        Ok(Some(found)) if found.is_open() => {
-            return json_error(StatusCode::CONFLICT, "you have a set to play");
-        }
-        Ok(_) => {}
+    match matches::keeps(&state.pool, player.id).await {
+        Ok(true) => return json_error(StatusCode::CONFLICT, "you have a set to play"),
+        Ok(false) => {}
         Err(error) => return database_error(error),
     }
     if state.config.ranked_discord_only() {

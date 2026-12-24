@@ -638,7 +638,8 @@ pub(crate) async fn advance_by(
     }
     let mut ended_offers = Vec::new();
 
-    // Gone, in a set, in a party.
+    // Gone, in a set (but one their side has reported: that is over for
+    // them), in a party.
     let leaving = sqlx::query!(
         r#"UPDATE ranked_queue q
            SET ended_at = now(),
@@ -655,7 +656,12 @@ pub(crate) async fn advance_by(
                   OR q.player_id = ANY($2)
                   OR EXISTS (SELECT 1 FROM matches m
                              WHERE m.state = 'accepted'
-                               AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner)))
+                               AND q.player_id IN (m.home, m.away, m.home_partner, m.away_partner)
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM match_reports r
+                                   WHERE r.match_id = m.match_id
+                                     AND r.player_id = CASE WHEN q.player_id IN (m.home, m.home_partner)
+                                                            THEN m.home ELSE m.away END)))
            RETURNING q.entry_id, q.player_id, q.offer_id, q.outcome AS "outcome!", q.left_for"#,
         f64::from(HEARTBEAT_TIMEOUT_SECS),
         paired,
