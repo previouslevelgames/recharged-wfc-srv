@@ -47,6 +47,7 @@ pub(crate) mod rushes;
 mod search;
 mod sign_in;
 mod social;
+mod stadiums;
 mod stats;
 pub(crate) mod tournaments;
 
@@ -236,6 +237,10 @@ fn router_with(
         .route("/api/v1/sign-out", post(sign_out))
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/country", put(choose_country))
+        .route(
+            "/api/v1/me/stadiums",
+            get(stadiums::get).put(stadiums::choose),
+        )
         .route("/api/v1/me/mariostrikers/titles", get(mariostrikers_titles))
         .route(
             "/api/v1/me/mariostrikers/title",
@@ -267,6 +272,7 @@ fn router_with(
         .route("/api/v1/ranked/queue/answer", post(play::queue_answer))
         .route("/api/v1/ranked/queue/ready", post(play::queue_ready))
         .route("/api/v1/ranked/queue/failed", post(play::queue_failed))
+        .route("/api/v1/ranked/stadium", post(stadiums::pick))
         .route("/api/v1/matches/current", get(play::current))
         .route("/api/v1/matches/{id}", get(play::get_match))
         .route("/api/v1/matches/{id}/accept", post(play::accept))

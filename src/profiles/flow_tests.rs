@@ -2202,6 +2202,92 @@ async fn a_player_chooses_the_flag_beside_their_name(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn both_players_stadium_preferences_draw_a_ranked_stadium(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let hers = world.wfc_login(2, "R4QEbbbbbbb").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&peach, hers).await.0, StatusCode::OK);
+
+    // None at first, and each has their own.
+    let path = "/api/v1/me/stadiums";
+    let none = json!({"liked": [], "disliked": []});
+    assert_eq!(
+        world.send("GET", path, &mario, Value::Null).await,
+        (StatusCode::OK, none.clone())
+    );
+    let choice = json!({"liked": ["the_vice", "lava_pit"], "disliked": ["storm_ship"]});
+    assert_eq!(
+        world.send("PUT", path, &mario, choice.clone()).await,
+        (StatusCode::OK, choice.clone())
+    );
+    assert_eq!(
+        world.send("GET", path, &mario, Value::Null).await,
+        (StatusCode::OK, choice.clone())
+    );
+    assert_eq!(world.send("GET", path, &peach, Value::Null).await.1, none);
+
+    // Refused: more than three, one in both, one RANKED doesn't have.
+    for bad in [
+        json!({"liked": ["the_vice", "lava_pit", "the_dump", "the_palace"], "disliked": []}),
+        json!({"liked": ["the_vice"], "disliked": ["the_vice"]}),
+        json!({"liked": [], "disliked": ["the_classroom"]}),
+    ] {
+        let (status, body) = world.send("PUT", path, &mario, bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    assert_eq!(world.send("GET", path, &mario, Value::Null).await.1, choice);
+
+    // What both dislike never comes up, whoever's game asks; the rest does.
+    let (status, _) = world
+        .send(
+            "PUT",
+            path,
+            &peach,
+            json!({"liked": [], "disliked": ["storm_ship"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let pick = async |token: &str, opponent: i32| {
+        let (status, body) = world
+            .send(
+                "POST",
+                "/api/v1/ranked/stadium",
+                token,
+                json!({ "opponent": opponent }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["stadium"].as_str().unwrap().to_owned()
+    };
+    for _ in 0..150 {
+        assert_ne!(pick(&mario, hers).await, "storm_ship");
+        assert_ne!(pick(&peach, mine).await, "storm_ship");
+    }
+    // An opponent without a Recharged player is neutral.
+    assert!(super::rules::STADIUMS.contains(&pick(&mario, 1_999_999_999).await.as_str()));
+
+    // All of them reset; without a session, nothing.
+    assert_eq!(
+        world.send("PUT", path, &mario, none.clone()).await,
+        (StatusCode::OK, none.clone())
+    );
+    assert_eq!(world.send("GET", path, &mario, Value::Null).await.1, none);
+    for (method, path, body) in [
+        ("GET", path, Value::Null),
+        ("PUT", path, none),
+        ("POST", "/api/v1/ranked/stadium", json!({"opponent": hers})),
+    ] {
+        assert_eq!(
+            world.send(method, path, "", body).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[sqlx::test]
 async fn a_player_who_forfeits_the_set_loses_it(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;

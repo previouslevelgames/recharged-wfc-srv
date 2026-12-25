@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE players SET stadiums_liked = gone.stadiums_liked, stadiums_disliked = gone.stadiums_disliked\n         FROM players gone\n         WHERE players.player_id = $2 AND gone.player_id = $1\n           AND cardinality(players.stadiums_liked || players.stadiums_disliked) = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "82a151317d5222773dd7193879c337bcc9d13fb21a40fe7ceff6877f045efee5"
+}

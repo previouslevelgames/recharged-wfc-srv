@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE players SET stadiums_liked = $2, stadiums_disliked = $3 WHERE player_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0c625732847436200839967d99ace3f2986d7fa8ff8c7ce45fd0e38f3188579"
+}

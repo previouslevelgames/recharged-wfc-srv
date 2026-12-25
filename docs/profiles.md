@@ -1569,6 +1569,40 @@ left out so. It is off unless an owner switches **RANKED by skill** on on
 lists as without it, from the next search on. From 1.3.44 the RANKED queue
 goes by it too, with windows that widen more slowly (see "RANKED queue").
 
+### Stadium preferences
+
+From 1.3.47 each player likes up to three stadiums and dislikes up to three
+(`players.stadiums_liked`, `players.stadiums_disliked`); the rest are neutral.
+A RANKED match outside a set is then played in a stadium drawn by both
+players' choices. How often a stadium comes up, against the others:
+
+| | Weight |
+|---|---|
+| liked by both players | 4 |
+| liked by one player | 3 |
+| neutral, or liked by one and disliked by the other | 2 |
+| disliked by one player | 1 |
+| disliked by both players | 0 |
+
+So nobody bans a stadium alone. Preferences belong to the player, whichever
+of their WFC profiles or computers plays.
+
+- `GET /api/v1/me/stadiums`: `{"liked": [...], "disliked": [...]}`, by the
+  names of "Rules" (`stadium`).
+- `PUT /api/v1/me/stadiums` with both lists saves them and answers them; 422
+  for more than three in one, a stadium twice, or one RANKED doesn't have.
+- `POST /api/v1/ranked/stadium` with `{"opponent": <WFC profile id>}` draws
+  the stadium of a match against that profile's player (`{"stadium":
+  "lava_pit"}`), anew at every ask. An opponent without a Recharged player is
+  neutral about all of them.
+
+The game that hosts the draft asks for the stadium once it knows its
+opponent, and names it in the match's start, as it always did with its own
+random pick, so the other game needs no new version. Without an answer in
+time (or with a server or a host from before) the host's own random pick
+stands. A fixed stadium of the official rules or of a Ranked Rush comes
+first, and a set's stadium is its rules'.
+
 ### RANKED tickets
 
 A RANKED draft outside a set sorts its two players by their ELO on
