@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT stadiums_liked AS liked, stadiums_disliked AS disliked\n         FROM players WHERE player_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "liked",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "stadiums_liked"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "disliked",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "stadiums_disliked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "1df68dccafb611600735853ccd0dd9d53a5b9bf4b42aa523cdbf73394a851393"
+}

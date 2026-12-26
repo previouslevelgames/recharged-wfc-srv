@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n             SELECT 1 FROM matches m\n             WHERE m.state = 'challenged' AND $1 IN (m.home, m.away)\n                OR m.state = 'accepted'\n                   AND $1 IN (m.home, m.away, m.home_partner, m.away_partner)\n                   AND (m.go_at IS NOT NULL OR m.playing_at IS NOT NULL\n                        OR m.tournament_set_id IS NOT NULL\n                           AND (m.home_ready_at IS NOT NULL OR m.away_ready_at IS NOT NULL))\n                   AND NOT EXISTS (\n                       SELECT 1 FROM match_reports r\n                       WHERE r.match_id = m.match_id\n                         AND r.player_id = CASE WHEN $1 IN (m.home, m.home_partner)\n                                                THEN m.home ELSE m.away END))\n         AS \"kept!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kept!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b5ff05c24f80183b07d072a0d3fa14fffbbff4b72d6824d74844b82b8621f126"
+}

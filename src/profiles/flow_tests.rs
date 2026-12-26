@@ -2202,6 +2202,92 @@ async fn a_player_chooses_the_flag_beside_their_name(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn both_players_stadium_preferences_draw_a_ranked_stadium(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let mine = world.wfc_login(1, "R4QEaaaaaaa").await;
+    let hers = world.wfc_login(2, "R4QEbbbbbbb").await;
+    assert_eq!(world.prove(&mario, mine).await.0, StatusCode::OK);
+    assert_eq!(world.prove(&peach, hers).await.0, StatusCode::OK);
+
+    // None at first, and each has their own.
+    let path = "/api/v1/me/stadiums";
+    let none = json!({"liked": [], "disliked": []});
+    assert_eq!(
+        world.send("GET", path, &mario, Value::Null).await,
+        (StatusCode::OK, none.clone())
+    );
+    let choice = json!({"liked": ["the_vice", "lava_pit"], "disliked": ["storm_ship"]});
+    assert_eq!(
+        world.send("PUT", path, &mario, choice.clone()).await,
+        (StatusCode::OK, choice.clone())
+    );
+    assert_eq!(
+        world.send("GET", path, &mario, Value::Null).await,
+        (StatusCode::OK, choice.clone())
+    );
+    assert_eq!(world.send("GET", path, &peach, Value::Null).await.1, none);
+
+    // Refused: more than three, one in both, one RANKED doesn't have.
+    for bad in [
+        json!({"liked": ["the_vice", "lava_pit", "the_dump", "the_palace"], "disliked": []}),
+        json!({"liked": ["the_vice"], "disliked": ["the_vice"]}),
+        json!({"liked": [], "disliked": ["the_classroom"]}),
+    ] {
+        let (status, body) = world.send("PUT", path, &mario, bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    assert_eq!(world.send("GET", path, &mario, Value::Null).await.1, choice);
+
+    // What both dislike never comes up, whoever's game asks; the rest does.
+    let (status, _) = world
+        .send(
+            "PUT",
+            path,
+            &peach,
+            json!({"liked": [], "disliked": ["storm_ship"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let pick = async |token: &str, opponent: i32| {
+        let (status, body) = world
+            .send(
+                "POST",
+                "/api/v1/ranked/stadium",
+                token,
+                json!({ "opponent": opponent }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["stadium"].as_str().unwrap().to_owned()
+    };
+    for _ in 0..150 {
+        assert_ne!(pick(&mario, hers).await, "storm_ship");
+        assert_ne!(pick(&peach, mine).await, "storm_ship");
+    }
+    // An opponent without a Recharged player is neutral.
+    assert!(super::rules::STADIUMS.contains(&pick(&mario, 1_999_999_999).await.as_str()));
+
+    // All of them reset; without a session, nothing.
+    assert_eq!(
+        world.send("PUT", path, &mario, none.clone()).await,
+        (StatusCode::OK, none.clone())
+    );
+    assert_eq!(world.send("GET", path, &mario, Value::Null).await.1, none);
+    for (method, path, body) in [
+        ("GET", path, Value::Null),
+        ("PUT", path, none),
+        ("POST", "/api/v1/ranked/stadium", json!({"opponent": hers})),
+    ] {
+        assert_eq!(
+            world.send(method, path, "", body).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[sqlx::test]
 async fn a_player_who_forfeits_the_set_loses_it(pool: PgPool) {
     let world = World::new(pool);
     let mario = world.sign_in("Mario").await;
@@ -2804,10 +2890,21 @@ async fn a_tournament_set_from_join_to_ready(pool: PgPool) {
         .await;
     assert_eq!(current["match"]["id"], made["match"]["id"]);
     assert_eq!(current["match"]["opponent_ready"], true);
+    // Mario waits for him: RANKED doesn't call it off.
+    let (status, _) = world
+        .send(
+            "POST",
+            "/api/v1/ranked/queue",
+            &bowser,
+            json!({"game": "R4QE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let (_, going) = world
         .send("POST", &ready_uri, &bowser, json!({ "ready": true }))
         .await;
     assert_eq!(going["match"]["stage"], "go");
+    assert_eq!(going["match"]["id"], made["match"]["id"]);
     let (_, page) = world.send("GET", &uri, &bowser, Value::Null).await;
     assert_eq!(page["sets"][0]["state"], "playing");
     assert_eq!(page["sets"][0]["match"], made["match"]["id"]);
@@ -7080,6 +7177,95 @@ async fn the_games_own_ranked_search_shows_only_whom_ranked_is_for(pool: PgPool)
         )
         .await;
     assert_eq!(current["ranked_searching"]["count"], 1, "{current}");
+}
+
+/// A set keeps its players from the RANKED queue only while they play it: a
+/// stopped one is called off as they join, and one they have reported no
+/// longer counts, however long the opponent's report takes.
+#[sqlx::test]
+async fn a_set_keeps_nobody_from_the_ranked_queue_who_is_done_with_it(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let bowser = world.sign_in("Bowser").await;
+    let birnen = world.sign_in("Birnen").await;
+    world.befriend(&mario, &bowser).await;
+    let post = |path: String, token: &str, body: Value| {
+        let world = &world;
+        let token = token.to_owned();
+        async move { world.send("POST", &path, &token, body).await }
+    };
+    let queue = |token: &str| {
+        post(
+            "/api/v1/ranked/queue".into(),
+            token,
+            json!({"game": "R4QE"}),
+        )
+    };
+    let a_set = || async {
+        let body = json!({"opponent": "bowser", "rule_set": 2});
+        let (status, set) = post("/api/v1/matches".into(), &mario, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{set}");
+        // Still to be answered.
+        assert_eq!(queue(&mario).await.0, StatusCode::CONFLICT);
+        let id = set["id"].as_i64().unwrap();
+        let (_, go) = post(format!("/api/v1/matches/{id}/accept"), &bowser, Value::Null).await;
+        assert_eq!(go["stage"], "go");
+        for token in [&mario, &bowser] {
+            assert_eq!(queue(token).await.0, StatusCode::CONFLICT);
+        }
+        id
+    };
+
+    // Mario's game stopped on its way: the set stops, and he waits for a
+    // RANKED match instead.
+    let stopped = a_set().await;
+    let (_, open) = post(
+        format!("/api/v1/matches/{stopped}/ready-to-play"),
+        &mario,
+        json!({"ready": false}),
+    )
+    .await;
+    assert_eq!(open["stage"], "open");
+    let (status, body) = queue(&mario).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["state"], "waiting", "{body}");
+    let bowsers = world.current(&bowser).await;
+    assert_eq!(
+        (&bowsers["match"]["id"], &bowsers["match"]["state"]),
+        (&json!(stopped), &json!("cancelled"))
+    );
+    let (status, _) = world
+        .send("DELETE", "/api/v1/ranked/queue", &mario, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Mario reports the next one, and Bowser's report is still to come.
+    let played = a_set().await;
+    let report = games([3, 1], [2, 0]);
+    let (_, first) = post(
+        format!("/api/v1/matches/{played}/report"),
+        &mario,
+        report.clone(),
+    )
+    .await;
+    assert_eq!(first["state"], "accepted", "{first}");
+    assert_eq!(queue(&bowser).await.0, StatusCode::CONFLICT);
+    let (status, body) = queue(&mario).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = queue(&birnen).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ranked_queue"]["state"], "offered", "{body}");
+    let marios = world.current(&mario).await;
+    assert_eq!(marios["ranked_queue"]["state"], "offered", "{marios}");
+
+    // The report still settles the set.
+    let (_, settled) = post(
+        format!("/api/v1/matches/{played}/report"),
+        &bowser,
+        mirrored(&report),
+    )
+    .await;
+    assert_eq!(settled["state"], "finished", "{settled}");
 }
 
 /// The games met, but the match falls through before it starts: the two wait

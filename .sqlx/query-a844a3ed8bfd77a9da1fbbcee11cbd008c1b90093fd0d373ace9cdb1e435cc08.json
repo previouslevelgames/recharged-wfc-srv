@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT players.stadiums_liked AS liked, players.stadiums_disliked AS disliked\n         FROM player_wfc_profiles bound\n         JOIN players ON players.player_id = bound.player_id\n         WHERE bound.profile_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "liked",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "stadiums_liked"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "disliked",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "players",
+            "name": "stadiums_disliked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "a844a3ed8bfd77a9da1fbbcee11cbd008c1b90093fd0d373ace9cdb1e435cc08"
+}

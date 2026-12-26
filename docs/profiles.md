@@ -379,7 +379,8 @@ A player can search for a random opponent by rules they choose: `POST
 `"rules": {…}` and `"name"`) and `"game"`, the first four characters of their
 game's id (`R4QE`). It answers `{"search": {"rule_set", "rules", "since",
 "asked"}}` (`since` in Unix seconds, `asked` how many players it asked so
-far); 409 while the player has a set to play. Searching again starts over with
+far); 409 while the player has a set to play, as for the RANKED queue (see
+there). Searching again starts over with
 the new rules; `DELETE /api/v1/search` stops (204), withdrawing the
 challenge that waits for an answer (`cancelled`).
 
@@ -1405,7 +1406,10 @@ else (a match against the computer, a Strikers 101 lesson, the menus, only the
 launcher): `POST /api/v1/ranked/queue` with `"game"`, the first four
 characters of their game's id, and `"via"` where they join from (`game`, the
 default, `launcher`, or `notice`: a notice that someone waits). As for RANKED,
-only without a party (409 `in_party`) and without a set to play (409); where
+only without a party (409 `in_party`) and without a set to play (409: a
+challenge waiting for its answer, a set that goes or plays, or a tournament's
+with a player ready for it). A set the player has reported no longer counts,
+and their stopped sets are called off, as another set calls them off. Where
 RANKED needs Discord, 403 `ranked_needs_discord` for a player without it and
 403 `mariostrikers_profile` for one the site has no profile for. A search for
 a random opponent stops. Joining again keeps the player's place. Joining with
@@ -1564,6 +1568,40 @@ left out so. It is off unless an owner switches **RANKED by skill** on on
 `{"enabled": true}`), which holds across restarts; switched off again, RANKED
 lists as without it, from the next search on. From 1.3.44 the RANKED queue
 goes by it too, with windows that widen more slowly (see "RANKED queue").
+
+### Stadium preferences
+
+From 1.3.47 each player likes up to three stadiums and dislikes up to three
+(`players.stadiums_liked`, `players.stadiums_disliked`); the rest are neutral.
+A RANKED match outside a set is then played in a stadium drawn by both
+players' choices. How often a stadium comes up, against the others:
+
+| | Weight |
+|---|---|
+| liked by both players | 4 |
+| liked by one player | 3 |
+| neutral, or liked by one and disliked by the other | 2 |
+| disliked by one player | 1 |
+| disliked by both players | 0 |
+
+So nobody bans a stadium alone. Preferences belong to the player, whichever
+of their WFC profiles or computers plays.
+
+- `GET /api/v1/me/stadiums`: `{"liked": [...], "disliked": [...]}`, by the
+  names of "Rules" (`stadium`).
+- `PUT /api/v1/me/stadiums` with both lists saves them and answers them; 422
+  for more than three in one, a stadium twice, or one RANKED doesn't have.
+- `POST /api/v1/ranked/stadium` with `{"opponent": <WFC profile id>}` draws
+  the stadium of a match against that profile's player (`{"stadium":
+  "lava_pit"}`), anew at every ask. An opponent without a Recharged player is
+  neutral about all of them.
+
+The game that hosts the draft asks for the stadium once it knows its
+opponent, and names it in the match's start, as it always did with its own
+random pick, so the other game needs no new version. Without an answer in
+time (or with a server or a host from before) the host's own random pick
+stands. A fixed stadium of the official rules or of a Ranked Rush comes
+first, and a set's stadium is its rules'.
 
 ### RANKED tickets
 

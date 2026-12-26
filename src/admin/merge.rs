@@ -421,6 +421,17 @@ pub async fn merge(
     )
     .execute(&mut *tx)
     .await?;
+    // `into`'s own stadium preferences stay; without any, it takes `from`'s.
+    sqlx::query!(
+        "UPDATE players SET stadiums_liked = gone.stadiums_liked, stadiums_disliked = gone.stadiums_disliked
+         FROM players gone
+         WHERE players.player_id = $2 AND gone.player_id = $1
+           AND cardinality(players.stadiums_liked || players.stadiums_disliked) = 0",
+        from,
+        into
+    )
+    .execute(&mut *tx)
+    .await?;
     // A friend of one blocked by the other, or the other way: no friend.
     sqlx::query!(
         "DELETE FROM friends USING blocks
@@ -548,6 +559,14 @@ mod tests {
         assert!(merge(&pool, 2, 1).await.unwrap().is_err());
         run(&pool, "DELETE FROM matches WHERE state = 'challenged'").await;
 
+        // Birnen has no stadium preferences of his own.
+        run(
+            &pool,
+            "UPDATE players SET stadiums_liked = '{the_vice}', stadiums_disliked = '{lava_pit}'
+             WHERE player_id = 2",
+        )
+        .await;
+
         let merged = merge(&pool, 2, 1).await.unwrap().unwrap();
         assert_eq!(
             (
@@ -562,6 +581,13 @@ mod tests {
         assert_eq!(merged.into.name, "Birnen");
 
         // Player 2 is gone; everything theirs is Birnen's.
+        let stadiums: Vec<String> = sqlx::query_scalar(
+            "SELECT stadiums_liked[1] || '/' || stadiums_disliked[1] FROM players WHERE player_id = 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stadiums, ["the_vice/lava_pit"]);
         let left: Vec<i64> = sqlx::query_scalar("SELECT player_id FROM players ORDER BY 1")
             .fetch_all(&pool)
             .await
