@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result, ready_check, home_partner_ready_at,\n                away_partner_ready_at, ended_by, uneven\n         FROM matches\n         WHERE (home = $1 OR away = $1 OR home_partner = $1 OR away_partner = $1)\n           AND (state IN ('challenged', 'accepted') OR updated_at > now() - interval '1 hour')\n         ORDER BY state IN ('challenged', 'accepted') DESC, created_at DESC\n         LIMIT 1",
+  "query": "SELECT match_id, state, home, away, rule_set, rules, rules_hash, winner, created_at,\n                home_ready_at, away_ready_at, go_at, playing_at, rematch_of, random,\n                forfeited_by, forfeited_at, tournament_set_id, first_pick, home_partner,\n                away_partner, coop, coop_result, ready_check, home_partner_ready_at,\n                away_partner_ready_at, ended_by, uneven, viewable\n         FROM matches WHERE ready_check AND state = 'challenged'",
   "describe": {
     "columns": [
       {
@@ -310,12 +310,21 @@
             "name": "uneven"
           }
         }
+      },
+      {
+        "ordinal": 28,
+        "name": "viewable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "matches",
+            "name": "viewable"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -345,8 +354,9 @@
       true,
       true,
       true,
+      false,
       false
     ]
   },
-  "hash": "85024b7fc3429ae7885c080ea697561e39f746d9e44ad214939ef769855f08cc"
+  "hash": "f9070f92308366d4fbb7a418d5203dcf3d7c8d76d5a5777a631ba3e818d8126f"
 }

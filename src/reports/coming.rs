@@ -131,6 +131,10 @@ impl ComingMatch {
             release: self.release.to_owned(),
             best_of: self.best_of,
             started_at: self.since,
+            profiles: Teams {
+                home: self.sides.home.map(|(profile_id, _)| profile_id),
+                away: self.sides.away.map(|(profile_id, _)| profile_id),
+            },
             sides: Teams {
                 home: side(Side::Home),
                 away: side(Side::Away),

@@ -5958,6 +5958,168 @@ async fn a_co_op_ready_check_waits_for_the_partner(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+/// A set is viewable only when its challenger asked for it and the
+/// challenged player's accept agreed (docs/profiles.md, "Viewable sets"); its
+/// rematch is asked again.
+#[sqlx::test]
+async fn a_set_is_viewable_when_both_say_so(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let bowser = world.sign_in("Bowser").await;
+    world.befriend(&mario, &bowser).await;
+    world.in_menus(&mario).await;
+    let bowser_id = world.in_menus(&bowser).await;
+    // The set after Mario's challenge and Bowser's accept.
+    let set = async |asked: Value, answered: Value| {
+        let mut body = json!({"opponent_id": bowser_id, "rule_set": 1});
+        if asked != Value::Null {
+            body["viewable"] = asked.clone();
+        }
+        let (status, made) = world.game("POST", "/api/v1/matches", &mario, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let wanted = json!(asked == json!(true));
+        assert_eq!(made["viewable"], wanted);
+        // The challenged player sees what they are asked.
+        assert_eq!(world.current(&bowser).await["match"]["viewable"], wanted);
+        let id = made["id"].as_i64().unwrap();
+        let path = format!("/api/v1/matches/{id}/accept");
+        let (status, set) = world.game("POST", &path, &bowser, answered).await;
+        assert_eq!(status, StatusCode::OK, "{set}");
+        assert_eq!(set["stage"], "go", "{set}");
+        assert_eq!(
+            world.current(&mario).await["match"]["viewable"],
+            set["viewable"]
+        );
+        (id, set["viewable"].as_bool().unwrap())
+    };
+    let ended = async |id: i64| world.finished(id).await;
+    let yes = json!({"viewable": true});
+    for (asked, answered, viewable) in [
+        // A game from before 1.2.12 says nothing.
+        (Value::Null, Value::Null, false),
+        (Value::Null, yes.clone(), false),
+        (json!(false), yes.clone(), false),
+        (json!(true), Value::Null, false),
+        (json!(true), json!({"viewable": false}), false),
+        (json!(true), yes.clone(), true),
+    ] {
+        let (id, public) = set(asked.clone(), answered.clone()).await;
+        assert_eq!(public, viewable, "{asked} {answered}");
+        ended(id).await;
+    }
+
+    // The rematch is asked for it and answered as a challenge.
+    let (id, _) = set(json!(true), yes.clone()).await;
+    ended(id).await;
+    let rematch = async |token: &str, id: i64, viewable: bool| {
+        let path = format!("/api/v1/matches/{id}/rematch");
+        let body = json!({ "viewable": viewable });
+        let (status, set) = world.game("POST", &path, token, body).await;
+        assert!(status.is_success(), "{set}");
+        set
+    };
+    let offered = rematch(&mario, id, true).await;
+    assert_eq!(
+        (&offered["stage"], &offered["viewable"]),
+        (&json!("invited"), &json!(true))
+    );
+    // The other's own rematch accepts it, with their answer.
+    let again = rematch(&bowser, id, true).await;
+    assert_eq!(
+        (&again["stage"], &again["viewable"]),
+        (&json!("go"), &json!(true))
+    );
+    let id = again["id"].as_i64().unwrap();
+    ended(id).await;
+    let offered = rematch(&bowser, id, true).await;
+    assert_eq!(offered["viewable"], json!(true));
+    let again = rematch(&mario, id, false).await;
+    assert_eq!(
+        (&again["stage"], &again["viewable"]),
+        (&json!("go"), &json!(false))
+    );
+    // Nor when the one who asks for the rematch doesn't want it any more.
+    let id = again["id"].as_i64().unwrap();
+    ended(id).await;
+    assert_eq!(rematch(&bowser, id, false).await["viewable"], json!(false));
+    assert_eq!(rematch(&mario, id, true).await["viewable"], json!(false));
+}
+
+/// With a ready check every computer's READY says whether anyone may watch
+/// (docs/profiles.md, "Viewable sets"): one without it is enough for a no.
+#[sqlx::test]
+async fn a_ready_check_asks_every_computer_for_spectators(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let peach = world.sign_in("Peach").await;
+    let bowser = world.sign_in("Bowser").await;
+    let wario = world.sign_in("Wario").await;
+    world.befriend(&mario, &peach).await;
+    world.befriend(&bowser, &wario).await;
+    world.befriend(&mario, &bowser).await;
+    for token in [&mario, &peach, &wario] {
+        world.in_menus(token).await;
+    }
+    let bowser_id = world.in_menus(&bowser).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&bowser, &wario).await;
+    let plain = json!({"ready": true});
+    let yes = json!({"ready": true, "viewable": true});
+    // What Mario's own READY says again doesn't count: he asked for it.
+    for (answers, viewable) in [
+        (
+            [
+                (&mario, &plain),
+                (&peach, &yes),
+                (&bowser, &yes),
+                (&wario, &yes),
+            ],
+            true,
+        ),
+        (
+            [
+                (&mario, &yes),
+                (&peach, &yes),
+                (&bowser, &yes),
+                (&wario, &plain),
+            ],
+            false,
+        ),
+        (
+            [
+                (&mario, &yes),
+                (&peach, &plain),
+                (&bowser, &yes),
+                (&wario, &yes),
+            ],
+            false,
+        ),
+    ] {
+        let body = json!({"opponent_id": bowser_id, "rule_set": 1, "ready_check": true,
+                          "viewable": true});
+        let (status, made) = world.game("POST", "/api/v1/matches", &mario, body).await;
+        assert_eq!(
+            (status, &made["viewable"]),
+            (StatusCode::CREATED, &json!(true)),
+            "{made}"
+        );
+        let id = made["id"].as_i64().unwrap();
+        let mut set = made;
+        for (token, answer) in answers {
+            let path = format!("/api/v1/matches/{id}/ready-check");
+            let (status, answered) = world.game("POST", &path, token, answer.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{answered}");
+            set = answered;
+        }
+        assert_eq!(
+            (&set["stage"], &set["viewable"]),
+            (&json!("go"), &json!(viewable)),
+            "{set}"
+        );
+        world.finished(id).await;
+    }
+}
+
 /// A set of two parties with a ready check (docs/profiles.md, "Ready
 /// checks"): all four computers answer, the challenged leader's accept
 /// among them, and the last READY makes it go; a partner's NOT NOW ends it.

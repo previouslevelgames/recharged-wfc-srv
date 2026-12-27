@@ -2,8 +2,10 @@
 //! tools): what the server offers outside it, to whoever has a key an owner
 //! made on the API keys page of `/admin` ([`api_keys`]). Its first action,
 //! `replays`: the replays the server kept of ranked games, listed by when
-//! they came within the last [`MAX_AGE`], and each one's file. Games between
-//! friends are never listed or given, whatever `REPLAYS` keeps.
+//! they came within the last [`MAX_AGE`], and each one's file; when asked,
+//! those of friends' sets all their players made viewable (docs/profiles.md,
+//! "Viewable sets") too. Any other game between friends is never listed or
+//! given, whatever `REPLAYS` keeps.
 //!
 //! It answers over HTTPS only: through the server's own proxy (a Cloudflare
 //! Tunnel's connector, a reverse proxy on its network), which says so in
@@ -269,6 +271,7 @@ struct ListParams {
     to: Option<String>,
     cursor: Option<String>,
     limit: Option<String>,
+    friendly: Option<String>,
 }
 
 /// A page of the list.
@@ -285,10 +288,12 @@ struct Page {
     next_cursor: Option<String>,
 }
 
-/// A kept replay of a ranked game.
+/// A kept replay of a ranked game, or of a viewable set's.
 #[derive(Debug, Serialize)]
 struct Listed {
     match_id: i64,
+    /// `ranked` or `friendly`.
+    kind: &'static str,
     game: i32,
     /// When the server kept it, right after the game.
     #[serde(with = "time::serde::rfc3339")]
@@ -321,11 +326,12 @@ struct Team {
 }
 
 /// Where a page begins: after the replay kept at `at` of `match_id`'s game
-/// `game`, of the listing from `from` to `to`.
+/// `game`, of the listing from `from` to `to`, with viewable sets or not.
 #[derive(Debug, PartialEq, Eq)]
 struct Cursor {
     from: OffsetDateTime,
     to: OffsetDateTime,
+    friendly: bool,
     at: OffsetDateTime,
     match_id: i64,
     game: i32,
@@ -342,12 +348,13 @@ fn from_micros(micros: i64) -> Option<OffsetDateTime> {
 impl Cursor {
     fn encode(&self) -> String {
         URL_SAFE_NO_PAD.encode(format!(
-            "1.{}.{}.{}.{}.{}",
+            "1.{}.{}.{}.{}.{}{}",
             micros(self.from),
             micros(self.to),
             micros(self.at),
             self.match_id,
-            self.game
+            self.game,
+            if self.friendly { ".friendly" } else { "" },
         ))
     }
 
@@ -359,30 +366,38 @@ impl Cursor {
         }
         let mut time = || from_micros(parts.next()?.parse().ok()?);
         let (from, to, at) = (time()?, time()?, time()?);
-        let cursor = Self {
+        let (match_id, game) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let friendly = match parts.next() {
+            None => false,
+            Some("friendly") => true,
+            Some(_) => return None,
+        };
+        parts.next().is_none().then_some(Self {
             from,
             to,
+            friendly,
             at,
-            match_id: parts.next()?.parse().ok()?,
-            game: parts.next()?.parse().ok()?,
-        };
-        parts.next().is_none().then_some(cursor)
+            match_id,
+            game,
+        })
     }
 }
 
 /// What a list request asks for: its span (within the last [`MAX_AGE`]),
-/// where it goes on from, and how many at most.
+/// whether viewable sets are in it, where it goes on from, and how many at
+/// most.
 #[derive(Debug, PartialEq, Eq)]
 struct Listing {
     from: OffsetDateTime,
     to: OffsetDateTime,
+    friendly: bool,
     after: Option<Cursor>,
     limit: i64,
 }
 
 impl Listing {
     /// `params` at `now`, or what is wrong with them. A cursor carries its
-    /// listing's span: `from` and `to` are not read with one.
+    /// listing's span and `friendly`: they are not read with one.
     fn read(params: &ListParams, now: OffsetDateTime) -> Result<Self, String> {
         let limit = match &params.limit {
             None => DEFAULT_LIMIT,
@@ -400,6 +415,7 @@ impl Listing {
             return Ok(Self {
                 from: cursor.from.max(earliest),
                 to: cursor.to.min(now),
+                friendly: cursor.friendly,
                 after: Some(cursor),
                 limit,
             });
@@ -423,11 +439,17 @@ impl Listing {
         {
             return Err("from: a time before to".into());
         }
+        let friendly = match params.friendly.as_deref().map(str::trim) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => return Err("friendly: true or false".into()),
+        };
         let to = to.unwrap_or(now).min(now);
         let from = from.unwrap_or(to - DEFAULT_SPAN).max(earliest);
         Ok(Self {
             from,
             to,
+            friendly,
             after: None,
             limit,
         })
@@ -435,7 +457,7 @@ impl Listing {
 }
 
 /// `GET /api/public/v1/replays`: the ranked games' replays kept in a span,
-/// in the order they came.
+/// in the order they came, with `friendly=true` the viewable sets' too.
 async fn list(
     State(state): State<Arc<ApiState>>,
     requester: Requester,
@@ -465,7 +487,7 @@ impl ApiState {
         };
         let after = listing.after.as_ref();
         let rows = match sqlx::query!(
-            r#"SELECT r.match_id, r.game, r.received_at AS "kept_at!", r.bytes AS "bytes!",
+            r#"SELECT r.match_id, m.mode, r.game, r.received_at AS "kept_at!", r.bytes AS "bytes!",
                       r.sha256 AS "sha256!", r.steps, s.release AS "release?", m.best_of,
                       m.home_mii, m.away_mii, m.home_captain, m.away_captain,
                       g.home_score AS "home_goals?", g.away_score AS "away_goals?",
@@ -480,7 +502,8 @@ impl ApiState {
                    WHERE g.match_id = r.match_id AND g.number = r.game
                    ORDER BY g.side = r.side DESC LIMIT 1
                ) g ON true
-               WHERE r.file IS NOT NULL AND m.mode = 'ranked'
+               WHERE r.file IS NOT NULL
+                 AND (m.mode = 'ranked' OR $7 AND viewable_online_match(m.match_id))
                  AND NOT coop_online_match(m.match_id)
                  AND r.received_at >= $1 AND r.received_at < $2
                  AND ($3::TIMESTAMPTZ IS NULL
@@ -493,6 +516,7 @@ impl ApiState {
             after.map(|cursor| cursor.match_id),
             after.map(|cursor| cursor.game),
             listing.limit + 1,
+            listing.friendly,
         )
         .fetch_all(&self.pool)
         .await
@@ -507,6 +531,11 @@ impl ApiState {
             .map(|row| Listed {
                 url: format!("/api/public/v1/replays/{}/{}", row.match_id, row.game),
                 match_id: row.match_id,
+                kind: if row.mode == "ranked" {
+                    "ranked"
+                } else {
+                    "friendly"
+                },
                 game: row.game,
                 kept_at: row.kept_at,
                 release: row.release,
@@ -533,6 +562,7 @@ impl ApiState {
             Cursor {
                 from: listing.from,
                 to: listing.to,
+                friendly: listing.friendly,
                 at: last.kept_at,
                 match_id: last.match_id,
                 game: last.game,
@@ -552,7 +582,7 @@ impl ApiState {
 }
 
 /// `GET /api/public/v1/replays/{match_id}/{game}`: the replay file of a
-/// ranked game kept within the last [`MAX_AGE`].
+/// ranked game or of a viewable set's kept within the last [`MAX_AGE`].
 async fn download(
     State(state): State<Arc<ApiState>>,
     requester: Requester,
@@ -590,7 +620,7 @@ impl ApiState {
             problem(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "no replay of a ranked game with this match and game was kept in the last 7 days",
+                "no public replay with this match and game was kept in the last 7 days",
             )
         };
         let (Ok(match_id), Ok(game)) = (match_id.parse::<i64>(), game.parse::<i32>()) else {
@@ -600,7 +630,8 @@ impl ApiState {
             r#"SELECT r.file AS "file!", r.sha256 AS "sha256!"
                FROM replays r JOIN online_matches m ON m.match_id = r.match_id
                WHERE r.match_id = $1 AND r.game = $2 AND r.file IS NOT NULL
-                 AND m.mode = 'ranked' AND NOT coop_online_match(m.match_id)
+                 AND (m.mode = 'ranked' OR viewable_online_match(m.match_id))
+                 AND NOT coop_online_match(m.match_id)
                  AND r.received_at >= $3"#,
             match_id,
             game,

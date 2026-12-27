@@ -9,9 +9,10 @@ info:
     the actions it may take, and may revoke them there at any time.
 
     **Replays** (action `replays`): the server keeps the replays of online games that
-    Recharged 1.2 and later record. The API lists those of **ranked** games only, by the time
-    the server kept them, within the **last 7 days**, and gives each one's file. Games
-    between friends are never listed or given.
+    Recharged 1.2 and later record. The API lists those of **ranked** games, by the time the
+    server kept them, within the **last 7 days**, and gives each one's file. With
+    `friendly=true` it also lists the games of friends' sets that all their players let
+    anyone watch. Any other game between friends is never listed or given.
 
     A replay file (`.msc`) plays again in Recharged with the game's disc of its `release`.
 
@@ -37,7 +38,7 @@ security:
   - apiKey: []
 tags:
   - name: Replays
-    description: Replays of ranked games (action `replays`).
+    description: Replays of ranked games, and of public games between friends (action `replays`).
   - name: About
     description: The API itself.
 paths:
@@ -45,7 +46,7 @@ paths:
     get:
       tags: [Replays]
       operationId: listReplays
-      summary: List the replays of ranked games kept in a span of time
+      summary: List the public replays kept in a span of time
       description: |
         The replays the server kept of ranked games with their time of keeping in
         [`from`, `to`), oldest first, a page at a time. The span lies within the last 7
@@ -54,7 +55,7 @@ paths:
 
         A page holds `limit` replays at most. When more are left, `next_cursor` is set: ask
         again with only `cursor` (and `limit`) for the next page, until it is `null`. The
-        cursor keeps the first page's span.
+        cursor keeps the first page's span and its `friendly`.
 
         To keep a collection up to date, ask from the newest `kept_at` you have: a replay
         is kept once and listed again in every span that holds its `kept_at`.
@@ -75,9 +76,17 @@ paths:
           example: "2026-12-06T00:00:00Z"
         - name: cursor
           in: query
-          description: The `next_cursor` of the page before. With it, `from` and `to` are not read.
+          description: The `next_cursor` of the page before. With it, `from`, `to` and `friendly` are not read.
           schema:
             type: string
+        - name: friendly
+          in: query
+          description: |
+            `true` lists the games of friends' sets that all their players let anyone watch,
+            too (each replay's `kind` tells them apart).
+          schema:
+            type: boolean
+            default: false
         - name: limit
           in: query
           description: Replays in the page at most.
@@ -112,10 +121,10 @@ paths:
     get:
       tags: [Replays]
       operationId: getReplay
-      summary: Download the replay file of a ranked game
+      summary: Download a public replay's file
       description: |
         The replay file of game `game` of match `match_id`, as the list names it in `url`:
-        the replay of a ranked game kept within the last 7 days. Its `ETag` is the file's
+        the replay of a game the list may name, kept within the last 7 days. Its `ETag` is the file's
         SHA-256 (the list's `sha256`); with `If-None-Match` the server answers 304 when it
         is the same.
       parameters:
@@ -166,7 +175,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: |
-            No replay of a ranked game with this match and game was kept in the last 7 days
+            No public replay with this match and game was kept in the last 7 days
             (`not_found`), or the server keeps no replays (`no_replays`).
           content:
             application/problem+json:
@@ -176,7 +185,7 @@ paths:
                 type: about:blank
                 title: Not Found
                 status: 404
-                detail: no replay of a ranked game with this match and game was kept in the last 7 days
+                detail: no public replay with this match and game was kept in the last 7 days
                 code: not_found
         "429":
           description: |
@@ -260,6 +269,7 @@ components:
         to: "2026-12-06T12:00:00Z"
         replays:
           - match_id: 5092
+            kind: ranked
             game: 1
             kept_at: "2026-12-05T20:14:03.512Z"
             release: R4QE
@@ -276,12 +286,18 @@ components:
         next_cursor: null
     Replay:
       type: object
-      required: [match_id, game, kept_at, release, best_of, stadium, seconds, ending, home, away, steps, bytes, sha256, url]
+      required: [match_id, kind, game, kept_at, release, best_of, stadium, seconds, ending, home, away, steps, bytes, sha256, url]
       properties:
         match_id:
           type: integer
           format: int64
           description: The online match (a series of `best_of` games).
+        kind:
+          type: string
+          enum: [ranked, friendly]
+          description: |
+            A ranked game, or one of a friends' set that all its players let anyone watch
+            (listed with `friendly=true` only).
         game:
           type: integer
           minimum: 1

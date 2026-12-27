@@ -30,7 +30,7 @@ mod flow_tests;
 mod friends;
 mod leaderboard;
 pub(crate) mod mariostrikers;
-mod matches;
+pub(crate) mod matches;
 mod mii_data;
 pub(crate) mod mii_sign_in;
 mod miis;

@@ -147,6 +147,10 @@ pub(super) struct Challenge {
     /// against one").
     #[serde(default)]
     uneven: bool,
+    /// The challenger would let anyone watch the set's games (docs/profiles.md,
+    /// "Viewable sets"); a co-op set stays private.
+    #[serde(default)]
+    viewable: bool,
 }
 
 /// A challenge's or a search's rules: one of the server's rule sets, or rules
@@ -725,11 +729,12 @@ pub(super) async fn challenge(
         &rule_set,
         &state.side_of(),
         request.ready_check,
+        request.viewable,
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, uneven = found.uneven, rule_set = found.rule_set, ready_check = found.ready_check, "challenge");
+            info!(target: "profiles", match_id = found.id, home = player.id, away = opponent, partners = ?found.partners, uneven = found.uneven, rule_set = found.rule_set, ready_check = found.ready_check, viewable = found.viewable, "challenge");
             state.respond(StatusCode::CREATED, &found, &player).await
         }
         Ok(Err(refusal)) => refused(refusal),
@@ -1319,7 +1324,16 @@ async fn end_challenges(
 ) -> Result<(), sqlx::Error> {
     for (id, challenged) in blocks::challenges(&state.pool, player_id, other).await? {
         let ended = if challenged {
-            matches::answer(&state.pool, id, player_id, false, None, &state.side_of()).await?
+            matches::answer(
+                &state.pool,
+                id,
+                player_id,
+                false,
+                None,
+                false,
+                &state.side_of(),
+            )
+            .await?
         } else {
             matches::cancel(&state.pool, id, player_id).await?
         };
@@ -1454,6 +1468,10 @@ pub(super) struct Pick {
     ready_check: bool,
     #[serde(default)]
     uneven: bool,
+    /// The player lets anyone watch the set (docs/profiles.md, "Viewable
+    /// sets").
+    #[serde(default)]
+    viewable: bool,
 }
 
 impl Pick {
@@ -1512,12 +1530,13 @@ async fn answer(
         player.id,
         accept,
         pick.stadium.as_deref(),
+        pick.viewable,
         &state.side_of(),
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = id, state = found.state, partners = ?found.partners, uneven = found.uneven, "answered");
+            info!(target: "profiles", match_id = id, state = found.state, partners = ?found.partners, uneven = found.uneven, viewable = found.viewable, "answered");
             if !accept {
                 state.pairings.end(id);
             }
@@ -1559,6 +1578,10 @@ pub(super) struct ReadyCheckAnswer {
     /// against one").
     #[serde(default)]
     uneven: bool,
+    /// With READY: the computer's player lets anyone watch the set too
+    /// (docs/profiles.md, "Viewable sets").
+    #[serde(default)]
+    viewable: bool,
 }
 
 /// `POST /api/v1/matches/<id>/ready-check`: a computer of the set answers its
@@ -1594,6 +1617,7 @@ pub(super) async fn ready_check(
         player.id,
         request.ready,
         request.stadium.as_deref(),
+        request.viewable,
         &state.side_of(),
     )
     .await
@@ -1698,11 +1722,12 @@ pub(super) async fn rematch(
         pick.stadium.as_deref(),
         &state.side_of(),
         pick.ready_check,
+        pick.viewable,
     )
     .await
     {
         Ok(Ok(found)) => {
-            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), partners = ?found.partners, uneven = found.uneven, "rematch");
+            info!(target: "profiles", match_id = found.id, rematch_of = id, player_id = player.id, stage = found.stage(), partners = ?found.partners, uneven = found.uneven, viewable = found.viewable, "rematch");
             state.respond(StatusCode::OK, &found, &player).await
         }
         Ok(Err(refusal)) => state.refused_to(refusal, id, player.id).await,
@@ -2227,6 +2252,7 @@ impl ProfilesState {
             "tournament": tournament,
             "local_players": local_players,
             "uneven": found.uneven,
+            "viewable": found.viewable,
             "coop": found.coop,
             "coop_result": found.coop_result,
             "ready_check": found.ready_check.then(|| self.ready_check_view(found, side)),

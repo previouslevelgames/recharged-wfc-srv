@@ -79,6 +79,7 @@ fn a_listing_stays_within_the_last_seven_days() {
         to: to.map(Into::into),
         cursor: None,
         limit: limit.map(Into::into),
+        friendly: None,
     };
     let read = |params: ListParams| Listing::read(&params, now);
     // The last day.
@@ -87,6 +88,7 @@ fn a_listing_stays_within_the_last_seven_days() {
         Ok(Listing {
             from: at("2026-12-05T12:00:00Z"),
             to: now,
+            friendly: false,
             after: None,
             limit: DEFAULT_LIMIT,
         })
@@ -117,6 +119,10 @@ fn a_listing_stays_within_the_last_seven_days() {
         params(None, None, Some("501")),
         params(None, None, Some("many")),
         ListParams {
+            friendly: Some("yes".into()),
+            ..Default::default()
+        },
+        ListParams {
             cursor: Some("not-a-cursor".into()),
             ..Default::default()
         },
@@ -131,6 +137,7 @@ fn a_cursor_carries_its_listing_and_its_place() {
     let cursor = Cursor {
         from: now - time::Duration::days(10),
         to: now,
+        friendly: false,
         at: now - time::Duration::microseconds(1_234_567),
         match_id: 5092,
         game: 3,
@@ -149,7 +156,30 @@ fn a_cursor_carries_its_listing_and_its_place() {
     .unwrap();
     // A cursor's span is within the last 7 days too.
     assert_eq!((listing.from, listing.to), (now - MAX_AGE, now));
+    assert!(!listing.friendly);
     assert_eq!(listing.after.unwrap().match_id, 5092);
+
+    // With the viewable sets, so are the next pages.
+    let cursor = Cursor {
+        from: now,
+        to: now,
+        friendly: true,
+        at: now,
+        match_id: 5092,
+        game: 3,
+    };
+    let text = cursor.encode();
+    assert_eq!(Cursor::decode(&text), Some(cursor));
+    let listing = Listing::read(
+        &ListParams {
+            cursor: Some(text),
+            friendly: Some("nonsense".into()),
+            ..Default::default()
+        },
+        now,
+    )
+    .unwrap();
+    assert!(listing.friendly);
 }
 
 /// A folder of its own under the system's temporary one, gone when dropped.
@@ -423,6 +453,125 @@ async fn a_key_lists_and_downloads_the_last_weeks_ranked_replays_only(pool: PgPo
         (CLIENT, Some("CH"))
     );
     assert_eq!((noted[0].requests, noted[0].downloads), (11, 1));
+}
+
+/// The replays of a set all its players made viewable (docs/profiles.md,
+/// "Viewable sets") are listed when asked, as `friendly`, and given; those of
+/// their other matches never.
+#[sqlx::test]
+async fn a_viewable_sets_replays_are_public(pool: PgPool) {
+    let api = Api::new(pool.clone(), true);
+    let games = Games::new(pool.clone()).await;
+    for (player_id, name, profile_id) in [(1, "Anosch", games.anosch), (2, "Sam", games.sam)] {
+        sqlx::query(
+            "WITH named AS (INSERT INTO players (display_name) VALUES ($1) RETURNING player_id)
+             INSERT INTO player_wfc_profiles (profile_id, player_id) SELECT $2, player_id FROM named",
+        )
+        .bind(name)
+        .bind(profile_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let bound: i64 =
+            sqlx::query_scalar("SELECT player_id FROM player_wfc_profiles WHERE profile_id = $1")
+                .bind(profile_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(bound, player_id);
+    }
+    // Four matches, one an hour, the first four hours ago: before the
+    // viewable set, in it, in the private one that came next, and after both.
+    let mut matches = Vec::new();
+    for hours in [4, 3, 2, 1] {
+        let id = played(&games, 1000 * i64::from(hours), "friends", 1).await;
+        sqlx::query(
+            "UPDATE online_matches SET started_at = now() - make_interval(hours => $2)
+             WHERE match_id = $1",
+        )
+        .bind(id)
+        .bind(hours)
+        .execute(&pool)
+        .await
+        .unwrap();
+        api.keep(
+            id,
+            1,
+            &replay("1.2.3", 900, b"game"),
+            time::Duration::hours(i64::from(hours)),
+        )
+        .await;
+        matches.push(id);
+    }
+    let ranked = played(&games, 9000, "ranked", 1).await;
+    api.keep(
+        ranked,
+        1,
+        &replay("1.2.3", 900, b"ranked"),
+        time::Duration::minutes(5),
+    )
+    .await;
+    // The viewable set was only settled later (updated_at), long after the
+    // private one began.
+    sqlx::query(
+        "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash, viewable,
+                              playing_at, updated_at) VALUES
+             ('test', 'finished', 2, 1, 'x', '{}', 'h', true, now() - interval '190 minutes',
+              now() - interval '90 minutes'),
+             ('test', 'finished', 1, 2, 'x', '{}', 'h', false, now() - interval '130 minutes',
+              now() - interval '110 minutes')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (key, _) = api.key(vec![Action::Replays]).await;
+    let listed = async |uri: &str| {
+        let (status, page) = api.json(uri, Some(&key)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let listed: Vec<_> = page["replays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|replay| {
+                (
+                    replay["match_id"].as_i64().unwrap(),
+                    replay["kind"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        (listed, page["next_cursor"].clone())
+    };
+    let (ranked_one, friendly) = ((ranked, "ranked".into()), (matches[1], "friendly".into()));
+    let none = Value::Null;
+    // As before without asking.
+    assert_eq!(
+        listed("/api/public/v1/replays").await,
+        (vec![(ranked, "ranked".into())], none.clone())
+    );
+    assert_eq!(
+        listed("/api/public/v1/replays?friendly=true").await,
+        (vec![friendly.clone(), ranked_one.clone()], none.clone())
+    );
+    // The next page still has them.
+    let (first, cursor) = listed("/api/public/v1/replays?friendly=true&limit=1").await;
+    assert_eq!(first, [friendly]);
+    let next = format!("/api/public/v1/replays?cursor={}", cursor.as_str().unwrap());
+    assert_eq!(listed(&next).await, (vec![ranked_one], none));
+
+    for (at, match_id) in matches.into_iter().enumerate() {
+        let (status, _, _) = api
+            .send(Api::request(
+                &format!("/api/public/v1/replays/{match_id}/1"),
+                Some(&key),
+            ))
+            .await;
+        let expected = if at == 1 {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(status, expected, "match {at}");
+    }
 }
 
 #[sqlx::test]

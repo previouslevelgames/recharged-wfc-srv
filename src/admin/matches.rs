@@ -387,6 +387,8 @@ pub struct Playing {
     pub release: String,
     pub best_of: i32,
     pub started_at: OffsetDateTime,
+    /// The WFC profiles of the sides whose games told of it.
+    pub profiles: Teams<Option<i32>>,
     pub sides: Teams<PlayingSide>,
     /// Games won, of those that count.
     pub score: Teams<i32>,
@@ -448,6 +450,10 @@ pub async fn playing(
             started_at: listed.started_at,
             score: listed.score,
             playing: listed.playing.map(|goals| (goals.number, goals.score)),
+            profiles: Teams {
+                home: listed.home.profile_id,
+                away: listed.away.profile_id,
+            },
             sides: Teams {
                 home: side(listed.home),
                 away: side(listed.away),
