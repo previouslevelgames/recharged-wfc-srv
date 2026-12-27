@@ -6,6 +6,7 @@
 //! [`outcome`]). They also tell what went wrong; with the error codes the
 //! games showed ([`errors`]), the Monitoring page of `/admin` shows it.
 
+pub(crate) mod coming;
 pub(crate) mod dossiers;
 pub(crate) mod errors;
 mod live;
@@ -112,6 +113,10 @@ pub fn router(
                 Router::new()
                     .route("/api/v1/wfc/streams", post(receive_stream))
                     .route("/api/v1/wfc/streams/skips", post(receive_skip))
+                    .route(
+                        "/api/v1/wfc/streams/coming",
+                        post(receive_coming).layer(DefaultBodyLimit::max(MAX_BODY)),
+                    )
                     .route_layer(middleware::from_fn_with_state(state.clone(), from_a_login)),
             )
             .route("/api/v1/wfc/live", get(live_games))
@@ -205,9 +210,15 @@ async fn receive(
         );
     }
 
-    match store::record(&state.pool, &report, &text).await {
+    // The number its match has since its games told that it comes.
+    let coming = state.streams.as_ref().map(|streams| &streams.coming);
+    let number = coming.and_then(|coming| coming.number(&report));
+    match store::record(&state.pool, &report, &text, number).await {
         Ok(recorded) => {
             let (match_id, side) = (recorded.match_id, recorded.side.as_str());
+            if let (Some(coming), Some(number)) = (coming, number) {
+                coming.started(number);
+            }
             let (event, game) = (report.event.name(), report.event.game());
             if recorded.repeated {
                 debug!(target: "reports", match_id, profile_id = report.profile_id, series = report.series, event, game, "report repeated");
@@ -534,6 +545,11 @@ async fn streamed_game(
     {
         Ok(Some(match_id)) => Ok(match_id),
         Ok(None) => {
+            // A match streams from before its start on.
+            let coming = state.streams.as_ref().map(|streams| &streams.coming);
+            if let Some(match_id) = coming.and_then(|coming| coming.of(profile_id, series)) {
+                return Ok(match_id);
+            }
             debug!(target: "streams", profile_id, series, "stream of no streamed series");
             Err(json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -546,6 +562,74 @@ async fn streamed_game(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the server's database failed",
             ))
+        }
+    }
+}
+
+/// A side's word that its series is about to be played, or is not after all
+/// (docs/reports.md, "Coming matches"). The answer is its start's: the
+/// match's number and whether its games stream; without `stream` the server
+/// has not noted it.
+async fn receive_coming(
+    State(state): State<ReportsState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => return refuse(peer, &rejection.body_text()),
+    };
+    let (report, phase) = match Report::parse_coming(&body) {
+        Ok(parsed) => parsed,
+        Err(problem) => return refuse(peer, &problem),
+    };
+    let (profile_id, series) = (report.profile_id, report.series);
+    let (Some(replays), Some(streams)) = (&state.replays, &state.streams) else {
+        return json_error(StatusCode::NOT_FOUND, "no streams here");
+    };
+    if !from_login(&state.gpcm, profile_id, peer.ip(), &headers) {
+        warn!(target: "streams", profile_id, %peer, "coming match from elsewhere");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "profile not logged in from this address",
+        );
+    }
+    let Some(phase) = phase else {
+        if let Some(match_id) = streams.coming.gone(profile_id, series) {
+            info!(target: "streams", match_id, profile_id, series, "the match does not come");
+            streams.end(match_id, 1);
+        }
+        return Json(json!({})).into_response();
+    };
+    let noted = async {
+        let ranked = report.mode == "ranked";
+        if !report.replays
+            || !replays
+                .stream_comes(&state.pool, profile_id, ranked)
+                .await?
+        {
+            return Ok(None);
+        }
+        streams
+            .coming
+            .say(&state.pool, &report, phase)
+            .await
+            .map(Some)
+    };
+    match noted.await {
+        Ok(Some(match_id)) => {
+            let phase = phase.as_str();
+            info!(target: "streams", match_id, profile_id, series, phase, "a match comes");
+            Json(json!({ "match_id": match_id, "stream": true })).into_response()
+        }
+        Ok(None) => Json(json!({})).into_response(),
+        Err(error) => {
+            warn!(target: "streams", %error, "database error");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the server's database failed",
+            )
         }
     }
 }
@@ -646,13 +730,25 @@ async fn watch_stream(
     stream_response(frames, seat)
 }
 
+/// What a launcher's Live page can show.
+#[derive(Deserialize)]
+struct LiveQuery {
+    /// `1`: matches whose stream has not begun too: its Recharged waits.
+    #[serde(default)]
+    coming: Option<String>,
+}
+
 /// The live games anyone may watch, for the launcher's Live page
 /// (docs/reports.md, "Live games").
-async fn live_games(State(state): State<ReportsState>) -> Response {
+async fn live_games(
+    State(state): State<ReportsState>,
+    query: Result<Query<LiveQuery>, QueryRejection>,
+) -> Response {
+    let coming = query.is_ok_and(|Query(query)| query.coming.as_deref() == Some("1"));
     let Some(streams) = &state.streams else {
         return json_error(StatusCode::NOT_FOUND, "no streams here");
     };
-    match live::list(&state.pool, streams, &state.live).await {
+    match live::list(&state.pool, streams, &state.live, coming).await {
         Ok(list) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
             Json(list),
@@ -785,9 +881,14 @@ pub(crate) async fn info(
         .infos
         .get(watched, || async {
             Ok(match watched {
-                Watched::Match(match_id) => crate::admin::spectated(pool, match_id)
-                    .await?
-                    .map(|spectated| Arc::new(json!(spectated))),
+                Watched::Match(match_id) => match streams.coming.get(match_id) {
+                    Some(coming) => {
+                        let playing = coming.playing(pool).await?;
+                        Some(crate::admin::Spectated::coming(playing, coming.miis))
+                    }
+                    None => crate::admin::spectated(pool, match_id).await?,
+                }
+                .map(|spectated| Arc::new(json!(spectated))),
                 Watched::Set(set_id) => crate::profiles::tournaments::watched::view(pool, set_id)
                     .await?
                     .map(|view| Arc::new(json!(view))),
@@ -3691,7 +3792,11 @@ mod tests {
     impl Server {
         /// The launcher's Live page asks for its list.
         async fn live(&self) -> Value {
-            let (status, list) = self.get("/api/v1/wfc/live", [192, 0, 2, 50]).await;
+            self.live_at("/api/v1/wfc/live").await
+        }
+
+        async fn live_at(&self, path: &str) -> Value {
+            let (status, list) = self.get(path, [192, 0, 2, 50]).await;
             assert_eq!(status, StatusCode::OK, "{list}");
             list
         }
@@ -3931,6 +4036,240 @@ mod tests {
         streams.seats.set_paused(false);
         let (status, _held) = server.tune_in(&link, [192, 0, 2, 12]).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// `start` before it: the series comes, `phase`; or, with none, it does
+    /// not after all.
+    fn coming(start: &Value, phase: Option<&str>) -> String {
+        let mut body = start.clone();
+        body["event"] = json!(phase.map_or("gone", |_| "coming"));
+        if let Some(phase) = phase {
+            body["phase"] = json!(phase);
+        }
+        body.to_string()
+    }
+
+    const COMING: &str = "/api/v1/wfc/streams/coming";
+
+    #[sqlx::test]
+    async fn a_ranked_match_is_watched_before_its_kickoff(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::Ranked, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        home["replays"] = json!(true);
+        let mut away = as_sam(sam);
+        away["replays"] = json!(true);
+
+        // Only from its own login, and only what says how far it is.
+        let captains = coming(&home, Some("captains"));
+        assert_eq!(
+            server.post_to(COMING, SAM_HOME, captains.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            server
+                .post_to(COMING, ANOSCH_HOME, home.to_string())
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        // A friends' match streams for nobody: the server notes nothing.
+        let mut friends = home.clone();
+        friends["mode"] = json!("friends");
+        let answer = server
+            .post_to(COMING, ANOSCH_HOME, coming(&friends, Some("captains")))
+            .await;
+        assert_eq!(answer, (StatusCode::OK, json!({})));
+
+        // Both sides chose their captains: one match, for the launchers whose
+        // Recharged waits for its stream.
+        let (status, answer) = server.post_to(COMING, ANOSCH_HOME, captains).await;
+        assert_eq!((status, &answer["stream"]), (StatusCode::OK, &json!(true)));
+        let match_id = answer["match_id"].as_i64().unwrap();
+        let (_, answer) = server
+            .post_to(COMING, SAM_HOME, coming(&away, Some("captains")))
+            .await;
+        assert_eq!(answer["match_id"], json!(match_id));
+        assert_eq!(server.live().await["games"], json!([]));
+        let list = server.live_at("/api/v1/wfc/live?coming=1").await;
+        let game = &list["games"][0];
+        assert_eq!(
+            (&game["match"], &game["coming"], &game["game"]),
+            (&json!(match_id), &json!("captains"), &json!(null)),
+            "{list}"
+        );
+        assert_eq!(
+            (&game["home"]["name"], &game["away"]["captain"]),
+            (&json!("Anosch"), &json!("bowser")),
+            "{list}"
+        );
+        assert_eq!(list["games"].as_array().unwrap().len(), 1);
+
+        // A spectator joins now and waits.
+        let link = game["watch"].as_str().unwrap().to_owned();
+        let (status, mut body) = server.tune_in(&link, [192, 0, 2, 10]).await;
+        assert_eq!(status, StatusCode::OK);
+        let ticket = server
+            .streams
+            .as_ref()
+            .unwrap()
+            .ticket(match_id, streams::now());
+        let (status, info) = server.watch_info(match_id, Some(&ticket)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&info["state"], &info["home"]["mii"], &info["games"]),
+            (&json!("coming"), &json!("Anosch"), &json!([])),
+            "{info}"
+        );
+
+        // The match loads: its stream begins before any start is reported,
+        // and every launcher lists it.
+        server
+            .post_to(COMING, SAM_HOME, coming(&away, Some("loading")))
+            .await;
+        let streams = server.streams.clone().unwrap();
+        streams
+            .feed(match_id, 1, 0, b"a game's first bytes")
+            .unwrap();
+        assert_eq!(
+            frames(&mut body, 2).await,
+            [
+                (streams::FRAME_GAME, 1u32.to_le_bytes().to_vec()),
+                (streams::FRAME_DATA, b"a game's first bytes".to_vec()),
+            ]
+        );
+        let list = server.live().await;
+        assert_eq!(
+            (&list["games"][0]["coming"], &list["games"][0]["game"]),
+            (
+                &json!("loading"),
+                &json!({"number": 1, "score": {"home": 0, "away": 0}})
+            ),
+            "{list}"
+        );
+
+        let (status, answer) = server
+            .stream(SAM_HOME, sam, 1_792_000_002, 1, 0, b"a game's first bytes")
+            .await;
+        assert_eq!(
+            (status, &answer["match_id"]),
+            (StatusCode::OK, &json!(match_id)),
+            "the game may stream before its start"
+        );
+
+        // The kickoff: both starts open the match under its number.
+        for (address, body) in [(SAM_HOME, &away), (ANOSCH_HOME, &home)] {
+            let answer = server.report(address, body).await.1;
+            assert_eq!(answer["match_id"], json!(match_id), "{answer}");
+            assert_eq!(answer["stream"], json!(true));
+        }
+        assert_eq!(
+            sqlx::query_scalar!("SELECT match_id FROM online_matches")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            [match_id]
+        );
+        let list = server.live().await;
+        assert_eq!(list["games"].as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list["games"][0]["match"], json!(match_id), "{list}");
+        assert_eq!(list["games"][0].get("coming"), None, "{list}");
+    }
+
+    #[sqlx::test]
+    async fn a_match_that_does_not_come_ends_for_its_spectators(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::Ranked, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let mut home = start();
+        home["profile_id"] = json!(anosch);
+        home["replays"] = json!(true);
+        let (_, answer) = server
+            .post_to(COMING, ANOSCH_HOME, coming(&home, Some("loading")))
+            .await;
+        let match_id = answer["match_id"].as_i64().unwrap();
+        let streams = server.streams.clone().unwrap();
+        streams.feed(match_id, 1, 0, b"setup").unwrap();
+        let ticket = streams.ticket(match_id, streams::now());
+        let (_, mut body) = server.watch(match_id, &ticket).await;
+        assert_eq!(frames(&mut body, 2).await.len(), 2);
+
+        let (status, _) = server
+            .post_to(COMING, ANOSCH_HOME, coming(&home, None))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            frames(&mut body, 1).await,
+            [(streams::FRAME_END, Vec::new())]
+        );
+        ends(body).await;
+        assert_eq!(
+            server.watch_info(match_id, Some(&ticket)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let list = server.live_at("/api/v1/wfc/live?coming=1").await;
+        assert_eq!(list["games"], json!([]));
+
+        // Played after all, as a match of its own.
+        let answer = server.report(ANOSCH_HOME, &home).await.1;
+        assert!(answer["match_id"].as_i64().unwrap() > match_id);
+    }
+
+    /// The players of a tournament set are about to play its next game: the
+    /// Live page lists the set, and its spectators get the game from before
+    /// the kickoff on.
+    #[sqlx::test]
+    async fn a_set_s_next_game_is_watched_before_its_kickoff(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::Ranked, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        let (set_id, _mario, _luigi) = tournament_set(&pool, anosch, sam).await;
+        let streams = server.streams.clone().unwrap();
+
+        // Sam, the set's away player, hosts: at home in the match.
+        let mut home = as_sam(sam);
+        home["side"] = json!("home");
+        let mut away = start();
+        away["profile_id"] = json!(anosch);
+        away["side"] = json!("away");
+        let mut match_id = 0;
+        for (address, body) in [(SAM_HOME, &mut home), (ANOSCH_HOME, &mut away)] {
+            body["mode"] = json!("friends");
+            body["best_of"] = json!(1);
+            body["replays"] = json!(true);
+            let (_, answer) = server
+                .post_to(COMING, address, coming(body, Some("captains")))
+                .await;
+            assert_eq!(answer["stream"], json!(true), "{answer}");
+            match_id = answer["match_id"].as_i64().unwrap();
+        }
+        let list = server.live().await;
+        let game = &list["games"][0];
+        assert_eq!(
+            (&game["set"], &game["coming"], &game["game"]),
+            (&json!(set_id), &json!("captains"), &json!(null)),
+            "{list}"
+        );
+        assert_eq!(
+            (&game["home"]["name"], &game["home"]["captain"]),
+            (&json!("Mario"), &json!("bowser")),
+            "{list}"
+        );
+
+        let ticket = streams.set_ticket(set_id, streams::now());
+        let (_, mut body) = server.watch_set(set_id, &ticket).await;
+        let watching = tokio::spawn(async move { frames(&mut body, 2).await });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        streams.feed(match_id, 1, 0, b"setup").unwrap();
+        let seen = watching.await.unwrap();
+        assert_eq!(seen[0].0, streams::FRAME_GAME);
+        // The set's game 1, its places turned round.
+        assert_eq!(seen[0].1[4..9], [1, 0, 0, 0, streams::GAME_FLIPPED]);
+        assert_eq!(seen[1], (streams::FRAME_DATA, b"setup".to_vec()));
     }
 
     #[sqlx::test]

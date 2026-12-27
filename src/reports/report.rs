@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::coming::Phase;
 use crate::profiles::rules::STADIUMS;
 
 /// The releases' game codes.
@@ -238,6 +239,22 @@ impl Report {
         let raw: RawReport = serde_json::from_slice(body).map_err(|error| error.to_string())?;
         raw.check()
     }
+
+    /// A series that comes (docs/reports.md, "Coming matches"): the report
+    /// its start will be, and how far it is; none when it does not come
+    /// after all.
+    pub fn parse_coming(body: &[u8]) -> Result<(Self, Option<Phase>), String> {
+        let mut raw: RawReport = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+        let phase = match (raw.event.as_str(), raw.phase.as_deref()) {
+            ("coming", Some("captains")) => Some(Phase::Captains),
+            ("coming", Some("loading")) => Some(Phase::Loading),
+            ("coming", _) => return Err("phase: captains or loading".into()),
+            ("gone", _) => None,
+            _ => return Err("event: coming or gone".into()),
+        };
+        raw.event = "start".into();
+        Ok((raw.check()?, phase))
+    }
 }
 
 /// A report as JSON has it. Fields the contract does not know are ignored.
@@ -271,6 +288,9 @@ struct RawReport {
     replays: Option<Value>,
     #[serde(default)]
     rules: Option<Value>,
+    /// Of a series that comes.
+    #[serde(default)]
+    phase: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

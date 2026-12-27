@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO online_matches\n                     (match_id, release, mode, best_of, home_mii, away_mii, home_captain,\n                      away_captain)\n                 OVERRIDING SYSTEM VALUE\n                 VALUES (coalesce(\n                             (SELECT $8::bigint\n                              WHERE NOT EXISTS (SELECT 1 FROM online_matches WHERE match_id = $8)),\n                             nextval(pg_get_serial_sequence('online_matches', 'match_id'))),\n                         $1, $2, $3, $4, $5, $6, $7)\n                 RETURNING match_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "match_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "online_matches",
+            "name": "match_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9d1ae26c0ca390ccb4527a1cf521c85e0e1cc50f3439b40b12f7689aa18dc428"
+}

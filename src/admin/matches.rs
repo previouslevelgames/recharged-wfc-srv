@@ -356,6 +356,28 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
     }))
 }
 
+impl Spectated {
+    /// A match about to be played ([`reports::coming`]) as a spectator sees
+    /// it, from what the Live page shows of it and its Miis.
+    pub fn coming(playing: Playing, miis: Teams<String>) -> Self {
+        let side = |side: PlayingSide, mii: String| SpectatedSide {
+            name: side.name,
+            mii,
+            flag: side.flag,
+            partner: None,
+        };
+        Self {
+            id: playing.id,
+            mode: playing.mode,
+            best_of: playing.best_of,
+            state: "coming".to_owned(),
+            home: side(playing.sides.home, miis.home),
+            away: side(playing.sides.away, miis.away),
+            games: Vec::new(),
+        }
+    }
+}
+
 /// A match in progress as the launcher's Live page lists it
 /// (docs/reports.md, "Live games").
 #[derive(Clone, Debug, PartialEq)]

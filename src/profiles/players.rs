@@ -567,6 +567,25 @@ pub async fn flags_of_profiles(
     .collect())
 }
 
+/// The name and flag of the player each of `profile_ids` is bound to.
+pub async fn named_profiles(
+    pool: &PgPool,
+    profile_ids: &[i32],
+) -> Result<HashMap<i32, (String, Flag)>, sqlx::Error> {
+    Ok(sqlx::query!(
+        "SELECT bound.profile_id, players.display_name,
+                player_flag(players.country_choice, players.country, players.home_nation) AS flag
+         FROM player_wfc_profiles bound JOIN players USING (player_id)
+         WHERE bound.profile_id = ANY($1)",
+        profile_ids,
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| (row.profile_id, (row.display_name, row.flag.into())))
+    .collect())
+}
+
 /// [`player`] for each of `player_ids` there is, in one ask.
 pub async fn players(
     pool: &PgPool,
