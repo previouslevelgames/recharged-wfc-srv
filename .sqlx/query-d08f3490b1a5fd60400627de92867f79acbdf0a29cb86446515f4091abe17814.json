@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM player_wfc_profiles bound\n               JOIN matches s\n                 ON bound.player_id IN (s.home, s.away, s.home_partner, s.away_partner)\n               WHERE bound.profile_id = $1 AND s.viewable AND s.state = 'accepted'\n                 AND s.playing_at IS NOT NULL\n           ) AS \"plays!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "plays!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d08f3490b1a5fd60400627de92867f79acbdf0a29cb86446515f4091abe17814"
+}

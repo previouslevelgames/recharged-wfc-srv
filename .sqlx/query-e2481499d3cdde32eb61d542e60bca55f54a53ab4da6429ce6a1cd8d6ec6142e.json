@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewable_online_match($1) AS \"viewable!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewable!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e2481499d3cdde32eb61d542e60bca55f54a53ab4da6429ce6a1cd8d6ec6142e"
+}

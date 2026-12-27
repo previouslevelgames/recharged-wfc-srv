@@ -4218,6 +4218,146 @@ mod tests {
         assert!(answer["match_id"].as_i64().unwrap() > match_id);
     }
 
+    /// The Live page lists a set between friends its players made viewable
+    /// (docs/profiles.md, "Viewable sets") from its captains on, and its
+    /// replays are asked for, on a server that keeps ranked games' only; a
+    /// private set's match, and one of the two from before the set, it does
+    /// not.
+    #[sqlx::test]
+    async fn a_viewable_set_is_watched_as_a_friendly(pool: PgPool) {
+        let folder = Folder::new("replays");
+        let server = Server::new(pool.clone()).with_replays(Games::Ranked, &folder.0);
+        let anosch = server.log_in(1, "Anosch", ANOSCH_HOME).await;
+        let sam = server.log_in(2, "Sam", SAM_HOME).await;
+        sqlx::query("INSERT INTO players (display_name) VALUES ('Anosch'), ('Sam')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO player_wfc_profiles (profile_id, player_id) VALUES ($1, 1), ($2, 2)",
+        )
+        .bind(anosch)
+        .bind(sam)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let streams = server.streams.clone().unwrap();
+        let sides = |series: i64| {
+            let mut home = start();
+            home["profile_id"] = json!(anosch);
+            let mut away = as_sam(sam);
+            for body in [&mut home, &mut away] {
+                body["mode"] = json!("friends");
+                body["series"] = json!(series);
+                body["replays"] = json!(true);
+            }
+            (home, away)
+        };
+        let set = async |viewable: bool| {
+            sqlx::query("UPDATE matches SET state = 'finished', updated_at = now()")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO matches (kind, state, home, away, rule_set, rules, rules_hash,
+                                      viewable, playing_at)
+                 VALUES ('test', 'accepted', 1, 2, 'x', '{}', 'h', $1, now())",
+            )
+            .bind(viewable)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        // What the Live page lists, freshly looked up.
+        let listed = async || {
+            streams.forget_shared();
+            server.live_at("/api/v1/wfc/live?coming=1").await["games"].clone()
+        };
+
+        // A match from before the set, still said to be played.
+        let (home, _) = sides(1_792_000_000);
+        let before = server.report(ANOSCH_HOME, &home).await.1["match_id"]
+            .as_i64()
+            .unwrap();
+        streams.feed(before, 1, 0, b"before").unwrap();
+
+        // A private set: nobody is told to stream.
+        set(false).await;
+        let (home, _) = sides(1_792_000_100);
+        let answer = server
+            .post_to(COMING, ANOSCH_HOME, coming(&home, Some("captains")))
+            .await;
+        assert_eq!(answer, (StatusCode::OK, json!({})));
+        assert_eq!(listed().await, json!([]));
+
+        // The viewable one: from the captains on, then as it streams.
+        set(true).await;
+        let (home, away) = sides(1_792_000_200);
+        let mut match_id = 0;
+        for (address, body) in [(ANOSCH_HOME, &home), (SAM_HOME, &away)] {
+            let (_, answer) = server
+                .post_to(COMING, address, coming(body, Some("captains")))
+                .await;
+            assert_eq!(answer["stream"], json!(true), "{answer}");
+            match_id = answer["match_id"].as_i64().unwrap();
+            let games = listed().await;
+            assert_eq!(games.as_array().unwrap().len(), 1, "{games}");
+            assert_eq!(
+                (
+                    &games[0]["kind"],
+                    &games[0]["match"],
+                    &games[0]["coming"],
+                    &games[0]["set"]
+                ),
+                (
+                    &json!("friendly"),
+                    &json!(match_id),
+                    &json!("captains"),
+                    &json!(null)
+                ),
+                "{games}"
+            );
+        }
+        for (address, body) in [(ANOSCH_HOME, &home), (SAM_HOME, &away)] {
+            let answer = server.report(address, body).await.1;
+            assert_eq!(answer["match_id"], json!(match_id), "{answer}");
+            assert_eq!(answer["stream"], json!(true), "{answer}");
+        }
+        streams.feed(match_id, 1, 0, b"theirs").unwrap();
+        let games = listed().await;
+        assert_eq!(games.as_array().unwrap().len(), 1, "{games}");
+        assert_eq!(
+            (&games[0]["kind"], &games[0]["match"], &games[0]["game"]),
+            (
+                &json!("friendly"),
+                &json!(match_id),
+                &json!({"number": 1, "score": {"home": 0, "away": 0}})
+            )
+        );
+        let link = games[0]["watch"].as_str().unwrap().to_owned();
+        let (status, mut body) = server.tune_in(&link, [192, 0, 2, 10]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(frames(&mut body, 1).await[0].0, streams::FRAME_GAME);
+
+        // Its replay is asked for, though only ranked games' are kept.
+        let answer = server.report(ANOSCH_HOME, &game(home, 1, 2, 1)).await.1;
+        assert_eq!(answer["replay"], json!(true), "{answer}");
+
+        // The next set is private again.
+        set(false).await;
+        let (home, away) = sides(1_792_000_300);
+        let mut match_id = 0;
+        for (address, body) in [(ANOSCH_HOME, &home), (SAM_HOME, &away)] {
+            match_id = server.report(address, body).await.1["match_id"]
+                .as_i64()
+                .unwrap();
+        }
+        streams.feed(match_id, 1, 0, b"private").unwrap();
+        assert_eq!(listed().await, json!([]));
+        let answer = server.report(ANOSCH_HOME, &game(home, 1, 2, 1)).await.1;
+        assert_eq!(answer.get("replay"), None, "{answer}");
+    }
+
     /// The players of a tournament set are about to play its next game: the
     /// Live page lists the set, and its spectators get the game from before
     /// the kickoff on.

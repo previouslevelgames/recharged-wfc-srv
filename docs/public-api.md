@@ -7,9 +7,11 @@ give them out; nothing in the API is open without one but its description.
 So far a key can take one action:
 
 - **Replays** (`replays`): list the replays of **ranked** games the server kept
-  in the last 7 days, and download them. Games between friends are never
-  listed or given, whatever the key, even on a server that keeps them
-  (`REPLAYS=all`, [install.md](install.md#replays)).
+  in the last 7 days, and download them; from 1.3.49 also, when asked
+  (`friendly=true`), the games of friends' sets that all their players let
+  anyone watch ([profiles.md](profiles.md), "Viewable sets"). Any other game
+  between friends is never listed or given, whatever the key, even on a server
+  that keeps them (`REPLAYS=all`, [install.md](install.md#replays)).
 
 The API is described in OpenAPI 3.1: [src/public_api/openapi.yaml](../src/public_api/openapi.yaml),
 which every server also serves, without a key, at `/api/public/v1/openapi.yaml`
@@ -47,7 +49,7 @@ every list and download (target `api`), and for every key it refused.
 
 | Request | Answer |
 |---|---|
-| `GET /api/public/v1/replays?from=&to=&cursor=&limit=` | The ranked games' replays kept in [`from`, `to`), oldest first, with each game's players, captains, goals, stadium, length, size, SHA-256 and `url`; from 1.3.31 not a co-op set's ([profiles.md](profiles.md), "Co-op against the CPU") |
+| `GET /api/public/v1/replays?from=&to=&friendly=&cursor=&limit=` | The ranked games' replays kept in [`from`, `to`), oldest first, with `friendly=true` the viewable friends' sets' too, with each game's `kind` (`ranked`, `friendly`), players, captains, goals, stadium, length, size, SHA-256 and `url`; from 1.3.31 not a co-op set's ([profiles.md](profiles.md), "Co-op against the CPU") |
 | `GET /api/public/v1/replays/<match_id>/<game>` | The replay file (`.msc`), as the list's `url` names it |
 | `GET /api/public/v1/openapi.yaml` | The description, no key needed |
 
@@ -81,13 +83,13 @@ Every error is a problem detail (RFC 9457, `application/problem+json`) whose
 
 | Status | `code` | |
 |---|---|---|
-| 400 | `invalid_parameter` | `from`, `to`, `cursor` or `limit` is wrong; `detail` says which |
+| 400 | `invalid_parameter` | `from`, `to`, `friendly`, `cursor` or `limit` is wrong; `detail` says which |
 | 401 | `missing_key` | no `Authorization: Bearer` |
 | 401 | `invalid_key` | a key the server never made |
 | 401 | `key_revoked`, `key_expired` | an owner revoked the key, or it expired |
 | 403 | `https_required` | the request came over plain HTTP |
 | 403 | `action_not_allowed` | the key may not take this action |
-| 404 | `not_found` | no ranked game's replay with this match and game kept in the last 7 days |
+| 404 | `not_found` | no public replay with this match and game kept in the last 7 days |
 | 404 | `no_replays` | the server keeps no replays (`REPLAYS` unset) |
 | 429 | `rate_limited` | 60 requests in the last minute; `Retry-After` says how long to wait |
 | 429 | `server_busy` | the server sends as many streams and downloads as its owners allow; `Retry-After` says how long to wait |

@@ -595,7 +595,8 @@ one. `404` for a game whose replay the server does not keep.
 ### Live games
 
 From server 1.3.22, anyone may watch the RANKED matches and tournament sets
-being played, from the Live page of Recharged's launcher. It asks every few
+being played, and from 1.3.49 the friends' sets all their players let anyone
+watch ([profiles.md](profiles.md), "Viewable sets"), from the Live page of Recharged's launcher. It asks every few
 seconds, without signing in,
 
 `GET /api/v1/wfc/live`
@@ -620,8 +621,10 @@ A ranked match is listed while its games stream; a tournament set
 (`"kind": "tournament"`, `set` and `tournament`: its `id`, `name`, `format`,
 `side`, `round` and the side's `last_round`, to name the round) while one of its
 games is played or between two of them, until it is decided, in the set's
-places (its matches are friends' matches and not listed again). Friends'
-matches outside a set are never listed, nor from 1.3.31 a co-op set's games
+places (its matches are friends' matches and not listed again). A
+viewable friends' set's match is listed as a ranked one, as
+`"kind": "friendly"` (Recharged before 1.2.12 skips it). Any other friends'
+match is never listed, nor from 1.3.31 a co-op set's games
 ([profiles.md](profiles.md), "Co-op against the CPU"). `series` is the games
 each side won, `game` the game being played (its number in the series and its
 goals as a side's game told them last, see [Live score](#live-score); 0-0
@@ -633,7 +636,7 @@ limit), `full` whether no seat is free for it, its own or the server's (or an
 owner stopped the streams: `stopped`, see [Streams](#streams)). From 1.3.48 a
 [coming match](#coming-matches) is listed too: `coming` is `captains` or
 `loading` (absent for every other game), `started_at` when it was told of, and
-`game` is there once its stream began. A ranked match whose stream has not
+`game` is there once its stream began. A ranked or friendly match whose stream has not
 begun is only listed for `GET /api/v1/wfc/live?coming=1`, since Recharged before
 1.2.12 gives such a match up after a minute and a half; a set is listed for
 all. A side has `region` beside `country` for a home nation's flag. `watch`

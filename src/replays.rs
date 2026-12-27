@@ -30,7 +30,11 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tracing::{debug, info, warn};
 
-use crate::{game_stats, profiles::tournaments::watched, reports::report::Side};
+use crate::{
+    game_stats,
+    profiles::{matches, tournaments::watched},
+    reports::report::Side,
+};
 
 /// The variables replays read.
 pub const VARIABLES: [&str; 3] = ["REPLAYS", "REPLAY_TOP", "REPLAY_DIR"];
@@ -197,7 +201,8 @@ impl Replays {
     /// side that reported it, a game of a `ranked` series or not that ended
     /// `normally` or not: when [`Games`] takes it, until a copy came. A game
     /// of a tournament set that ended normally is always taken: the set's
-    /// recording plays it again (docs/tournaments.md, "Watching a set"). The
+    /// recording plays it again (docs/tournaments.md, "Watching a set"), and
+    /// so is one of a viewable set (docs/profiles.md, "Viewable sets"). The
     /// first side's report decides and the row keeps the answer, so the
     /// other side's (or the same report sent again) gets the same.
     pub async fn wanted(
@@ -209,8 +214,11 @@ impl Replays {
         normally: bool,
     ) -> Result<bool, sqlx::Error> {
         let all = matches!(self.config.games, Games::All);
-        let tournament = !all && normally && watched::set_match(pool, match_id).await?;
-        let taken = all || (ranked && normally) || tournament;
+        let shown = !all
+            && normally
+            && (watched::set_match(pool, match_id).await?
+                || matches::viewable_match(pool, match_id).await?);
+        let taken = all || (ranked && normally) || shown;
         if !taken {
             return Ok(false);
         }
@@ -226,7 +234,7 @@ impl Replays {
         }
         let (home, away) = match self.config.games {
             Games::All | Games::Ranked => (None, None),
-            Games::Top(_) if tournament => self.places(pool, match_id).await?,
+            Games::Top(_) if shown => self.places(pool, match_id).await?,
             Games::Top(_) => match self.places(pool, match_id).await? {
                 (None, None) => return Ok(false),
                 places => places,
@@ -253,7 +261,8 @@ impl Replays {
     /// Whether the games of the series `profile_id` opened (in `match_id`)
     /// stream as they are played: the same rules as their replays', at its
     /// start; and while the player has a tournament set to play, so that the
-    /// set's spectators watch it (docs/tournaments.md, "Watching a set").
+    /// set's spectators watch it (docs/tournaments.md, "Watching a set"), or
+    /// plays a viewable one.
     pub async fn streamed(
         &self,
         pool: &PgPool,
@@ -266,7 +275,15 @@ impl Replays {
             Games::Ranked => ranked,
             Games::Top(_) => ranked && self.places(pool, match_id).await? != (None, None),
         };
-        Ok(taken || watched::playing_a_set(pool, profile_id).await?)
+        Ok(taken || Self::shown(pool, profile_id).await?)
+    }
+
+    /// Whether `profile_id`'s player plays what spectators may see whatever
+    /// the server keeps: a tournament set, or a set its players made
+    /// viewable (docs/profiles.md, "Viewable sets").
+    async fn shown(pool: &PgPool, profile_id: i32) -> Result<bool, sqlx::Error> {
+        Ok(watched::playing_a_set(pool, profile_id).await?
+            || matches::plays_viewable(pool, profile_id).await?)
     }
 
     /// Whether the series `profile_id` is about to play streams, before its
@@ -283,7 +300,7 @@ impl Replays {
             Games::Ranked => ranked,
             Games::Top(_) => ranked && self.leaders().contains_key(&profile_id),
         };
-        Ok(taken || watched::playing_a_set(pool, profile_id).await?)
+        Ok(taken || Self::shown(pool, profile_id).await?)
     }
 
     /// The match of `profile_id`'s `series`, when its games stream.

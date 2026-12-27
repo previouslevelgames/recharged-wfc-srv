@@ -1,8 +1,9 @@
 //! The live games the launcher's Live page lists (docs/reports.md, "Live
-//! games"): the ranked matches whose games stream and the tournament sets
-//! under way, with their players, captains and sidekicks, how far the series
-//! is and the game being played, and a Watch link for anyone. No friends'
-//! matches or co-op sets' games: only those everyone may watch. Each holder
+//! games"): the ranked matches whose games stream, the tournament sets under
+//! way and the sets between friends both sides made viewable, with
+//! their players, captains and sidekicks, how far the series is and the game
+//! being played, and a Watch link for anyone. No other friends' matches and
+//! no co-op sets' games: only those everyone may watch. Each holder
 //! of a link takes a seat while they watch ([`crate::streams::Seats`]); the
 //! list says how many watch and whether the seats are taken.
 //!
@@ -23,6 +24,7 @@ use crate::{
     admin::{self, Playing, PlayingSide},
     profiles::{
         countries::Flag,
+        matches::{self, Told},
         tournaments::watched::{self, Named, SetMatch, WatchedSet},
     },
     reports::{coming::ComingMatch, report::Teams},
@@ -54,9 +56,10 @@ struct SeatCount {
 /// A game being played, or a tournament set between two of its games.
 #[derive(Clone, Serialize)]
 struct LiveGame {
-    /// `ranked` or `tournament`.
+    /// `ranked`, `tournament` or `friendly` (a viewable set's match; Recharged
+    /// before 1.2.12 skips the kinds it doesn't know).
     kind: &'static str,
-    /// The ranked match; none for a tournament set.
+    /// The ranked or friendly match; none for a tournament set.
     #[serde(rename = "match")]
     match_id: Option<i64>,
     /// The tournament set; none for a ranked match.
@@ -133,7 +136,7 @@ pub struct Cache {
 }
 
 /// The list, with each game's seats as they are now; with `coming`, also the
-/// ranked matches whose stream has not begun (a Recharged before 1.2.12
+/// ranked and friendly matches whose stream has not begun (a Recharged before 1.2.12
 /// gives one up).
 pub async fn list(
     pool: &PgPool,
@@ -207,13 +210,26 @@ async fn look(
             .filter(|playing| streams.live(playing.id))
             .map(|playing| (playing, None)),
     );
-    for (playing, coming) in listed {
-        if playing.mode != "ranked" || in_sets.contains(&playing.id) {
+    let told: Vec<Told> = listed
+        .iter()
+        .map(|(playing, _)| Told {
+            profiles: [playing.profiles.home, playing.profiles.away],
+            since: playing.started_at,
+        })
+        .collect();
+    let viewable = matches::viewable(pool, &told).await?;
+    for ((playing, coming), viewable) in listed.into_iter().zip(viewable) {
+        let kind = match playing.mode.as_str() {
+            "ranked" => "ranked",
+            _ if viewable => "friendly",
+            _ => continue,
+        };
+        if in_sets.contains(&playing.id) {
             continue;
         }
         let ticket = streams.public_ticket(playing.id, now);
         games.push(LiveGame {
-            kind: "ranked",
+            kind,
             match_id: Some(playing.id),
             set: None,
             tournament: None,

@@ -719,6 +719,30 @@ rematch; a search and a tournament set have as many players on both sides.
 - Otherwise it is a set as any: it counts where a set with two on each side
   does.
 
+### Viewable sets
+
+From 1.3.49 anyone may watch the games of a set between friends, but only when
+**everybody** who plays it said so:
+
+- The challenger asks for it: `"viewable": true` in the challenge. The set
+  shows `viewable` (`matches.viewable`) to everybody it asks.
+- The challenged player's accept says whether they let anyone watch too,
+  `"viewable": true`. Without it the set is accepted as any, but stays
+  private. With a ready check (see "Ready checks") every computer's READY
+  says it, `{"ready": true, "viewable": true}`: one READY without it makes the
+  set private. Nobody can turn it on again, nor can an answer ask for it when
+  the challenger didn't.
+- A rematch is asked and answered as any challenge, whatever the set before
+  was: `"viewable": true` in `…/rematch` and in the accept (or in the other
+  player's own `…/rematch`, which accepts it).
+- Games from before 1.2.12 never say it, so a set with one is private.
+- While the set plays, its games stream and are listed with the live games as
+  `friendly` ([reports.md](reports.md), "Live games"). Their replays are kept
+  as a tournament set's are and public ([public-api.md](public-api.md)).
+- Only the games that met for the set and started after count
+  (`viewable_online_match`): never another match of the same players.
+- Searches, RANKED, tournament sets and co-op sets have no such choice.
+
 ### Co-op against the CPU
 
 From 1.3.31 a party of two plays a set together, on one side, against the
@@ -1215,11 +1239,11 @@ by other rules" for a game left out so.
 |---|---|
 | `GET /api/v1/players` | `{"recent": [...], "friends": [...], "requests": [...], "requests_sent": [...], "blocked": [...], "mii_friends": [...], "available_count": <n>}`: the last 10 players played a set with (finished or disputed, each once, the latest first; of a set of parties both of the other side; no co-op set), the player's friends and friend requests (see "Friends"), from 1.3.41 the players they blocked (see "Blocked players"), and Mii friends (see "Mii profiles"), and how many others are available (see "Available for random games"). Nobody else: up to 1.3.2 `online` listed who has Recharged open (by name, at most 100). Each is a player as in a sign-in, with `online`, `busy` (has a set to play), `activity` (while online: `launcher`, `game` or `match`, see "Activity"), `match` (in a match: its kind, see "Activity"), `game` (while online: the game their Recharged plays, `R4QE` and so on, see "Activity"), `last_online` (their last heartbeat in Unix seconds, `null` before the first), `friend` (the two are friends; up to 1.3.11 the player kept them as one), from 1.3.12 `request` (see "Friends"), and from 1.2.12 `screen` (while online: the screens their game shows, see "Activity"), `searching` (while online: they search for a random opponent) and `set` (while online: their set to play, or playing, else `null`: `{"stage", "challenger", "opponent", "games", "game", "coop"}`, its stage as in "Sets", whether they sent the challenge, the opponent's name (a partner's: their leader's, and the other leader's; in a co-op set the other player of the party), the games of its series, the game their game plays or last played, `null` when it doesn't say, and from 1.3.31 whether it is a co-op set, see "Co-op against the CPU"). `busy` counts a challenge waiting for an answer and a set that goes or plays, not a stopped one, a partner's too. From 1.3.3 `do_not_disturb` (they would refuse the player's challenge, see "Challenges"), from 1.3.41 `blocked` (the player blocked them). `party` (while online: their party is full, see "Parties"). |
 | `GET /api/v1/players/search?q=<name>` | `{"players": [...]}`: the players a search for `q` finds by name, Discord username or friend code, as in `GET /api/v1/players` (see "Finding a player"); from 1.3.8. |
-| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). `"uneven": true`: the game plays two against one, from 1.3.39, also in the accept, the rematch and `…/ready-check` (see "Two against one"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
+| `POST /api/v1/matches` | `{"opponent": "<Discord username>", "rule_set": <id>}`, or `"opponent_id": <player id>` instead of the name (a Mii player only by id): a challenge, 201. Instead of a rule set, `"rules": {…}` (see "Rules") and `"name"`, the preset they come from (1 to 48 characters; `Custom` without one): the match's `rule_set` then is that name; 400 for rules the game doesn't have. `"discord_friend": true` when the challenger's Discord says the two are friends there (from 1.3.3). `"ready_check": true`: every computer of the set answers before it goes, from 1.3.33 (see "Ready checks"). `"uneven": true`: the game plays two against one, from 1.3.39, also in the accept, the rematch and `…/ready-check` (see "Two against one"). `"viewable": true`: the player lets anyone watch the set, from 1.3.49, also in the accept, the rematch and `…/ready-check` (see "Viewable sets"). 404 for nobody of that name, 409 when either already has a match to play, or the opponent doesn't have Recharged open, is playing a match (see "Activity") or takes no challenge from the player (see "Challenges"); a party's refusals with a `code` (see "Sets of a party"). `{"coop": true, "rule_set": <id>}` (or `"rules"` and `"name"`), without an opponent: a party's co-op set against the CPU, from 1.3.31 (see "Co-op against the CPU"). |
 | `GET /api/v1/matches/current` | `{"match": …, "search": …, "party": …, "poll_interval": 2, "server_time": <unix seconds>}`: the match still to be played, or the last one that ended within the hour, or `null` (a partner's too, see "Sets of a party"); the player's search (see "Random opponents") and party (see "Parties"); `poll_interval` is how soon to ask again (2 while the set waits for its players or the player searches, 10 while they play, 5 otherwise; at most 2 while the player has a party, a local player 2 or invites) |
 | `GET /api/v1/matches/<id>` | The match `<id>` as the player sees it, one of its leaders or partners (from 1.3.30); 404 for one not theirs |
 | `POST /api/v1/search`, `DELETE /api/v1/search` | Search for a random opponent, and stop (see "Random opponents") |
-| `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns"; `"uneven": true` as in a challenge |
+| `POST /api/v1/matches/<id>/accept`, `…/decline` | The challenged player's answer; the accept of a rematch whose turn is theirs may say `{"stadium": "<stadium>"}`, see "Turns"; `"uneven": true` as in a challenge; `"viewable": true` lets anyone watch the set too, from 1.3.49, see "Viewable sets" |
 | `POST /api/v1/matches/<id>/cancel` | Either player (of a set of parties, either leader), before the result |
 | `POST /api/v1/matches/<id>/ready-check` | `{"ready": true}` or `false`: the player's computer answers the set's ready check, from 1.3.33; see "Ready checks" |
 | `POST /api/v1/matches/<id>/ready-to-play` | `{"ready": true}` or `false`: the launcher's Ready to play!, see "Sets" |
@@ -1243,7 +1267,7 @@ A match as the player sees it:
  "opponent_online": true, "go_at": null, "playing_at": null, "rematch_of": null,
  "first_pick": "you", "random": false, "forfeited_by": null, "forfeited_at": null,
  "tournament": null, "local_players": {"you": 1, "opponent": 1},
- "uneven": false, "coop": false, "coop_result": null, "ready_check": null}
+ "uneven": false, "viewable": false, "coop": false, "coop_result": null, "ready_check": null}
 ```
 
 `local_players` are the players at each side's computer: 2 with a local
