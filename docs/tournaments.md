@@ -274,7 +274,8 @@ ticket does not open a set, nor the other way round). Recharged then plays
 
 the frames of a match's stream (reports.md, "Watching"), one game after
 another: the game being played when the spectator comes, from its start, or
-the next one, then each game after it, whichever player's game hosts it,
+the next one, then each game after it, whichever player's game hosts it
+(from 1.3.48 from before its kickoff on: reports.md, "Coming matches"),
 until a player has won the set (or it is decided otherwise, or the
 tournament is over). Games over before the spectator came are not sent.
 Between games only `0` comes, every 5 seconds. A game's frame `1` says the
@@ -320,4 +321,5 @@ Recharged shows over it:
 `home` and `away` are the set's places, also in `games` (the goals and
 winner of each game it counts, whichever side each player had; a recorded
 set's, its recording's); `over` once no game comes. `401`/`403` as the
-stream, `404` for a set there is not.
+stream, `404` for a set there is not. A home nation's flag has `region` beside
+`country` ([profiles.md](profiles.md), "Countries").

@@ -7,6 +7,8 @@
 use std::{net::IpAddr, path::Path};
 
 use maxminddb::{PathElement, Reader};
+use serde::Serialize;
+use serde_json::{Value, json};
 use tracing::{info, warn};
 
 /// Where the image puts the database; `GEOIP_COUNTRY_DB` names another.
@@ -69,6 +71,66 @@ pub fn is_country(code: &str) -> bool {
     code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())
 }
 
+/// The home nations of the United Kingdom, which play for themselves in
+/// football: as ISO 3166-2 has them, after `GB-`.
+const HOME_NATIONS: [&str; 4] = ["ENG", "SCT", "WLS", "NIR"];
+
+/// The home nation `code` names (`gb-eng`, as flag sites have them), if any.
+pub fn home_nation(code: &str) -> Option<&'static str> {
+    let nation = code
+        .get(..3)
+        .filter(|country| country.eq_ignore_ascii_case("GB-"))
+        .and_then(|_| code.get(3..))?;
+    HOME_NATIONS
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(nation))
+}
+
+/// A flag a player may choose: a country's two letters, or `GB-ENG`,
+/// `GB-SCT`, `GB-WLS` or `GB-NIR`.
+pub fn is_flag(code: &str) -> bool {
+    is_country(code) || home_nation(code).is_some_and(|nation| code == format!("GB-{nation}"))
+}
+
+/// The flag beside a player's name as every answer has it: `country`, two
+/// capital letters, `null` for none, and with `region` (`ENG`, ...) that
+/// home nation's instead. A Recharged before 1.2.12 knows only the country.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Flag {
+    pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
+impl Flag {
+    /// The flag in `view` as `<prefix>country` and `<prefix>region`.
+    pub fn put(&self, view: &mut Value, prefix: &str) {
+        view[format!("{prefix}country")] = json!(self.country);
+        if let Some(region) = &self.region {
+            view[format!("{prefix}region")] = json!(region);
+        }
+    }
+}
+
+/// From the database's `player_flag`: `CH`, `GB-ENG`, or none.
+impl From<Option<String>> for Flag {
+    fn from(flag: Option<String>) -> Self {
+        let Some(flag) = flag else {
+            return Self::default();
+        };
+        match flag.split_once('-') {
+            Some((country, region)) => Self {
+                country: Some(country.to_owned()),
+                region: Some(region.to_owned()),
+            },
+            None => Self {
+                country: Some(flag),
+                region: None,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +141,28 @@ mod tests {
         for bad in ["", "C", "ch", "CHE", "C1", "ÄT"] {
             assert!(!is_country(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_home_nation_is_a_flag_of_its_own() {
+        assert_eq!(home_nation("gb-eng"), Some("ENG"));
+        assert_eq!(home_nation("GB-WLS"), Some("WLS"));
+        for none in ["gb", "GB", "es-ct", "gb-xyz", "gb-", "gbé"] {
+            assert_eq!(home_nation(none), None, "{none}");
+        }
+        assert!(is_flag("GB") && is_flag("GB-SCT"));
+        assert!(!is_flag("gb-sct") && !is_flag("GB-CON") && !is_flag("DE-BY"));
+
+        let flag = Flag::from(Some("GB-NIR".to_owned()));
+        assert_eq!(json!(flag), json!({"country": "GB", "region": "NIR"}));
+        assert_eq!(
+            json!(Flag::from(Some("CH".to_owned()))),
+            json!({"country": "CH"})
+        );
+        assert_eq!(json!(Flag::from(None)), json!({"country": null}));
+        let mut view = json!({});
+        flag.put(&mut view, "you_");
+        assert_eq!(view, json!({"you_country": "GB", "you_region": "NIR"}));
     }
 
     #[test]

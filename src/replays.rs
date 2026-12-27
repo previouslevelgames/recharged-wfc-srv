@@ -269,6 +269,23 @@ impl Replays {
         Ok(taken || watched::playing_a_set(pool, profile_id).await?)
     }
 
+    /// Whether the series `profile_id` is about to play streams, before its
+    /// start opens it ([`crate::reports::coming`]): as [`Self::streamed`] will
+    /// say. Of a match with a top player, that player's side says it.
+    pub async fn stream_comes(
+        &self,
+        pool: &PgPool,
+        profile_id: i32,
+        ranked: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let taken = match self.config.games {
+            Games::All => true,
+            Games::Ranked => ranked,
+            Games::Top(_) => ranked && self.leaders().contains_key(&profile_id),
+        };
+        Ok(taken || watched::playing_a_set(pool, profile_id).await?)
+    }
+
     /// The match of `profile_id`'s `series`, when its games stream.
     pub async fn streamed_match(
         &self,

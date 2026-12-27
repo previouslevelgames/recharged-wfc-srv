@@ -37,14 +37,21 @@ pub struct Recorded {
 }
 
 /// Stores `report`; `body` is its JSON as it came, for the match's timeline.
-pub async fn record(pool: &PgPool, report: &Report, body: &str) -> Result<Recorded, sqlx::Error> {
+/// `number` is the match's when its games told that it comes
+/// ([`super::coming`]).
+pub async fn record(
+    pool: &PgPool,
+    report: &Report,
+    body: &str,
+    number: Option<i64>,
+) -> Result<Recorded, sqlx::Error> {
     let mut tx = pool.begin().await?;
     lock(&mut tx).await?;
     settle_idle_in(&mut tx).await?;
 
     let (match_id, side) = match find_side(&mut tx, report).await? {
         Some(found) => found,
-        None => open_side(&mut tx, report).await?,
+        None => open_side(&mut tx, report, number).await?,
     };
     if let Event::Score(live) = &report.event {
         // The goals so far of the game being played; a game whose own report
@@ -352,9 +359,13 @@ async fn find_side(
 
 /// Opens the report's side: in the open match whose game named this Mii as
 /// its opponent and is named by this report, with the same captains, or in
-/// a new match. The other game may be of another release: Recharged 1.2
-/// plays across them.
-async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Side), sqlx::Error> {
+/// a new match, `number` if it has one and no match has it. The other game
+/// may be of another release: Recharged 1.2 plays across them.
+async fn open_side(
+    conn: &mut PgConnection,
+    report: &Report,
+    number: Option<i64>,
+) -> Result<(i64, Side), sqlx::Error> {
     let side = report.side;
     let joined = sqlx::query_scalar!(
         "SELECT m.match_id FROM online_matches m
@@ -391,8 +402,14 @@ async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Sid
             *miis.get_mut(side) = report.mii.as_str();
             sqlx::query_scalar!(
                 "INSERT INTO online_matches
-                     (release, mode, best_of, home_mii, away_mii, home_captain, away_captain)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                     (match_id, release, mode, best_of, home_mii, away_mii, home_captain,
+                      away_captain)
+                 OVERRIDING SYSTEM VALUE
+                 VALUES (coalesce(
+                             (SELECT $8::bigint
+                              WHERE NOT EXISTS (SELECT 1 FROM online_matches WHERE match_id = $8)),
+                             nextval(pg_get_serial_sequence('online_matches', 'match_id'))),
+                         $1, $2, $3, $4, $5, $6, $7)
                  RETURNING match_id",
                 report.release,
                 report.mode,
@@ -401,6 +418,7 @@ async fn open_side(conn: &mut PgConnection, report: &Report) -> Result<(i64, Sid
                 miis.away,
                 report.captains.home,
                 report.captains.away,
+                number,
             )
             .fetch_one(&mut *conn)
             .await?
@@ -832,7 +850,7 @@ mod tests {
     async fn send(pool: &PgPool, body: &Value) -> Recorded {
         let text = body.to_string();
         let report = Report::parse(text.as_bytes()).unwrap();
-        record(pool, &report, &text).await.unwrap()
+        record(pool, &report, &text, None).await.unwrap()
     }
 
     async fn state(pool: &PgPool, match_id: i64) -> (String, Option<String>, i32, i32) {

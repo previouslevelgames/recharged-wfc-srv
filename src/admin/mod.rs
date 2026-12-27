@@ -46,13 +46,13 @@ mod streams_page;
 mod suspects;
 mod tournaments;
 
-/// What a spectator's Recharged shows over a match it watches.
-pub(crate) use matches::spectated;
 /// Reported matches for tests elsewhere, e.g. a player's stats.
 #[cfg(test)]
 pub(crate) use matches::tests::Games;
 /// The matches in progress, for the launcher's Live page.
 pub(crate) use matches::{Playing, PlayingSide, playing};
+/// What a spectator's Recharged shows over a match it watches.
+pub(crate) use matches::{Spectated, spectated};
 
 use std::{fmt::Display, future::Future, sync::Arc, time::Duration};
 

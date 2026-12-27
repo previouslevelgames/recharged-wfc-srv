@@ -13,9 +13,14 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
-use crate::reports::{
-    self, outcome,
-    report::{Side, Teams},
+use crate::{
+    profiles::countries::Flag,
+    reports::{
+        self,
+        coming::ComingMatch,
+        outcome,
+        report::{Side, Teams},
+    },
 };
 
 /// A set as its spectators need it.
@@ -174,6 +179,50 @@ pub async fn matches(pool: &PgPool, set: &WatchedSet) -> Result<Vec<SetMatch>, s
             }
         })
         .collect())
+}
+
+/// Adds to `matches`, those of `set`, the one its players are about to play,
+/// if one of `coming` is theirs: a match without a game yet.
+pub async fn add_coming(
+    pool: &PgPool,
+    set: &WatchedSet,
+    matches: &mut Vec<SetMatch>,
+    coming: &[ComingMatch],
+) -> Result<(), sqlx::Error> {
+    let (Some((home, away)), None) = (set.players, set.ended) else {
+        return Ok(());
+    };
+    if coming.is_empty() {
+        return Ok(());
+    }
+    let profiles = async |player: i64| {
+        sqlx::query_scalar!(
+            "SELECT profile_id FROM player_wfc_profiles WHERE player_id = $1",
+            player,
+        )
+        .fetch_all(pool)
+        .await
+    };
+    let (home, away) = (profiles(home).await?, profiles(away).await?);
+    for coming in coming {
+        let (Some((at_home, _)), Some((at_away, _))) = (coming.sides.home, coming.sides.away)
+        else {
+            continue;
+        };
+        let flipped = away.contains(&at_home) && home.contains(&at_away);
+        if (flipped || home.contains(&at_home) && away.contains(&at_away))
+            && !matches.iter().any(|known| known.match_id == coming.id)
+        {
+            matches.push(SetMatch {
+                match_id: coming.id,
+                in_progress: true,
+                flipped,
+                games: Vec::new(),
+                forfeited_by: None,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The online matches of each set of tournament `id`: those its players
@@ -615,9 +664,9 @@ pub struct TournamentPart {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Named {
     pub name: String,
-    /// The player's flag (two capital letters, as the menus show it), if
-    /// they show one.
-    pub country: Option<String>,
+    /// The player's flag, as the menus show it.
+    #[serde(flatten)]
+    pub flag: Flag,
 }
 
 /// Whether a spectator watching `set` with these matches has nothing more
@@ -672,8 +721,7 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
 pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sqlx::Error> {
     Ok(sqlx::query!(
         "SELECT player_id, display_name,
-                CASE country_choice WHEN 'auto' THEN country WHEN 'none' THEN NULL
-                     ELSE country_choice END AS country
+                player_flag(country_choice, country, home_nation) AS flag
          FROM players WHERE player_id = ANY($1)",
         ids,
     )
@@ -685,7 +733,7 @@ pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sq
             row.player_id,
             Named {
                 name: row.display_name,
-                country: row.country,
+                flag: row.flag.into(),
             },
         )
     })
@@ -695,8 +743,12 @@ pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sq
 /// The sets being played now, for the launcher's Live page
 /// (docs/reports.md, "Live games"): of a tournament that runs, a game of
 /// theirs under way, or one played and the set not decided yet. With their
-/// matches; the first of the tournament's bracket first.
-pub async fn under_way(pool: &PgPool) -> Result<Vec<(WatchedSet, Vec<SetMatch>)>, sqlx::Error> {
+/// matches, also the one of `coming` they are about to play; the first of the
+/// tournament's bracket first.
+pub async fn under_way(
+    pool: &PgPool,
+    coming: &[ComingMatch],
+) -> Result<Vec<(WatchedSet, Vec<SetMatch>)>, sqlx::Error> {
     let ids = sqlx::query_scalar!(
         r#"SELECT s.tournament_set_id FROM tournament_sets s JOIN tournaments t USING (tournament_id)
            WHERE t.state = 'running' AND t.hidden_at IS NULL AND s.players_at IS NOT NULL
@@ -713,7 +765,8 @@ pub async fn under_way(pool: &PgPool) -> Result<Vec<(WatchedSet, Vec<SetMatch>)>
         if !set.watchable() {
             continue;
         }
-        let matches = matches(pool, &set).await?;
+        let mut matches = matches(pool, &set).await?;
+        add_coming(pool, &set, &mut matches, coming).await?;
         let started =
             matches.iter().any(|set_match| set_match.in_progress) || !counted(&matches).is_empty();
         if started && !over(&set, &matches) {

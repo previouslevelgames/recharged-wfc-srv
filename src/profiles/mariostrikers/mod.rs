@@ -35,6 +35,7 @@ use tracing::{info, warn};
 use super::discord::AccessToken;
 
 pub mod ladder;
+mod nations;
 mod reports;
 mod titles;
 
@@ -326,6 +327,7 @@ pub fn start(settings: Settings, http: reqwest::Client, pool: PgPool) {
     if SITE.set(MarioStrikers::new(settings, http)).is_ok()
         && let Some(site) = SITE.get()
     {
+        tokio::spawn(nations::run(site, pool.clone()));
         tokio::spawn(reports::run(site, pool));
     }
 }
@@ -879,6 +881,7 @@ mod tests {
             position: 1,
             name: "goldcobra".into(),
             discord_id: Some(discord_id.into()),
+            site_id: None,
             rank: Some("Silver II".into()),
             tier: Some("Silver".into()),
             elo,

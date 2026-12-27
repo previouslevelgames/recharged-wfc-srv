@@ -46,6 +46,7 @@ use tracing::warn;
 use crate::{
     profiles::tournaments::watched::{self, RecordedGame, SetMatch, WatchedSet},
     replays::Replays,
+    reports::coming::Coming,
 };
 
 mod meter;
@@ -152,6 +153,8 @@ pub(crate) struct Streams {
     set_looks: Shared<i64, (Option<WatchedSet>, Vec<SetMatch>)>,
     /// What `/info` answers.
     pub infos: Shared<Watched, Info>,
+    /// The matches about to be played.
+    pub coming: Coming,
 }
 
 /// One game's stream as the server holds it.
@@ -310,6 +313,7 @@ impl Default for Streams {
             match_states: Shared::new(SHARED_FOR),
             set_looks: Shared::new(SHARED_FOR),
             infos: Shared::new(INFO_FOR),
+            coming: Coming::default(),
         }
     }
 }
@@ -826,13 +830,17 @@ impl Watching {
 
     /// Whether the match is no longer in progress, asked at most every
     /// [`KEEPALIVE`] (the database at most that often for all the match's
-    /// spectators). A database that fails ends the stream.
+    /// spectators). One about to be played is not over. A database that fails
+    /// ends the stream.
     async fn match_over(&mut self) -> bool {
         if self.last_check.elapsed() < KEEPALIVE {
             return false;
         }
         self.last_check = Instant::now();
         let (pool, match_id) = (&self.pool, self.match_id);
+        if self.streams.coming.get(match_id).is_some() {
+            return false;
+        }
         let state = self
             .streams
             .match_states
@@ -1152,6 +1160,14 @@ impl WatchingSet {
             }
             let matches = watched::matches(pool, &set).await?;
             Ok::<_, sqlx::Error>((Some(set), matches, None))
+        };
+        // The match its players are about to play is one of its matches.
+        let looked = async {
+            let (set, mut matches, recorded) = looked.await?;
+            if let Some(set) = set.as_ref().filter(|_| recorded.is_none()) {
+                watched::add_coming(pool, set, &mut matches, &streams.coming.list()).await?;
+            }
+            Ok::<_, sqlx::Error>((set, matches, recorded))
         };
         match looked.await {
             Ok((set, matches, recorded)) => {

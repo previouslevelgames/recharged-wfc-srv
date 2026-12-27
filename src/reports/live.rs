@@ -21,8 +21,11 @@ use tokio::sync::Mutex;
 
 use crate::{
     admin::{self, Playing, PlayingSide},
-    profiles::tournaments::watched::{self, Named, SetMatch, WatchedSet},
-    reports::report::Teams,
+    profiles::{
+        countries::Flag,
+        tournaments::watched::{self, Named, SetMatch, WatchedSet},
+    },
+    reports::{coming::ComingMatch, report::Teams},
     streams::{self, Streams, Watched},
 };
 
@@ -70,7 +73,12 @@ struct LiveGame {
     /// The game being played: its number in the series and its goals; none
     /// between two games of a set.
     game: Option<GameNow>,
-    /// When the match under way (or the set's last one) started.
+    /// A match about to be played ([`super::coming`]): `captains` (its
+    /// players have theirs) or `loading` (its stream begins).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coming: Option<&'static str>,
+    /// When the match under way (or the set's last one) started; when a
+    /// coming one was told of.
     #[serde(with = "time::serde::rfc3339")]
     started_at: OffsetDateTime,
     /// `recharged://watch/...` or `recharged://watch-set/...`: Recharged
@@ -99,8 +107,9 @@ struct Tournament {
 #[derive(Clone, Serialize)]
 struct LiveSide {
     name: String,
-    /// The player's flag (two capital letters), if they show one.
-    country: Option<String>,
+    /// The player's flag, if they show one.
+    #[serde(flatten)]
+    flag: Flag,
     /// The server's names (`donkey_kong`, `hammer_bro`); none for a side not
     /// known yet.
     captain: Option<String>,
@@ -123,8 +132,15 @@ pub struct Cache {
     looked: Mutex<Option<Looked>>,
 }
 
-/// The list, with each game's seats as they are now.
-pub async fn list(pool: &PgPool, streams: &Streams, cache: &Cache) -> Result<Live, sqlx::Error> {
+/// The list, with each game's seats as they are now; with `coming`, also the
+/// ranked matches whose stream has not begun (a Recharged before 1.2.12
+/// gives one up).
+pub async fn list(
+    pool: &PgPool,
+    streams: &Streams,
+    cache: &Cache,
+    coming: bool,
+) -> Result<Live, sqlx::Error> {
     let mut looked = cache.looked.lock().await;
     if looked
         .as_ref()
@@ -138,6 +154,9 @@ pub async fn list(pool: &PgPool, streams: &Streams, cache: &Cache) -> Result<Liv
     let games = games
         .iter()
         .zip(watched)
+        .filter(|(game, _)| {
+            coming || game.set.is_some() || game.coming.is_none() || game.game.is_some()
+        })
         .map(|(game, &watched)| LiveGame {
             watching: streams.seats.watching(watched),
             seats: limits.per_stream,
@@ -165,9 +184,10 @@ async fn look(
     let mut watched = Vec::new();
     // The tournament sets first: their matches are not listed again.
     let mut in_sets = HashSet::new();
-    for (set, matches) in watched::under_way(pool).await? {
+    let coming = streams.coming.list();
+    for (set, matches) in watched::under_way(pool, &coming).await? {
         in_sets.extend(matches.iter().map(|set_match| set_match.match_id));
-        if let Some(game) = set_game(pool, streams, &set, &matches, now).await? {
+        if let Some(game) = set_game(pool, streams, &set, &matches, &coming, now).await? {
             games.push(game);
             watched.push(Watched::Set(set.id));
         }
@@ -177,8 +197,18 @@ async fn look(
     // against the CPU").
     let ids: Vec<i64> = playing.iter().map(|playing| playing.id).collect();
     in_sets.extend(coop_games(pool, &ids).await?);
-    for playing in playing {
-        if playing.mode != "ranked" || in_sets.contains(&playing.id) || !streams.live(playing.id) {
+    let mut listed = Vec::new();
+    for coming in &coming {
+        listed.push((coming.playing(pool).await?, Some(coming.phase.as_str())));
+    }
+    listed.extend(
+        playing
+            .into_iter()
+            .filter(|playing| streams.live(playing.id))
+            .map(|playing| (playing, None)),
+    );
+    for (playing, coming) in listed {
+        if playing.mode != "ranked" || in_sets.contains(&playing.id) {
             continue;
         }
         let ticket = streams.public_ticket(playing.id, now);
@@ -195,6 +225,7 @@ async fn look(
             series: playing.score,
             game: game_now(streams, playing.id, playing.playing)
                 .map(|(number, score)| GameNow { number, score }),
+            coming,
             started_at: playing.started_at,
             watching: 0,
             seats: None,
@@ -236,7 +267,7 @@ fn game_now(
 fn side(playing: &PlayingSide) -> LiveSide {
     LiveSide {
         name: playing.name.clone(),
-        country: playing.country.clone(),
+        flag: playing.flag.clone(),
         captain: Some(playing.captain.clone()),
         sidekicks: playing.sidekicks.clone(),
     }
@@ -250,6 +281,7 @@ async fn set_game(
     streams: &Streams,
     set: &WatchedSet,
     matches: &[SetMatch],
+    coming: &[ComingMatch],
     now: i64,
 ) -> Result<Option<LiveGame>, sqlx::Error> {
     let Some((home_player, away_player)) = set.players else {
@@ -267,15 +299,19 @@ async fn set_game(
     let mut player = |id: i64| {
         named.remove(&id).unwrap_or(Named {
             name: String::new(),
-            country: None,
+            flag: Flag::default(),
         })
     };
     let (home_named, away_named) = (player(home_player), player(away_player));
     // The match's sides in the set's places: flipped when the set's home
     // player played the match's away side.
-    let playing = admin::playing(pool, Some(&[current.match_id]), 1)
-        .await?
-        .pop();
+    let coming = coming.iter().find(|coming| coming.id == current.match_id);
+    let playing = match coming {
+        Some(coming) => Some(coming.playing(pool).await?),
+        None => admin::playing(pool, Some(&[current.match_id]), 1)
+            .await?
+            .pop(),
+    };
     let in_places = |sides: Option<&Teams<PlayingSide>>, home: bool| {
         let sides = sides?;
         let side = if home != current.flipped {
@@ -294,7 +330,7 @@ async fn set_game(
         } else {
             named.name
         },
-        country: named.country,
+        flag: named.flag,
         captain: side.as_ref().map(|side| side.captain.clone()),
         sidekicks: side.map(|side| side.sidekicks).unwrap_or_default(),
     };
@@ -340,6 +376,7 @@ async fn set_game(
         away,
         series: watched::standing(matches),
         game,
+        coming: coming.map(|coming| coming.phase.as_str()),
         started_at,
         watching: 0,
         seats: None,

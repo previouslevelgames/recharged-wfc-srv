@@ -478,6 +478,35 @@ without a body, `after` being the hundredths of a second since the part began.
 The same checks as a stream; `204` when taken. Both sides may say it: the server
 keeps the first word on each part, 512 parts a game at most.
 
+### Coming matches
+
+A series is a match from its first kickoff on, but its players are at it for a
+minute or two before that: both have their captains, choose sidekicks and
+stadium, and the match loads. From 1.3.48 a game that sends replays says so, so
+that spectators are there for the kickoff:
+
+`POST /api/v1/wfc/streams/coming` (the reports' port and checks), with the body
+the series' start will have, `"event": "coming"` and `"phase"`: `"captains"` once
+both players have theirs, `"loading"` once the match loads. It says it again when
+the phase or the draft changes, or `"event": "gone"` when the series does not come
+after all (a player left).
+
+| Status | Body | |
+|---|---|---|
+| 200 | `{"match_id": 12, "stream": true}` | noted: the match has its number, and the game may stream its first game from now on |
+| 200 | `{}` | this match streams for nobody: not noted |
+| 400 | `{"error": "..."}` | |
+| 403 | `{"error": "profile not logged in from this address"}` | |
+
+Both sides' words are of one match, by its two Miis; their start reports open it
+under its number. The games begin its stream as it loads (the replay's start,
+without steps before the kickoff), a series' next game's as its introduction
+begins. Coming matches are in memory only: one nobody says anything about for 3
+minutes is forgotten, and so are all when the server restarts. The number of a
+match that did not come stays unused.
+
+### How long streams are held
+
 The server holds the streams in memory only, 30 minutes after their last byte.
 After a restart the games send them again from their start, and spectators come
 back with the ticket they have;
@@ -511,7 +540,8 @@ first byte; `2` the game's next bytes; `3` its stream is complete; `4` a player
 skipped a part of a cutscene of the game (its number, u16 LE, then `after`, u16
 LE), which the spectator skips too, as far into the part; `0` nothing new
 (every 5 seconds). A spectator who comes in a game gets that game from its start,
-then follows the series' games, until the match is no longer in progress. A
+then follows the series' games, until the match is no longer in progress. One who
+comes before the first game (a [coming match](#coming-matches)) waits for it. A
 tournament set is watched the same way across its games' matches
 ([tournaments.md](tournaments.md), "Watching a set").
 
@@ -536,7 +566,9 @@ shows it). It asks, with the same ticket,
 `name` is the Recharged player the side's profile is bound to, else its Mii;
 `country` the player's flag as the menus show it (none for a profile of no
 player, or a player who shows none); `games` the games that count so far, with
-their goals. In a set between parties ([profiles.md](profiles.md), "Sets of a
+their goals. A [coming match](#coming-matches) has the `state` `coming` and no
+games. For a home nation's flag `region` says which beside `country`
+([profiles.md](profiles.md), "Countries"). In a set between parties ([profiles.md](profiles.md), "Sets of a
 party") a side whose leader has an online partner has `partner` too, its
 `name` and `country` as the side's: `"partner": {"name": "Kiki", "country":
 "AT"}`; a side of one player, or of one with a local player 2, has none.
@@ -594,11 +626,17 @@ matches outside a set are never listed, nor from 1.3.31 a co-op set's games
 each side won, `game` the game being played (its number in the series and its
 goals as a side's game told them last, see [Live score](#live-score); 0-0
 while its stream runs and no goal was told), none between games. `captain` and
-`sidekicks` are of the match being played (a set's last one between games), by
-the server's names; none for a set whose first game has not started.
+`sidekicks` are of the match being played or coming (a set's last one between
+games), by the server's names; none for a set whose first game does not come yet.
 `watching` is the spectators who took a seat of it, `seats` its seats (none: no
 limit), `full` whether no seat is free for it, its own or the server's (or an
-owner stopped the streams: `stopped`, see [Streams](#streams)). `watch`
+owner stopped the streams: `stopped`, see [Streams](#streams)). From 1.3.48 a
+[coming match](#coming-matches) is listed too: `coming` is `captains` or
+`loading` (absent for every other game), `started_at` when it was told of, and
+`game` is there once its stream began. A ranked match whose stream has not
+begun is only listed for `GET /api/v1/wfc/live?coming=1`, since Recharged before
+1.2.12 gives such a match up after a minute and a half; a set is listed for
+all. A side has `region` beside `country` for a home nation's flag. `watch`
 is the link the launcher opens, with a ticket anyone may use, for this match or
 set alone, for four hours; it lets no one download kept replays. At most 100
 games; the database is asked at most every 5 seconds, the seats every time.

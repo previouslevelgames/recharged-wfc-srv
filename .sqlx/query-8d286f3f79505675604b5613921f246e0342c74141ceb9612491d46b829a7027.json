@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE players SET home_nation = given.nation\n         FROM unnest($1::text[], $2::text[]) AS given(account, nation)\n         JOIN player_identities identity\n           ON identity.provider = 'discord' AND identity.external_id = given.account\n         WHERE players.player_id = identity.player_id\n           AND players.home_nation IS DISTINCT FROM given.nation",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8d286f3f79505675604b5613921f246e0342c74141ceb9612491d46b829a7027"
+}
