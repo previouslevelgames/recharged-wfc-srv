@@ -536,7 +536,8 @@ shows it). It asks, with the same ticket,
 `name` is the Recharged player the side's profile is bound to, else its Mii;
 `country` the player's flag as the menus show it (none for a profile of no
 player, or a player who shows none); `games` the games that count so far, with
-their goals. In a set between parties ([profiles.md](profiles.md), "Sets of a
+their goals. For a home nation's flag `region` says which beside `country`
+([profiles.md](profiles.md), "Countries"). In a set between parties ([profiles.md](profiles.md), "Sets of a
 party") a side whose leader has an online partner has `partner` too, its
 `name` and `country` as the side's: `"partner": {"name": "Kiki", "country":
 "AT"}`; a side of one player, or of one with a local player 2, has none.
@@ -598,7 +599,8 @@ while its stream runs and no goal was told), none between games. `captain` and
 the server's names; none for a set whose first game has not started.
 `watching` is the spectators who took a seat of it, `seats` its seats (none: no
 limit), `full` whether no seat is free for it, its own or the server's (or an
-owner stopped the streams: `stopped`, see [Streams](#streams)). `watch`
+owner stopped the streams: `stopped`, see [Streams](#streams)). A side has
+`region` beside `country` for a home nation's flag. `watch`
 is the link the launcher opens, with a ticket anyone may use, for this match or
 set alone, for four hours; it lets no one download kept replays. At most 100
 games; the database is asked at most every 5 seconds, the seats every time.

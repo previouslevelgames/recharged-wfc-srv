@@ -21,7 +21,10 @@ use tokio::sync::Mutex;
 
 use crate::{
     admin::{self, Playing, PlayingSide},
-    profiles::tournaments::watched::{self, Named, SetMatch, WatchedSet},
+    profiles::{
+        countries::Flag,
+        tournaments::watched::{self, Named, SetMatch, WatchedSet},
+    },
     reports::report::Teams,
     streams::{self, Streams, Watched},
 };
@@ -99,8 +102,9 @@ struct Tournament {
 #[derive(Clone, Serialize)]
 struct LiveSide {
     name: String,
-    /// The player's flag (two capital letters), if they show one.
-    country: Option<String>,
+    /// The player's flag, if they show one.
+    #[serde(flatten)]
+    flag: Flag,
     /// The server's names (`donkey_kong`, `hammer_bro`); none for a side not
     /// known yet.
     captain: Option<String>,
@@ -236,7 +240,7 @@ fn game_now(
 fn side(playing: &PlayingSide) -> LiveSide {
     LiveSide {
         name: playing.name.clone(),
-        country: playing.country.clone(),
+        flag: playing.flag.clone(),
         captain: Some(playing.captain.clone()),
         sidekicks: playing.sidekicks.clone(),
     }
@@ -267,7 +271,7 @@ async fn set_game(
     let mut player = |id: i64| {
         named.remove(&id).unwrap_or(Named {
             name: String::new(),
-            country: None,
+            flag: Flag::default(),
         })
     };
     let (home_named, away_named) = (player(home_player), player(away_player));
@@ -294,7 +298,7 @@ async fn set_game(
         } else {
             named.name
         },
-        country: named.country,
+        flag: named.flag,
         captain: side.as_ref().map(|side| side.captain.clone()),
         sidekicks: side.map(|side| side.sidekicks).unwrap_or_default(),
     };

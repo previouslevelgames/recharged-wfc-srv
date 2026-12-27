@@ -358,6 +358,16 @@ country of their heart). `PUT /api/v1/me/country` with `{"country": "auto"}`
 422 for another value. `GET /api/v1/me` has `country_detected` and
 `country_choice` too.
 
+From 1.3.48 the home nations of the United Kingdom have their own flags. Where
+the server tells a flag, `country` stays `GB` and `region` beside it says which:
+`ENG`, `NIR`, `SCT` or `WLS`; there is no `region` for any other flag, so
+Recharged before 1.2.12 shows the Union Jack as before. `you_country` has
+`you_region`, `country_detected` has `region_detected`. An address only says
+`GB`: `auto` shows a player from there the home nation whose flag they fly on
+mariostrikers.gg (`players.home_nation`), which the server reads from the site
+every hour for the players of this season's ladder. The player chooses one
+with `GB-ENG`, `GB-NIR`, `GB-SCT` or `GB-WLS`, or `GB` for the Union Jack.
+
 ## Available for random games
 
 A player can make themselves available for random games

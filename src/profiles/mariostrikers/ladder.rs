@@ -72,6 +72,9 @@ pub struct Row {
     pub name: String,
     #[serde(skip)]
     pub discord_id: Option<String>,
+    /// The site's number for them.
+    #[serde(skip)]
+    pub site_id: Option<i64>,
     /// Their rank, e.g. `Silver II`, and its tier, for its colour.
     pub rank: Option<String>,
     pub tier: Option<String>,
@@ -98,6 +101,7 @@ struct PageRow {
     #[serde(default)]
     display_name: String,
     discord_user_id: Option<String>,
+    player_id: Option<i64>,
     rating: f64,
     competitive_rank: Option<String>,
     #[serde(default)]
@@ -186,6 +190,7 @@ impl MarioStrikers {
                     position: row.rank,
                     name: row.display_name,
                     discord_id: row.discord_user_id.filter(|id| !id.is_empty()),
+                    site_id: row.player_id,
                     tier: rank.as_deref().and_then(tier),
                     rank,
                     elo: row.rating.round() as i64,

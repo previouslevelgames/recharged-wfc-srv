@@ -320,4 +320,5 @@ Recharged shows over it:
 `home` and `away` are the set's places, also in `games` (the goals and
 winner of each game it counts, whichever side each player had; a recorded
 set's, its recording's); `over` once no game comes. `401`/`403` as the
-stream, `404` for a set there is not.
+stream, `404` for a set there is not. A home nation's flag has `region` beside
+`country` ([profiles.md](profiles.md), "Countries").

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT player_id, display_name,\n                CASE country_choice WHEN 'auto' THEN country WHEN 'none' THEN NULL\n                     ELSE country_choice END AS country\n         FROM players WHERE player_id = ANY($1)",
+  "query": "SELECT player_id, display_name,\n                player_flag(country_choice, country, home_nation) AS flag\n         FROM players WHERE player_id = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -27,7 +27,7 @@
       },
       {
         "ordinal": 2,
-        "name": "country",
+        "name": "flag",
         "type_info": "Text",
         "origin": "Expression"
       }
@@ -43,5 +43,5 @@
       null
     ]
   },
-  "hash": "ce331da6c9643489735e1451863f29e54cac94c09b6b4c77262b2a1f1bb1f5d0"
+  "hash": "8e1af3ebf32bfd0e4bcbbacf24ee3dfe32c82258dce69cb02818c98650b09949"
 }

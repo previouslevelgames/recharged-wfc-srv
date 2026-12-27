@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 
-use super::name_search;
+use super::{countries::Flag, name_search};
 
 /// How long a launcher stays signed in.
 pub const SESSION_TTL: Duration = Duration::days(90);
@@ -48,9 +48,10 @@ pub struct Player {
     /// The friend code of the WFC profile that identifies them, the latest
     /// bound of those that do: none before their first proven profile.
     pub friend_code: Option<String>,
-    /// The country whose flag shows beside their name, two letters
-    /// (docs/profiles.md, "Countries"); none when unknown or hidden.
-    pub country: Option<String>,
+    /// The flag beside their name (docs/profiles.md, "Countries"); none when
+    /// unknown or hidden.
+    #[serde(flatten)]
+    pub flag: Flag,
     /// Their rank and title on mariostrikers.gg (docs/profiles.md,
     /// "mariostrikers.gg"): Discord players with a profile there only, once
     /// the site has answered.
@@ -546,16 +547,15 @@ pub async fn names_of_profiles(
 }
 
 /// The flag of the player each of `profile_ids` is bound to (their
-/// address's country, or the one they chose), for those whose player shows
-/// one, in one ask: a spectator sees it beside the name.
-pub async fn countries_of_profiles(
+/// address's country, or the one they chose), in one ask: a spectator sees
+/// it beside the name.
+pub async fn flags_of_profiles(
     executor: impl sqlx::PgExecutor<'_>,
     profile_ids: &[i32],
-) -> Result<HashMap<i32, String>, sqlx::Error> {
+) -> Result<HashMap<i32, Flag>, sqlx::Error> {
     Ok(sqlx::query!(
         "SELECT bound.profile_id,
-                CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL
-                     ELSE players.country_choice END AS country
+                player_flag(players.country_choice, players.country, players.home_nation) AS flag
          FROM player_wfc_profiles bound JOIN players USING (player_id)
          WHERE bound.profile_id = ANY($1)",
         profile_ids,
@@ -563,7 +563,7 @@ pub async fn countries_of_profiles(
     .fetch_all(executor)
     .await?
     .into_iter()
-    .filter_map(|row| Some((row.profile_id, row.country?)))
+    .map(|row| (row.profile_id, row.flag.into()))
     .collect())
 }
 
@@ -577,8 +577,7 @@ pub async fn players(
                   discord.username AS "discord?", discord.avatar_url AS "avatar_url?",
                   discord.external_id AS "discord_id?",
                   test.username AS "test?", main.username AS "friend_code?",
-                  CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL
-                       ELSE players.country_choice END AS country
+                  player_flag(players.country_choice, players.country, players.home_nation) AS flag
            FROM players
            LEFT JOIN player_identities discord
                   ON discord.player_id = players.player_id AND discord.provider = 'discord'
@@ -610,7 +609,7 @@ pub async fn players(
                 discord: row.discord,
                 test: row.test.is_some(),
                 friend_code: row.friend_code,
-                country: row.country,
+                flag: row.flag.into(),
                 mariostrikers: row
                     .discord_id
                     .as_deref()
@@ -921,29 +920,28 @@ pub async fn observe_country(
     Ok(())
 }
 
-/// `player_id`'s country as their address gives it, and their choice:
-/// `auto`, `none` or two letters.
-pub async fn country_choice(
-    pool: &PgPool,
-    player_id: i64,
-) -> Result<(Option<String>, String), sqlx::Error> {
+/// The flag `auto` shows `player_id`, and their choice: `auto`, `none` or a
+/// flag of their own.
+pub async fn country_choice(pool: &PgPool, player_id: i64) -> Result<(Flag, String), sqlx::Error> {
     let row = sqlx::query!(
-        "SELECT country, country_choice FROM players WHERE player_id = $1",
+        "SELECT player_flag('auto', country, home_nation) AS detected, country_choice
+         FROM players WHERE player_id = $1",
         player_id,
     )
     .fetch_one(pool)
     .await?;
-    Ok((row.country, row.country_choice))
+    Ok((row.detected.into(), row.country_choice))
 }
 
 /// `player_id` chooses their flag: `auto` (their address's country), `none`
-/// or a country's two letters. False for another value.
+/// or a flag of their own ([`super::countries::is_flag`]). False for another
+/// value.
 pub async fn choose_country(
     pool: &PgPool,
     player_id: i64,
     choice: &str,
 ) -> Result<bool, sqlx::Error> {
-    if !matches!(choice, "auto" | "none") && !super::countries::is_country(choice) {
+    if !matches!(choice, "auto" | "none") && !super::countries::is_flag(choice) {
         return Ok(false);
     }
     sqlx::query!(
@@ -1309,8 +1307,7 @@ pub(super) async fn listed(
                    WHERE chat_messages.sender = players.player_id AND chat_messages.recipient = $3
                      AND chat_messages.read_at IS NULL) AS "unread!",
                   discord.external_id AS "discord_id?", main.username AS "friend_code?",
-                  CASE players.country_choice WHEN 'auto' THEN players.country WHEN 'none' THEN NULL
-                       ELSE players.country_choice END AS country,
+                  player_flag(players.country_choice, players.country, players.home_nation) AS flag,
                   players.screen, players.set_game,
                   EXISTS (SELECT 1 FROM searches WHERE searches.player_id = players.player_id)
                       AS "searching!",
@@ -1388,7 +1385,7 @@ pub(super) async fn listed(
                 discord: row.discord,
                 test: row.test.is_some(),
                 friend_code: row.friend_code,
-                country: row.country,
+                flag: row.flag.into(),
                 mariostrikers: row
                     .discord_id
                     .as_deref()

@@ -1,18 +1,13 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT country, country_choice FROM players WHERE player_id = $1",
+  "query": "SELECT player_flag('auto', country, home_nation) AS detected, country_choice\n         FROM players WHERE player_id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "country",
+        "name": "detected",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "players",
-            "name": "country"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 1,
@@ -32,9 +27,9 @@
       ]
     },
     "nullable": [
-      true,
+      null,
       false
     ]
   },
-  "hash": "6e1f379ff1dc7af2859f39fa489ba9c78aca3b7a472e755a135eafa8745a4b6e"
+  "hash": "fa60db1ad9bdcf6c5810d645c2e0d003cafc8ef7ee10e602477eb8c48968e706"
 }

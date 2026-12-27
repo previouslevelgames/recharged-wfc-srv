@@ -230,16 +230,20 @@ async fn page(
         .iter()
         .map(|entrant| {
             let found = entrant.player_id.and_then(|id| people.get(&id));
+            let mut player = json!({
+                "id": entrant.player_id,
+                "name": found.map(|p| p.name.as_str()),
+                "avatar_url": found.and_then(|p| p.avatar_url.as_deref()),
+                "mii_data": found.and_then(|p| p.mii_data.as_deref()),
+                "discord": found.and_then(|p| p.discord.as_deref()),
+                "account": found.map(|p| p.account),
+            });
+            found
+                .map(|p| p.flag.clone())
+                .unwrap_or_default()
+                .put(&mut player, "");
             json!({
-                "player": {
-                    "id": entrant.player_id,
-                    "name": found.map(|p| p.name.as_str()),
-                    "avatar_url": found.and_then(|p| p.avatar_url.as_deref()),
-                    "mii_data": found.and_then(|p| p.mii_data.as_deref()),
-                    "discord": found.and_then(|p| p.discord.as_deref()),
-                    "account": found.map(|p| p.account),
-                    "country": found.and_then(|p| p.country.as_deref()),
-                },
+                "player": player,
                 "seed": entrant.seed,
                 "dropped": entrant.dropped,
                 "place": entrant.place,

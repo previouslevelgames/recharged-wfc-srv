@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use super::page::snapshot;
 use crate::{
     accounts,
+    profiles::countries::Flag,
     relay_store::{self, Relayed},
     reports::{
         self,
@@ -266,9 +267,10 @@ struct SpectatedSide {
     /// The Recharged player the side's profile is bound to, else its Mii.
     name: String,
     mii: String,
-    /// The player's flag (two capital letters, as the menus show it); none
-    /// for a profile bound to no player, or one who shows no flag.
-    country: Option<String>,
+    /// The player's flag, as the menus show it; none for a profile bound to
+    /// no player, or one who shows no flag.
+    #[serde(flatten)]
+    flag: Flag,
     /// In a set between parties, the side's online partner; left out for a
     /// side of one player, or of one with a local player 2.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -280,7 +282,8 @@ struct SpectatedPartner {
     /// The Recharged player.
     name: String,
     /// Their flag, as the side's.
-    country: Option<String>,
+    #[serde(flatten)]
+    flag: Flag,
 }
 
 /// The match `match_id` as a spectator sees it, if there is one.
@@ -294,14 +297,13 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
         .into_iter()
         .flatten()
         .collect();
-    let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    let flags = crate::profiles::players::flags_of_profiles(&mut *tx, &profiles).await?;
     // A set between parties: each side's partner, from the set the sides'
     // players led when the match was played (found as coop_online_match
     // finds a co-op set).
     let mut partners: std::collections::HashMap<String, SpectatedPartner> = sqlx::query!(
         r#"SELECT side.side, partner.display_name,
-                  CASE partner.country_choice WHEN 'auto' THEN partner.country WHEN 'none' THEN NULL
-                       ELSE partner.country_choice END AS country
+                  player_flag(partner.country_choice, partner.country, partner.home_nation) AS flag
            FROM online_matches m
            JOIN online_match_sides side ON side.match_id = m.match_id
            JOIN online_match_sides other ON other.match_id = m.match_id AND other.side <> side.side
@@ -328,7 +330,7 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
     .map(|row| {
         let partner = SpectatedPartner {
             name: row.display_name,
-            country: row.country,
+            flag: row.flag.into(),
         };
         (row.side, partner)
     })
@@ -336,9 +338,10 @@ pub async fn spectated(pool: &PgPool, match_id: i64) -> Result<Option<Spectated>
     tx.commit().await?;
     let mut side = |team: Team, which: &str| SpectatedSide {
         name: team.player.unwrap_or_else(|| team.mii.clone()),
-        country: team
+        flag: team
             .profile_id
-            .and_then(|profile| countries.get(&profile).cloned()),
+            .and_then(|profile| flags.get(&profile).cloned())
+            .unwrap_or_default(),
         mii: team.mii,
         partner: partners.remove(which),
     };
@@ -374,7 +377,7 @@ pub struct PlayingSide {
     /// The Recharged player the side's profile is bound to, else its Mii.
     pub name: String,
     /// The player's flag, as [`spectated`]'s.
-    pub country: Option<String>,
+    pub flag: Flag,
     pub captain: String,
     pub sidekicks: Vec<String>,
 }
@@ -402,13 +405,14 @@ pub async fn playing(
         .flat_map(|listed| [listed.home.profile_id, listed.away.profile_id])
         .flatten()
         .collect();
-    let countries = crate::profiles::players::countries_of_profiles(&mut *tx, &profiles).await?;
+    let flags = crate::profiles::players::flags_of_profiles(&mut *tx, &profiles).await?;
     tx.commit().await?;
     let side = |team: Team| PlayingSide {
         name: team.player.unwrap_or(team.mii),
-        country: team
+        flag: team
             .profile_id
-            .and_then(|profile| countries.get(&profile).cloned()),
+            .and_then(|profile| flags.get(&profile).cloned())
+            .unwrap_or_default(),
         captain: team.captain,
         sidekicks: team.sidekicks,
     };

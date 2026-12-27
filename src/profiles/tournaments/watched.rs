@@ -13,9 +13,12 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
-use crate::reports::{
-    self, outcome,
-    report::{Side, Teams},
+use crate::{
+    profiles::countries::Flag,
+    reports::{
+        self, outcome,
+        report::{Side, Teams},
+    },
 };
 
 /// A set as its spectators need it.
@@ -615,9 +618,9 @@ pub struct TournamentPart {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Named {
     pub name: String,
-    /// The player's flag (two capital letters, as the menus show it), if
-    /// they show one.
-    pub country: Option<String>,
+    /// The player's flag, as the menus show it.
+    #[serde(flatten)]
+    pub flag: Flag,
 }
 
 /// Whether a spectator watching `set` with these matches has nothing more
@@ -672,8 +675,7 @@ pub async fn view(pool: &PgPool, set_id: i64) -> Result<Option<SetView>, sqlx::E
 pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sqlx::Error> {
     Ok(sqlx::query!(
         "SELECT player_id, display_name,
-                CASE country_choice WHEN 'auto' THEN country WHEN 'none' THEN NULL
-                     ELSE country_choice END AS country
+                player_flag(country_choice, country, home_nation) AS flag
          FROM players WHERE player_id = ANY($1)",
         ids,
     )
@@ -685,7 +687,7 @@ pub async fn named(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, Named>, sq
             row.player_id,
             Named {
                 name: row.display_name,
-                country: row.country,
+                flag: row.flag.into(),
             },
         )
     })

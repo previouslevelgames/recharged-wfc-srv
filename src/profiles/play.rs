@@ -1040,8 +1040,8 @@ pub(super) async fn profile_standing(
     };
     // The flag beside the name on the game's own player rows (RANKED search,
     // DOMINATION DRAFT), like in the menus.
-    let country = match players::countries_of_profiles(&state.pool, &[profile_id]).await {
-        Ok(mut countries) => countries.remove(&profile_id),
+    let flag = match players::flags_of_profiles(&state.pool, &[profile_id]).await {
+        Ok(mut flags) => flags.remove(&profile_id).unwrap_or_default(),
         Err(error) => return database_error(error),
     };
     let (name, avatar_url) = discord.map_or((None, None), |discord| {
@@ -1049,10 +1049,10 @@ pub(super) async fn profile_standing(
     });
     let mut body = json!({
         "mariostrikers": look.standing,
-        "country": country,
         "avatar_url": avatar_url,
         "name": name,
     });
+    flag.put(&mut body, "");
     if own && look.known {
         if look.ranked == RankedProfile::Missing && state.config.ranked_discord_only() {
             // The site would not rate the player's RANKED results: no ticket,
@@ -2206,7 +2206,6 @@ impl ProfilesState {
             "side": if side == 0 { "challenger" } else { "challenged" },
             "opponent": opponent,
             "you_mariostrikers": player.mariostrikers,
-            "you_country": player.country,
             "rule_set": found.rule_set,
             "rules": found.rules,
             "rules_hash": found.rules_hash,
@@ -2232,6 +2231,7 @@ impl ProfilesState {
             "coop_result": found.coop_result,
             "ready_check": found.ready_check.then(|| self.ready_check_view(found, side)),
         });
+        player.flag.put(&mut view, "you_");
         if let Some(team) = self.team(found, player.id, side).await? {
             view["team"] = team;
         }
@@ -2334,7 +2334,7 @@ impl ProfilesState {
             return Ok(None);
         };
         let wfc = players::wfc_profiles(&self.pool, player_id).await?;
-        Ok(Some(json!({
+        let mut view = json!({
             "id": found.id,
             "name": found.name,
             "avatar_url": found.avatar_url,
@@ -2344,8 +2344,9 @@ impl ProfilesState {
             "friend_code": found.friend_code,
             "wfc": wfc,
             "mariostrikers": found.mariostrikers,
-            "country": found.country,
-        })))
+        });
+        found.flag.put(&mut view, "");
+        Ok(Some(view))
     }
 }
 

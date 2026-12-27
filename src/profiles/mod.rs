@@ -881,7 +881,8 @@ struct CountryChoice {
 }
 
 /// The player chooses their flag: `auto` (the country they connect from),
-/// `none`, or a country's two letters. Answers like `/api/v1/me`'s fields.
+/// `none`, a country's two letters, or a home nation (`GB-ENG`). Answers like
+/// `/api/v1/me`'s fields.
 async fn choose_country(
     State(state): State<Arc<ProfilesState>>,
     headers: HeaderMap,
@@ -896,24 +897,34 @@ async fn choose_country(
         Ok(false) => {
             return json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "a country is auto, none or two capital letters",
+                "a country is auto, none, two capital letters or a home nation (GB-ENG)",
             );
         }
         Err(error) => return database_error(error),
     }
     let shown = match players::player(&state.pool, player.id).await {
-        Ok(player) => player.and_then(|player| player.country),
+        Ok(player) => player.map(|player| player.flag).unwrap_or_default(),
         Err(error) => return database_error(error),
     };
     match players::country_choice(&state.pool, player.id).await {
-        Ok((detected, choice)) => Json(json!({
-            "country": shown,
-            "country_detected": detected,
-            "country_choice": choice,
-        }))
-        .into_response(),
+        Ok((detected, choice)) => {
+            let mut answer = json!(shown);
+            put_country_choice(&mut answer, &detected, &choice);
+            Json(answer).into_response()
+        }
         Err(error) => database_error(error),
     }
+}
+
+/// The player's choice of flag for their launcher: `country_choice`, and the
+/// flag `auto` shows, `country_detected` with `region_detected` for a home
+/// nation.
+fn put_country_choice(view: &mut Value, detected: &countries::Flag, choice: &str) {
+    view["country_detected"] = json!(detected.country);
+    if let Some(region) = &detected.region {
+        view["region_detected"] = json!(region);
+    }
+    view["country_choice"] = json!(choice);
 }
 
 /// A title pick's (or the titles') refusal for the launcher and the game:
@@ -1062,8 +1073,7 @@ async fn me(
             me["wfc"] = json!(wfc);
             me["discord_id"] = json!(discord_id);
             me["available"] = json!(available);
-            me["country_detected"] = json!(country_detected);
-            me["country_choice"] = json!(country_choice);
+            put_country_choice(&mut me, &country_detected, &country_choice);
             Json(me).into_response()
         }
         Err(error) => database_error(error),
