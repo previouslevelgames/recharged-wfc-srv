@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (extract(epoch FROM xp_next_at - now()) / 60)::float8 AS \"minutes?\", xp_tries\n               FROM mariostrikers_reports",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "minutes?",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "xp_tries",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "xp_tries"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "130db97975dbbb6c3c8e7c37be3096863d3e79e965f42eb9bf3478ff4e05bea4"
+}

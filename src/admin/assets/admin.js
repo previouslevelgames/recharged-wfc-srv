@@ -6088,7 +6088,7 @@ function mariostrikersReportsCard(reports) {
     h(
       'div',
       { class: 'operation' },
-      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. A forfeit goes as a loss, whatever the score was. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
+      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them and gives the players XP: only matches that end while it is on. A forfeit goes as a loss, whatever the score was. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
       warningNote('Every report the site keeps is real and counts in its ratings: switch it on on the public server only, never on a test server.'),
       h('p', null, `${count(reports.waiting)} waiting · ${count(reports.sent)} sent · ${count(reports.refused)} refused · ${count(reports.failed)} failed`),
       reports.latest.length ? h('div', { class: 'table-wrap' }, table(columns, reports.latest, '')) : null,

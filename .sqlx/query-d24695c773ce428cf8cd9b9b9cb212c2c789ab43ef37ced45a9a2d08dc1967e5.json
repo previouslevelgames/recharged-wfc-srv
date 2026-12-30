@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports SET xp_next_at = now() WHERE xp_next_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d24695c773ce428cf8cd9b9b9cb212c2c789ab43ef37ced45a9a2d08dc1967e5"
+}

@@ -879,7 +879,8 @@ is worked out again.
 
 With `MARIOSTRIKERS_API_KEY` ([profiles.md](profiles.md#mariostrikersgg)),
 the server sends RANKED results to mariostrikers.gg, which rates MSC 1v1 there
-(its Recharged API, `POST /matches`). Every report the site keeps is real, so
+and gives the players [XP](profiles.md#xp) for them (its Recharged API,
+`POST /matches`). Every report the site keeps is real, so
 nothing goes until an owner switches the reports on, on `/admin`'s
 Settings page, and then only matches that ended since; switched off and on
 again, the matches between are never sent.
@@ -932,6 +933,13 @@ report, the two players' standings are asked again 5, 15 and 45 seconds
 later, within the 100 a minute (see profiles.md, "mariostrikers.gg"), so
 their new ELO shows without waiting for the 5 minutes.
 
+The site's answer also has what the match gave each player in
+[XP](profiles.md#xp). The row keeps each side's (`home_xp`, `away_xp`) for
+that side's player, who alone gets it. When the site does not know it yet,
+the server asks for the match again (`GET /matches/{match_id}`) after 1, 2,
+4, 8, 16 and 32 minutes (`xp_next_at`, `xp_tries`), then no more; also while
+the reports are switched off.
+
 ### ELO at the start
 
 The first report of a RANKED match's side (its game's start) keeps the ELO
@@ -958,7 +966,7 @@ opponents its players met by it ([events.md](events.md#ranked-rush)).
 | `replays` | the games whose replay the server asked for: the sides' places, and the copy kept, its file, size, SHA-256 and steps |
 | `stream_seats` | the streams' limits an owner set last ([Streams](#streams)) |
 | `stream_samples` | what the streams sent, a row a minute and server, 30 days ([Streams](#streams)) |
-| `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there and the tries ([mariostrikers.gg](#mariostrikersgg)) |
+| `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there, the tries and the XP the match gave each side ([mariostrikers.gg](#mariostrikersgg)) |
 
 These matches are not the profiles' test matches ([profiles.md](profiles.md#matches)),
 which two players who signed in from the launcher arrange and report

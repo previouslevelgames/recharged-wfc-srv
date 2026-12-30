@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT site_status FROM mariostrikers_reports",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "site_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "site_status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "661233fac73ad8c2a86f9ff48f272e1e86fdcb9e5f09b40648e7f8a03f79f06f"
+}

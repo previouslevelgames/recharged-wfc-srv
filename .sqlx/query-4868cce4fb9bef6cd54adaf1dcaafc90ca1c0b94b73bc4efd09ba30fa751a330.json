@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE player_wfc_profiles SET player_id = 3 WHERE profile_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4868cce4fb9bef6cd54adaf1dcaafc90ca1c0b94b73bc4efd09ba30fa751a330"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports SET site_status = coalesce($2, site_status)\n                         WHERE online_match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5c5263e1d87b5c4859f6579e1ef51d366e69d4c7b9b98935e6b85898598823c3"
+}

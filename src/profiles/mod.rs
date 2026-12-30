@@ -246,6 +246,7 @@ fn router_with(
             "/api/v1/me/mariostrikers/title",
             put(pick_mariostrikers_title),
         )
+        .route("/api/v1/me/mariostrikers/xp", get(mariostrikers_xp))
         .route("/api/v1/me/name", put(names::rename))
         .route("/api/v1/me/discord", delete(unlink_discord))
         .route("/api/v1/names", get(names::free))
@@ -993,6 +994,50 @@ async fn mariostrikers_titles(
     match mariostrikers::titles(&discord_id).await {
         Ok(titles) => Json(titles).into_response(),
         Err(error) => title_refusal(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct XpAsked {
+    /// A RANKED match's number, from the answer to its game's report.
+    match_id: Option<i64>,
+}
+
+/// The signed-in player's XP on mariostrikers.gg, and what a match of theirs
+/// gave them (docs/profiles.md, "XP"). A player's XP is private: it is in no
+/// answer but this one, which only that player gets.
+async fn mariostrikers_xp(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Query(asked): Query<XpAsked>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let discord_id = match players::discord_id(&state.pool, player.id).await {
+        Ok(Some(discord_id)) => discord_id,
+        // Only Discord players earn XP.
+        Ok(None) => return Json(json!({ "xp": null, "match": null })).into_response(),
+        Err(error) => return database_error(error),
+    };
+    let of_match = match asked.match_id {
+        Some(match_id) => {
+            mariostrikers::xp_of_match(&state.pool, player.id, &discord_id, match_id).await
+        }
+        None => Ok(None),
+    };
+    let of_match = match of_match {
+        Ok(of_match) => of_match,
+        Err(error) => return database_error(error),
+    };
+    match mariostrikers::xp(&discord_id).await {
+        Ok(xp) => Json(json!({ "xp": xp, "match": of_match })).into_response(),
+        Err(mariostrikers::Unavailable) => coded_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "mariostrikers.gg can't answer now",
+        ),
     }
 }
 

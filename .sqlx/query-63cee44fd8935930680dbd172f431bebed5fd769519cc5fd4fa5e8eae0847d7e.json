@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports SET state = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "63cee44fd8935930680dbd172f431bebed5fd769519cc5fd4fa5e8eae0847d7e"
+}

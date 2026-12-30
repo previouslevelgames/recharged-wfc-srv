@@ -1,11 +1,11 @@
 //! RANKED results sent to the site (docs/reports.md, "mariostrikers.gg"),
-//! whose `POST /matches` takes them for its rating: a RANKED match outside a
-//! set between two Discord players, finished with a winner, whose games both
-//! said the same rules (`RR`: Recharged 1.2, not the RANKED of older games),
-//! from the games' own reports. A forfeit goes as a loss, whatever the score
-//! was. Every report the site keeps is real (its keys are all live), so
-//! nothing goes until an owner switches it on (`MARIOSTRIKERS_REPORTS`), and
-//! then only matches that ended since.
+//! whose `POST /matches` takes them for its rating and its XP ([`xp`]): a
+//! RANKED match outside a set between two Discord players, finished with a
+//! winner, whose games both said the same rules (`RR`: Recharged 1.2, not the
+//! RANKED of older games), from the games' own reports. A forfeit goes as a
+//! loss, whatever the score was. Every report the site keeps is real (its
+//! keys are all live), so nothing goes until an owner switches it on
+//! (`MARIOSTRIKERS_REPORTS`), and then only matches that ended since.
 //!
 //! When a RANKED match finishes ([`wake`]), and once a minute, the matches
 //! due become rows of `mariostrikers_reports`, and the rows waiting are sent.
@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 
 use reqwest::{StatusCode, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgPool;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-use super::{MarioStrikers, SiteError};
+use super::{MarioStrikers, SiteError, xp};
 use crate::{
     reports::{
         self,
@@ -115,10 +116,12 @@ struct Player {
 /// The site's answer to a report.
 #[derive(Debug, PartialEq)]
 enum Answer {
-    /// Kept: made now (`201`) or had already (`200`), with its status there.
+    /// Kept: made now (`201`) or had already (`200`), with its status there
+    /// and what it says of the players' XP.
     Taken {
         created: bool,
         status: Option<String>,
+        xp: xp::OfReport,
     },
     /// Refused for good (`400`, `409`, ...): the code and message.
     Refused(String),
@@ -160,11 +163,15 @@ pub(super) async fn run(site: &'static MarioStrikers, pool: PgPool) {
             }
             was = Some(since);
         }
-        let Some(since) = since else {
-            continue;
-        };
-        if let Err(error) = tick(site, &pool, &mut sends, since).await {
+        if let Some(since) = since
+            && let Err(error) = tick(site, &pool, &mut sends, since).await
+        {
             warn!(%error, "mariostrikers.gg reports: database error");
+        }
+        // What a match gave its players in XP, when its answer did not say
+        // yet: also of matches sent before the reports were switched off.
+        if let Err(error) = site.ask_match_xp(&pool).await {
+            warn!(%error, "mariostrikers.gg XP: database error");
         }
     }
 }
@@ -424,27 +431,36 @@ async fn send_waiting(
         sends.sent += 1;
         let tries = row.tries + 1;
         match answer {
-            Answer::Taken { created, status } => {
+            Answer::Taken {
+                created,
+                status,
+                xp,
+            } => {
                 info!(
                     report = row.report_id,
                     created, "mariostrikers.gg: a RANKED match reported"
                 );
-                // Its two players' new ELO, as soon as the site has it.
-                if let Ok(report) = serde_json::from_str::<Report>(&row.body) {
-                    site.rated([report.player1.discord_id, report.player2.discord_id]);
-                }
+                // Its XP is still to come until it is kept, below.
                 sqlx::query!(
                     "UPDATE mariostrikers_reports
                      SET state = 'sent', created = $2, site_status = $3, tries = $4, error = NULL,
-                         sent_at = now()
+                         sent_at = now(), xp_next_at = CASE WHEN $5 THEN now() END
                      WHERE online_match_id = $1",
                     row.online_match_id,
                     created,
                     status,
                     tries,
+                    xp != xp::OfReport::Nothing,
                 )
                 .execute(pool)
                 .await?;
+                if let Some(players) = players_of(&row.body) {
+                    // Its two players' new ELO, as soon as the site has it.
+                    site.rated([players.home.clone(), players.away.clone()]);
+                    let now = Instant::now();
+                    site.keep_match_xp(pool, row.online_match_id, &players, xp, 0, now)
+                        .await?;
+                }
             }
             Answer::Refused(error) => {
                 warn!(
@@ -499,15 +515,6 @@ async fn send_waiting(
 impl MarioStrikers {
     /// The site's `POST /matches` with `body`, a [`Report`].
     async fn post_match(&self, body: &str) -> Answer {
-        #[derive(Deserialize)]
-        struct Stored {
-            created: bool,
-            report: StoredReport,
-        }
-        #[derive(Deserialize)]
-        struct StoredReport {
-            status: Option<String>,
-        }
         let url = match self.settings.url.join("api/recharged/v1/matches") {
             Ok(url) => url,
             Err(error) => return Answer::Failed(error.to_string()),
@@ -526,17 +533,17 @@ impl MarioStrikers {
         };
         let status = response.status();
         match status {
-            StatusCode::OK | StatusCode::CREATED => match response.json::<Stored>().await {
-                Ok(stored) => Answer::Taken {
-                    created: stored.created,
-                    status: stored.report.status,
-                },
-                // Kept all the same: a second send says how.
-                Err(_) => Answer::Taken {
-                    created: status == StatusCode::CREATED,
-                    status: None,
-                },
-            },
+            StatusCode::OK | StatusCode::CREATED => {
+                // Kept whatever the answer's body has.
+                let stored: Value = response.json().await.unwrap_or_default();
+                Answer::Taken {
+                    created: stored["created"]
+                        .as_bool()
+                        .unwrap_or(status == StatusCode::CREATED),
+                    status: status_of(&stored),
+                    xp: xp::OfReport::of(&stored),
+                }
+            }
             StatusCode::TOO_MANY_REQUESTS => {
                 let wait = response
                     .headers()
@@ -559,6 +566,21 @@ impl MarioStrikers {
     }
 }
 
+/// The Discord accounts of the players of the report `body`.
+pub(super) fn players_of(body: &str) -> Option<Teams<String>> {
+    let report: Report = serde_json::from_str(body).ok()?;
+    Some(Teams {
+        home: report.player1.discord_id,
+        away: report.player2.discord_id,
+    })
+}
+
+/// What became of a report on the site, from its answer about it: `rated`,
+/// `rejected`, or `pending` in rare cases.
+pub(super) fn status_of(stored: &Value) -> Option<String> {
+    stored["report"]["status"].as_str().map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -568,7 +590,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        profiles::mariostrikers::Settings,
+        profiles::mariostrikers::{Settings, xp::tests as xp_tests, xp_of_match},
         reports::report::{self, tests::start},
     };
 
@@ -1322,5 +1344,271 @@ mod tests {
         send(site, &pool).await;
         assert_eq!(*sent.lock().unwrap(), [old]);
         assert_eq!(rows(&pool).await, [(id, "sent".into(), None, 1)]);
+    }
+
+    /// What the match `id` gave the player with this Discord account.
+    async fn gave(pool: &PgPool, player_id: i64, discord_id: &str, id: i64) -> Option<Value> {
+        xp_of_match(pool, player_id, discord_id, id).await.unwrap()
+    }
+
+    /// The site's answer about a report, with this of its XP.
+    fn answered(status: &str, xp: Value) -> (Status, Value) {
+        (
+            Status::OK,
+            json!({"created": true, "report": {"status": status}, "xp": xp}),
+        )
+    }
+
+    /// When the match's XP is asked for again, in minutes, and how often it
+    /// was.
+    async fn asked_again(pool: &PgPool) -> (Option<f64>, i32) {
+        let row = sqlx::query!(
+            r#"SELECT (extract(epoch FROM xp_next_at - now()) / 60)::float8 AS "minutes?", xp_tries
+               FROM mariostrikers_reports"#
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (row.minutes.map(f64::round), row.xp_tries)
+    }
+
+    /// The match's XP is asked for again now.
+    async fn now_due(pool: &PgPool) {
+        sqlx::query!(
+            "UPDATE mariostrikers_reports SET xp_next_at = now() WHERE xp_next_at IS NOT NULL"
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_player_gets_their_own_side_s_xp_alone(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        let birnens = xp_tests::given(460, (13, 14), 4700);
+        let kikis = xp_tests::given(300, (2, 2), 811);
+        let answer = json!({"player1": birnens, "player2": kikis});
+        let (site, _) = xp_tests::site(move |_| answered("rated", answer.clone())).await;
+        send(site, &pool).await;
+
+        let given = gave(&pool, 1, BIRNEN, id).await.unwrap();
+        assert_eq!(
+            (&given["gained"], &given["level"]),
+            (&json!(460), &json!(14))
+        );
+        let given = gave(&pool, 2, KIKI, id).await.unwrap();
+        assert_eq!(
+            (&given["gained"], &given["total_xp"]),
+            (&json!(300), &json!(811))
+        );
+        // Nobody else gets any, nor a player who has the profile that played
+        // by now.
+        assert_eq!(gave(&pool, 3, "329703291980087296", id).await, None);
+        sqlx::query!(
+            "UPDATE player_wfc_profiles SET player_id = 3 WHERE profile_id = $1",
+            birnen
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(gave(&pool, 3, "329703291980087296", id).await, None);
+        assert!(gave(&pool, 1, BIRNEN, id).await.is_some());
+        assert_eq!(asked_again(&pool).await, (None, 0));
+        // Both players' XP now is kept with it: nothing is asked for it.
+        for (discord_id, total) in [(BIRNEN, 4700), (KIKI, 811)] {
+            let xp = json!(xp_tests::kept(site, discord_id));
+            assert_eq!(xp["total_xp"], total);
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_player_without_xp_gets_nothing(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        // XP is on for Birnen alone, the site's tester.
+        let answer = json!({"player1": xp_tests::given(460, (1, 2), 460), "player2": null});
+        let (site, _) = xp_tests::site(move |_| answered("rated", answer.clone())).await;
+        send(site, &pool).await;
+        assert!(gave(&pool, 1, BIRNEN, id).await.is_some());
+        assert_eq!(gave(&pool, 2, KIKI, id).await, None);
+        assert_eq!(xp_tests::kept(site, KIKI), None);
+        assert_eq!(asked_again(&pool).await, (None, 0));
+    }
+
+    #[sqlx::test]
+    async fn xp_still_to_come_is_asked_for_again(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        // The site knows Birnen's at once and still writes Kiki's.
+        let said = Arc::new(Mutex::new(json!({
+            "player1": xp_tests::given(460, (13, 14), 4700),
+            "player2": xp_tests::pending(511),
+        })));
+        let answers = said.clone();
+        let (site, asked) =
+            xp_tests::site(move |_| answered("rated", answers.lock().unwrap().clone())).await;
+        send(site, &pool).await;
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await.unwrap()["gained"], 460);
+        let pending = Some(json!({"status": "pending"}));
+        assert_eq!(gave(&pool, 2, KIKI, id).await, pending);
+        assert_eq!(asked_again(&pool).await, (Some(1.0), 0));
+        // Not before its time.
+        site.ask_match_xp(&pool).await.unwrap();
+        let of_matches = || {
+            let asked = asked.lock().unwrap();
+            asked
+                .iter()
+                .filter(|ask| ask.starts_with("GET /api/recharged/v1/matches/wfc-"))
+                .count()
+        };
+        assert_eq!(of_matches(), 0);
+
+        now_due(&pool).await;
+        site.ask_match_xp(&pool).await.unwrap();
+        assert_eq!(
+            (of_matches(), asked_again(&pool).await),
+            (1, (Some(2.0), 1))
+        );
+        // Birnen has played on: what the match gave stays as first told.
+        *said.lock().unwrap() = json!({
+            "player1": xp_tests::given(460, (13, 14), 5000),
+            "player2": xp_tests::given(300, (2, 2), 811),
+        });
+        now_due(&pool).await;
+        site.ask_match_xp(&pool).await.unwrap();
+        assert_eq!(asked_again(&pool).await, (None, 2));
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await.unwrap()["total_xp"], 4700);
+        assert_eq!(gave(&pool, 2, KIKI, id).await.unwrap()["gained"], 300);
+        site.ask_match_xp(&pool).await.unwrap();
+        assert_eq!(of_matches(), 2);
+    }
+
+    #[sqlx::test]
+    async fn xp_that_never_comes_is_given_up(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        let (site, _) = xp_tests::site(|_| answered("pending", Value::Null)).await;
+        send(site, &pool).await;
+        for (asks, minutes) in (0..).zip([1.0, 2.0, 4.0, 8.0, 16.0, 32.0]) {
+            assert_eq!(asked_again(&pool).await, (Some(minutes), asks));
+            assert_eq!(
+                gave(&pool, 1, BIRNEN, id).await.unwrap()["status"],
+                "pending"
+            );
+            now_due(&pool).await;
+            site.ask_match_xp(&pool).await.unwrap();
+        }
+        assert_eq!(asked_again(&pool).await, (None, 6));
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await, None);
+    }
+
+    #[sqlx::test]
+    async fn a_match_the_site_rejects_late_gives_no_xp(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        let status = Arc::new(Mutex::new("pending"));
+        let answers = status.clone();
+        let (site, _) =
+            xp_tests::site(move |_| answered(*answers.lock().unwrap(), Value::Null)).await;
+        send(site, &pool).await;
+        *status.lock().unwrap() = "rejected";
+        now_due(&pool).await;
+        site.ask_match_xp(&pool).await.unwrap();
+        assert_eq!(asked_again(&pool).await, (None, 1));
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await, None);
+        let kept = sqlx::query_scalar!("SELECT site_status FROM mariostrikers_reports")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept.as_deref(), Some("rejected"));
+    }
+
+    #[sqlx::test]
+    async fn a_new_level_comes_with_the_title_it_unlocked(pool: PgPool) {
+        let (birnen, kiki, _) = players(&pool).await;
+        let id = played_out(&pool, (birnen, kiki), (10, 7)).await;
+        switched_on(&pool, 60.0).await;
+        let answer = json!({
+            "player1": xp_tests::given(460, (49, 50), 33560),
+            "player2": xp_tests::given(300, (51, 51), 35000),
+        });
+        let (site, asked) = xp_tests::site(move |ask| {
+            if ask.ends_with("/titles") {
+                let title = |code: &str, title: &str| {
+                    json!({"code": code, "title": title, "title_style": "plain"})
+                };
+                let titles = [title("beginner", "BEGINNER"), title("xp-level-50", "WARMED UP")];
+                return (Status::OK, json!({"selected": "", "titles": titles}));
+            }
+            answered("rated", answer.clone())
+        })
+        .await;
+        send(site, &pool).await;
+        let given = gave(&pool, 1, BIRNEN, id).await.unwrap();
+        assert_eq!(given["title"]["title"], "WARMED UP");
+        // Kiki reached no level: her titles are not asked for.
+        let given = gave(&pool, 2, KIKI, id).await.unwrap();
+        assert_eq!(given.get("title"), None);
+        let asked = asked.lock().unwrap();
+        let titles: Vec<&String> = asked
+            .iter()
+            .filter(|ask| ask.ends_with("/titles"))
+            .collect();
+        assert_eq!(
+            titles,
+            [&format!("GET /api/recharged/v1/players/{BIRNEN}/titles")]
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_match_s_xp_is_pending_until_its_report_is_answered(pool: PgPool) {
+        let (birnen, kiki, sam) = players(&pool).await;
+        let both = (birnen, kiki);
+        let pending = Some(json!({"status": "pending"}));
+        switched_on(&pool, 60.0).await;
+        // Being played, just over, and its report waiting.
+        let playing = told(&pool, both, &[(Side::Home, plays(10, 7, "normal"))]).await;
+        assert_eq!(gave(&pool, 1, BIRNEN, playing).await, pending);
+        assert_eq!(gave(&pool, 3, "329703291980087296", playing).await, None);
+        let id = played_out(&pool, both, (10, 7)).await;
+        assert_eq!(gave(&pool, 2, KIKI, id).await, pending);
+        queue(&pool, since(&pool).await.unwrap().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(gave(&pool, 2, KIKI, id).await, pending);
+        // The site takes none of it.
+        for state in ["refused", "failed"] {
+            sqlx::query!("UPDATE mariostrikers_reports SET state = $1", state)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(gave(&pool, 2, KIKI, id).await, None, "{state}");
+        }
+
+        // Matches that never go: long over, no winner, against a player
+        // without Discord, no RANKED, no match at all.
+        for (profiles, mode, state, minutes) in [
+            (both, "ranked", "finished", 6.0),
+            (both, "ranked", "abandoned", 1.0),
+            ((birnen, sam), "ranked", "finished", 1.0),
+            (both, "friends", "finished", 1.0),
+        ] {
+            let id = played(&pool, profiles, mode, state, (2, 0), minutes).await;
+            assert_eq!(gave(&pool, 1, BIRNEN, id).await, None, "{mode} {state}");
+        }
+        assert_eq!(gave(&pool, 1, BIRNEN, 999_999).await, None);
+        // Nor any while the reports are switched off.
+        let id = played(&pool, both, "ranked", "finished", (2, 0), 1.0).await;
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await, pending);
+        switches::set(&pool, switches::MARIOSTRIKERS_REPORTS, false, "owner")
+            .await
+            .unwrap();
+        assert_eq!(gave(&pool, 1, BIRNEN, id).await, None);
     }
 }

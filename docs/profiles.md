@@ -929,7 +929,7 @@ again once it is a minute old. The standings live in memory: a restart asks
 again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 RANKED results go to the site too, once an owner switches them on
-([reports.md](reports.md#mariostrikersgg)).
+([reports.md](reports.md#mariostrikersgg)), and give the players [XP](#xp).
 
 ### Titles
 
@@ -981,6 +981,60 @@ the site would not rate their RANKED results, so their game doesn't search
 (see "RANKED needs Discord"). `"country"` is that player's flag (see
 "Countries"), `null` without one, from 1.3.24: the game shows it beside the
 name on those rows.
+
+### XP
+
+RANKED matches give their players XP on mariostrikers.gg: the site works it
+out from the server's reports ([reports.md](reports.md#mariostrikersgg)) and
+keeps it, and the server passes on what it answers. **A player's XP is
+theirs alone.** No standing, player list, lobby or RANKED row has any; the
+one answer with it is `GET /api/v1/me/mariostrikers/xp` (with a session), from
+1.3.50, which gives the signed-in player their own:
+
+```json
+{"xp": {"level": 14, "max_level": 999, "xp_in_level": 150, "xp_for_level": 350,
+        "total_xp": 4700, "daily_bonus_available": false, "boosted_matches_left": 2,
+        "xp_day_ends_at": "2026-12-10T00:00:00Z"},
+ "match": null}
+```
+
+`xp` is the site's own XP object: `xp_in_level` of the `xp_for_level` the
+level takes (`null` at `max_level`), whether the next RANKED match gives the
+day's bonus and how many more give double, both until `xp_day_ends_at`. It
+is `null`, and then nothing about XP is shown, while the site has XP switched
+off for the player, without Discord or a profile there, and without
+`MARIOSTRIKERS_API_KEY`.
+
+After a RANKED match, `?match_id=` with the match's number, which the server's
+answer to its game's reports has ([reports.md](reports.md#the-report)), asks
+what it gave the player, as `match`:
+
+```json
+{"status": "awarded", "gained": 460,
+ "parts": {"match": 30, "goals": 100, "win": 50, "boost": 180, "reduction": 0, "daily_bonus": 100},
+ "reduced_by": [], "reason": null, "level_before": 49, "level_after": 50,
+ "title": {"code": "xp-level-50", "title": "WARMED UP", "title_style": "plain"},
+ "level": 50, "...": "the rest of xp, as it was after the match"}
+```
+
+`{"status": "pending"}` means that it is still to come, so ask again in a few
+seconds: the match is not over for both games yet, or the site has not
+answered. `awarded` gave `gained`, made up of `parts` (`reduced_by` names the
+rules that halved it), and `none` gave nothing, for the `reason` `forfeit`,
+`too_short` or `not_counted`. The player reached a new level when
+`level_after` is above `level_before`; `title` is there when the match
+unlocked one, which is then among their [titles](#titles). `match` is `null`
+without a `match_id`, and when nothing is to come: a match that was not
+RANKED or not theirs, one that does not go to the site or that it refused,
+and while XP is off for the player.
+
+The site is asked for a player's XP when their launcher or game asks and what
+the server keeps is older than 5 minutes or of an XP day that is over, at
+most 100 times a minute; one without XP is asked for again after an hour. A
+Discord sign-in's answer and each match's bring it too. While the site can't
+answer, the last XP stays until its day ends; without any, the answer is 503
+with the `code` `unavailable`. What a match gave is kept with its report;
+the rest lives in memory only.
 
 ## Friend codes
 

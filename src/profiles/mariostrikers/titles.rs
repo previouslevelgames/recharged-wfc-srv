@@ -11,7 +11,9 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::{AccessToken, Failure, Kept, MarioStrikers, PlayerAnswer, SITE, Standing};
+use super::{
+    AccessToken, Failure, Kept, MarioStrikers, PlayerAnswer, SITE, Standing, is_discord_id,
+};
 
 /// The titles a player can pick, as the site lists them.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -62,19 +64,10 @@ pub async fn titles(discord_id: &str) -> Result<Titles, PickError> {
     let Some(site) = SITE.get() else {
         return Err(PickError::NoSite);
     };
-    if discord_id.is_empty() || !discord_id.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !is_discord_id(discord_id) {
         return Err(PickError::NoProfile);
     }
-    let path = format!("api/recharged/v1/players/{discord_id}/titles");
-    match site.get::<Titles>(&path, true).await {
-        Ok(Some(titles)) => Ok(titles),
-        Ok(None) => Err(PickError::NoProfile),
-        Err(Failure::Wait(_)) => Err(PickError::Unavailable),
-        Err(Failure::Other(error)) => {
-            warn!("mariostrikers.gg: no titles for a player: {error}");
-            Err(PickError::Unavailable)
-        }
-    }
+    site.titles(discord_id).await
 }
 
 /// Picks the title `code` (`""` for none) for the Discord account of
@@ -99,6 +92,20 @@ pub async fn pick_title(
 }
 
 impl MarioStrikers {
+    /// The site's `GET /players/{discord_id}/titles`.
+    pub(super) async fn titles(&self, discord_id: &str) -> Result<Titles, PickError> {
+        let path = format!("api/recharged/v1/players/{discord_id}/titles");
+        match self.get::<Titles>(&path, true).await {
+            Ok(Some(titles)) => Ok(titles),
+            Ok(None) => Err(PickError::NoProfile),
+            Err(Failure::Wait(_)) => Err(PickError::Unavailable),
+            Err(Failure::Other(error)) => {
+                warn!("mariostrikers.gg: no titles for a player: {error}");
+                Err(PickError::Unavailable)
+            }
+        }
+    }
+
     /// The site's `PUT /players/title`: the player as it is now.
     async fn put_title(
         &self,
