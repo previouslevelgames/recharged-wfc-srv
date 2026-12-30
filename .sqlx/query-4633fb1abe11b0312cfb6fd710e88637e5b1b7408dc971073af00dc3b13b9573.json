@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_matches SET forfeited_by = NULL\n             WHERE match_id = (SELECT max(match_id) FROM online_matches)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4633fb1abe11b0312cfb6fd710e88637e5b1b7408dc971073af00dc3b13b9573"
+}

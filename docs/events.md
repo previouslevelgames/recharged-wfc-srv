@@ -13,11 +13,12 @@ counts for it. Whoever leads the table when it ends wins it; players level
 at the top play a [tiebreaker](#tiebreakers).
 
 The results that count are those mariostrikers.gg rates
-([reports.md](reports.md#mariostrikersgg)) whose winner won more games (the
-database's view `ranked_results`): a RANKED match finished with a winner,
-between two Discord players whose games said the same rules, not a game of a
-set or of a co-op set. So a forfeit by a player who was level or ahead, which
-the site rates as their loss, counts for nobody here. Whether reports go to
+([reports.md](reports.md#mariostrikersgg); the database's view
+`ranked_decided`): a RANKED match finished with a winner, between two Discord
+players whose games said the same rules, not a game of a set or of a co-op
+set. A [forfeit](reports.md#forfeit) is a loss, whatever the score was; only
+in a Rush that began before the server's update to 1.3.50, one by a player who
+was level or ahead counts for nobody, as when it began. Whether reports go to
 the site doesn't matter: they go as always. A
 match counts for the Rush its start (`started_at`, its first kickoff) falls
 in: from `starts_at`, before `ends_at`. A match that began before the end

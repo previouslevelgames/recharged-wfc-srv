@@ -197,8 +197,8 @@ async fn tick(
     send_waiting(site, pool, sends).await
 }
 
-/// Makes the rows of the matches due since `since`: the RANKED matches with a
-/// winner (the database's `ranked_decided`), both sides ended or ended a while
+/// Makes the rows of the matches due since `since`: the RANKED results that
+/// count (the database's `ranked_decided`), both sides ended or ended a while
 /// ago. A forfeit whose winner had not won more games is one only since the
 /// update that brought them ([`switches::MARIOSTRIKERS_FORFEITS`]).
 async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Error> {
@@ -226,9 +226,8 @@ async fn queue(pool: &PgPool, since: OffsetDateTime) -> Result<usize, sqlx::Erro
            ) live ON true
            WHERE r.ended_at >= $1
              AND (r.by_games
-                  OR (r.forfeited_by IS NOT NULL
-                      AND r.ended_at >= (SELECT since.changed_at FROM switches since
-                                         WHERE since.name = $4 AND since.enabled)))
+                  OR r.ended_at >= (SELECT since.changed_at FROM switches since
+                                    WHERE since.name = $4 AND since.enabled))
              AND (r.ended_at < now() - make_interval(secs => $2) OR r.both_ended)
              AND r.ended_at > now() - make_interval(days => $3)
              AND NOT EXISTS (SELECT 1 FROM mariostrikers_reports sent

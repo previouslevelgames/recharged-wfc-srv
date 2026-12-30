@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE online_matches m SET home_wins = $1, away_wins = $2, forfeited_by = s.profile_id\n             FROM online_match_sides s\n             WHERE m.match_id = (SELECT max(match_id) FROM online_matches)\n               AND s.match_id = m.match_id AND s.side = 'away'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5d23398ee42a91d420e6c8065e5b197c5ba212f5c57cd2b3fdd4d6727ec21a0"
+}

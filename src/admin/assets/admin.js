@@ -5705,7 +5705,7 @@ function rushFields(ruleSets, current) {
   const note = h(
     'p',
     { class: 'editor-note' },
-    'The RANKED results mariostrikers.gg rates count, by the start of their match, but not a forfeit by a player who was level or ahead. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
+    'The RANKED results mariostrikers.gg rates count, by the start of their match; a forfeit is a loss, whatever the score was. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
   return {
     nodes: [

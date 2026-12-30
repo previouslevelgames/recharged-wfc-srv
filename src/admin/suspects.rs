@@ -185,7 +185,7 @@ pub fn disputed(games: &[Game]) -> bool {
 /// first ([`Suspect::marks`]).
 pub async fn read(conn: &mut PgConnection) -> Result<Vec<Suspect>, sqlx::Error> {
     // Each player's RANKED matches, the latest first: no co-op set's, no
-    // set's game (as ranked_results leaves out).
+    // set's game (as ranked_decided leaves out).
     let sides = sqlx::query!(
         r#"WITH sides AS (
              SELECT p.player_id, pl.display_name AS name, m.match_id, s.side, m.started_at,

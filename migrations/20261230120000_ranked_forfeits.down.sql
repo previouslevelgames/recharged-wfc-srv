@@ -1,7 +1,8 @@
 DELETE FROM switches WHERE name = 'mariostrikers_forfeits';
 
--- The view as it was, its joins and tests written out.
-CREATE OR REPLACE VIEW ranked_results AS
+DROP VIEW ranked_decided;
+
+CREATE VIEW ranked_results AS
 SELECT m.match_id, m.started_at, m.ended_at, m.winner, m.home_wins, m.away_wins,
        home.player_id AS home_player, away.player_id AS away_player,
        home_account.external_id AS home_discord, away_account.external_id AS away_discord,
@@ -24,4 +25,3 @@ WHERE m.mode = 'ranked' AND m.state = 'finished' AND m.ended_at IS NOT NULL
   AND home.player_id <> away.player_id
   AND NOT coop_online_match(m.match_id)
   AND NOT set_online_match(m.match_id);
-DROP VIEW ranked_decided;
