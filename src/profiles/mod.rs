@@ -50,6 +50,7 @@ mod social;
 mod stadiums;
 mod stats;
 pub(crate) mod tournaments;
+mod versions;
 
 use std::{
     sync::Arc,
@@ -134,6 +135,8 @@ struct ProfilesState {
     ranked_tickets: ranked_ticket::TicketKey,
     /// The parties of two and local players 2, in memory.
     parties: Arc<parties::Parties>,
+    /// The online version each player's Recharged plays, in memory.
+    versions: Arc<versions::Versions>,
     /// The Discord channel that hears when someone waits in the RANKED queue.
     queue_posts: queue_posts::QueuePosts,
     /// Until then no set ends because a player was not heard from: nobody was
@@ -169,11 +172,12 @@ pub(crate) fn router(
         countries,
         config,
         Arc::default(),
+        Arc::default(),
         unheard_until,
     )
 }
 
-/// [`router`] with `parties`, which the tests keep a hand on.
+/// [`router`] with `parties` and `versions`, which the tests keep a hand on.
 #[allow(clippy::too_many_arguments)]
 fn router_with(
     pool: PgPool,
@@ -183,6 +187,7 @@ fn router_with(
     countries: Arc<countries::Countries>,
     config: Config,
     parties: Arc<parties::Parties>,
+    versions: Arc<versions::Versions>,
     unheard_until: Option<Instant>,
 ) -> Router {
     let http = reqwest::Client::builder()
@@ -216,6 +221,7 @@ fn router_with(
         page,
         ranked_tickets,
         parties,
+        versions,
         queue_posts,
         unheard_until,
     });
@@ -431,6 +437,7 @@ impl ProfilesState {
         )
         .await
         .map_err(database_error)?;
+        self.versions.heard(player_id, headers);
         players::player(&self.pool, player_id)
             .await
             .map_err(database_error)?

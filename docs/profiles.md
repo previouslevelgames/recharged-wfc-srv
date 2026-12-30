@@ -288,6 +288,9 @@ the rules of the European version (revision 2). Only Recharged 1.2 and later
 use sets and searches; Recharged 1.1, which has no such fallback, keeps its own
 version in the game's online matchmaking and never meets another version.
 
+Launchers and games from Recharged 1.2.12 on say their online version in a
+`Recharged-Online-Version` header, in every request (see "Versions").
+
 Errors are JSON, `{"error": "<what went wrong>"}`. Every response is
 `no-store`; the pages allow no scripts and no framing.
 
@@ -410,7 +413,8 @@ they don't search) and asks again every 2 seconds while they search.
 
 A search asks only players of its player's shape (see "Parties"): nobody in
 a party of two, and a player with a local player 2 only another one, as one
-without only one without. Nobody in a party of two searches.
+without only one without. Nobody in a party of two searches. Nor does it ask
+players whose games can't meet the searcher's (see "Versions").
 
 ## Mii profiles
 
@@ -563,6 +567,38 @@ searching took anybody's challenge, and the others only their own friends'.
 When one of the two blocked the other, no challenge or rematch between them
 goes, and a search doesn't pair them; a tournament's sets are played all the
 same (see "Blocked players").
+
+### Versions
+
+Every release of Recharged has an online version, the word by which the
+game's online search tells apart games that can't play each other (`AP`: `RC`
+and a number, 0x52430002 in 1.2.7 to 1.2.11, 0x52430003 from 1.2.12 on). It
+changes when an update changes how a match plays. Two games of different words
+never find each other: both would search until somebody gives up.
+
+From 1.3.50, players whose Recharged have different words start no set
+together. A challenge, an accept, READY in a ready check, Ready to play!, a
+rematch and a co-op set are refused (409) when any two computers of the set
+differ: `{"error": "<a sentence for the player>", "code": "<code>", "older":
+"<name>", "newer": "<name>"}`, with the names of two players whose versions
+differ.
+
+| `code` | |
+|---|---|
+| `version_older` | The player who asks has an older version than another one of the set |
+| `version_newer` | The player who asks has a newer version than another one of the set |
+| `version_other` | Two others of the set have different versions |
+
+Declining, calling off and taking Ready to play! back always work. A search
+for a random opponent asks nobody of another version.
+
+Recharged says its word with every request: `Recharged-Online-Version: <AP>`
+from 1.2.12 on (its first test builds only in `Recharged-Ranked-Search`, see
+"RANKED queue"). The releases before say nothing: a launcher or game that
+hasn't for 15 seconds counts as 1.2.11 or older, which is another version than
+any newer word, and nobody can tell two such releases apart. Without anything
+known (a player whose Recharged just opened, or right after the server
+restarted) nothing is refused. The server keeps the words in memory only.
 
 ## Parties
 

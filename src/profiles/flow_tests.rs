@@ -16,6 +16,7 @@ use super::{
     Config, DiscordClient,
     parties::{self, Parties},
     router_with, rushes,
+    versions::Versions,
 };
 use crate::{
     accounts,
@@ -32,6 +33,7 @@ struct World {
     master: Arc<Master>,
     pairings: Arc<Pairings>,
     parties: Arc<Parties>,
+    versions: Arc<Versions>,
     pool: PgPool,
 }
 
@@ -52,6 +54,7 @@ impl World {
         let master = Arc::<Master>::default();
         let pairings = Arc::<Pairings>::default();
         let parties = Arc::<Parties>::default();
+        let versions = Arc::<Versions>::default();
         let app = router_with(
             pool.clone(),
             gpcm.clone(),
@@ -60,6 +63,7 @@ impl World {
             Arc::default(),
             config,
             parties.clone(),
+            versions.clone(),
             None,
         );
         Self {
@@ -68,6 +72,7 @@ impl World {
             master,
             pairings,
             parties,
+            versions,
             pool,
         }
     }
@@ -7572,4 +7577,252 @@ async fn a_ranked_queue_match_that_falls_through(pool: PgPool) {
     assert_eq!(body["ranked_queue"]["state"], "waiting", "{body}");
     assert_eq!(body["ranked_queue"]["notice"], "opponent_gone");
     assert_eq!(outcome().await, "unanswered");
+}
+
+/// The online version word of Recharged 1.2.12, the first that says its own,
+/// and the next one.
+const VERSION: u32 = 1380122627;
+
+impl World {
+    /// `token`'s Recharged says its online version `word`; none: it is one
+    /// from before 1.2.12, which never does.
+    async fn plays_version(&self, token: &str, word: Option<u32>) {
+        let word = word.map(|word| word.to_string());
+        let said = word
+            .as_deref()
+            .map(|word| ("recharged-online-version", word));
+        let (status, _) = self
+            .send_with("GET", "/api/v1/me", token, said.as_slice(), Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        if said.is_none() {
+            self.send_from("GET", "/api/v1/me", token, Some("game"), Value::Null)
+                .await;
+            self.versions.pass(Duration::from_secs(60));
+        }
+    }
+}
+
+/// Games of different online versions never find each other: their players
+/// learn it from the challenge, whoever sends it, instead of searching
+/// forever.
+#[sqlx::test]
+async fn different_versions_start_no_set(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let luigi = world.sign_in("Luigi").await;
+    world.befriend(&mario, &luigi).await;
+    let mario_id = world.in_menus(&mario).await;
+    let luigi_id = world.in_menus(&luigi).await;
+    let error = |answer: &(StatusCode, Value)| answer.1["error"].as_str().unwrap().to_owned();
+
+    // Mario has 1.2.12, Luigi an older one.
+    world.plays_version(&luigi, None).await;
+    world.plays_version(&mario, Some(VERSION)).await;
+    let refused = world.challenge(&mario, luigi_id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "version_newer");
+    assert_eq!(
+        error(&refused),
+        "You need the same version of Recharged: Luigi has an older one."
+    );
+    assert_eq!(
+        (&refused.1["older"], &refused.1["newer"]),
+        (&json!("Luigi"), &json!("Mario"))
+    );
+    let refused = world.challenge(&luigi, mario_id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "version_older");
+    assert_eq!(
+        error(&refused),
+        "You need the same version of Recharged: Mario has a newer one."
+    );
+    assert_eq!(world.current(&mario).await["match"], Value::Null);
+    assert_eq!(world.current(&luigi).await["match"], Value::Null);
+
+    // Luigi updates: they play.
+    world.plays_version(&luigi, Some(VERSION)).await;
+    world.plays_version(&mario, Some(VERSION)).await;
+    let (status, sent) = world.challenge(&mario, luigi_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    let uri = |what: &str| format!("/api/v1/matches/{}/{what}", sent["id"]);
+
+    // Mario's next one comes before Luigi answers: no accept, but a decline
+    // or, once they have the same again, the accept.
+    world.plays_version(&mario, Some(VERSION + 1)).await;
+    assert_refused(
+        &world
+            .game("POST", &uri("accept"), &luigi, Value::Null)
+            .await,
+        StatusCode::CONFLICT,
+        "version_older",
+    );
+    world.plays_version(&luigi, Some(VERSION + 1)).await;
+    let (status, go) = world
+        .game("POST", &uri("accept"), &luigi, Value::Null)
+        .await;
+    assert_eq!((status, &go["stage"]), (StatusCode::OK, &json!("go")));
+
+    // Their games stopped, and Luigi went back to the older one: no Ready to
+    // play! (but taking it back), and no rematch once the set is over.
+    let ready = async |token: &str, ready: bool| {
+        world
+            .game(
+                "POST",
+                &uri("ready-to-play"),
+                token,
+                json!({ "ready": ready }),
+            )
+            .await
+    };
+    assert_eq!(ready(&mario, false).await.0, StatusCode::OK);
+    world.plays_version(&luigi, Some(VERSION)).await;
+    assert_refused(
+        &ready(&mario, true).await,
+        StatusCode::CONFLICT,
+        "version_newer",
+    );
+    assert_eq!(ready(&luigi, false).await.0, StatusCode::OK);
+    world.finished(sent["id"].as_i64().unwrap()).await;
+    assert_refused(
+        &world
+            .game("POST", &uri("rematch"), &luigi, Value::Null)
+            .await,
+        StatusCode::CONFLICT,
+        "version_older",
+    );
+    world.plays_version(&luigi, Some(VERSION + 1)).await;
+    let (status, again) = world
+        .game("POST", &uri("rematch"), &luigi, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    // A challenge is declined whatever the versions.
+    world.plays_version(&mario, Some(VERSION)).await;
+    let decline = format!("/api/v1/matches/{}/decline", again["id"]);
+    let (status, _) = world.game("POST", &decline, &mario, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Two players nobody knows the versions of, or whose older Recharged say
+/// nothing, challenge each other as before.
+#[sqlx::test]
+async fn unknown_versions_are_no_refusal(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let luigi = world.sign_in("Luigi").await;
+    world.befriend(&mario, &luigi).await;
+    let luigi_id = world.in_menus(&luigi).await;
+    world.plays_version(&mario, None).await;
+    world.plays_version(&luigi, None).await;
+    let (status, sent) = world.challenge(&mario, luigi_id).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+}
+
+/// Every computer of a set of parties, and of a co-op set, has the same
+/// version; also when it only gets another one during the ready check.
+#[sqlx::test]
+async fn a_partys_versions_count(pool: PgPool) {
+    let world = World::new(pool);
+    let mut tokens = Vec::new();
+    for name in ["Mario", "Peach", "Luigi", "Daisy"] {
+        tokens.push(world.sign_in(name).await);
+    }
+    let [mario, peach, luigi, daisy]: [String; 4] = tokens.try_into().unwrap();
+    world.befriend(&mario, &peach).await;
+    world.befriend(&mario, &luigi).await;
+    world.befriend(&luigi, &daisy).await;
+    world.party_up(&mario, &peach).await;
+    world.party_up(&luigi, &daisy).await;
+    let luigi_id = world.in_menus(&luigi).await;
+    for token in [&mario, &peach, &luigi] {
+        world.plays_version(token, Some(VERSION)).await;
+    }
+
+    // The other leader's partner, whom the challenger never picked.
+    world.plays_version(&daisy, Some(VERSION + 1)).await;
+    let refused = world.challenge(&mario, luigi_id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "version_older");
+    assert!(
+        refused.1["error"]
+            .as_str()
+            .unwrap()
+            .contains("Daisy has a newer one")
+    );
+    // Two others, where nobody knows the challenger's.
+    world.plays_version(&mario, None).await;
+    for token in [&peach, &luigi] {
+        world.plays_version(token, Some(1380122626)).await;
+    }
+    world.plays_version(&daisy, Some(1380122625)).await;
+    let refused = world.challenge(&mario, luigi_id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "version_other");
+    assert_eq!(
+        refused.1["error"],
+        "You need the same version of Recharged: Daisy has an older one than Peach."
+    );
+
+    // A co-op set and its ready check.
+    let coop = async || {
+        world
+            .game(
+                "POST",
+                "/api/v1/matches",
+                &mario,
+                json!({"coop": true, "rule_set": 1, "ready_check": true}),
+            )
+            .await
+    };
+    world.plays_version(&mario, Some(VERSION)).await;
+    assert_refused(&coop().await, StatusCode::CONFLICT, "version_newer");
+    world.plays_version(&peach, Some(VERSION)).await;
+    let (status, made) = coop().await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    world.plays_version(&mario, Some(VERSION + 1)).await;
+    let check = format!("/api/v1/matches/{}/ready-check", made["id"]);
+    let answer = async |ready: bool| {
+        world
+            .game("POST", &check, &peach, json!({ "ready": ready }))
+            .await
+    };
+    assert_refused(&answer(true).await, StatusCode::CONFLICT, "version_older");
+    assert_eq!(answer(false).await.0, StatusCode::OK);
+}
+
+/// A search for a random opponent asks nobody whose game the searcher's
+/// can't meet.
+#[sqlx::test]
+async fn a_search_pairs_players_of_one_version(pool: PgPool) {
+    let world = World::new(pool);
+    let mario = world.sign_in("Mario").await;
+    let luigi = world.sign_in("Luigi").await;
+    let (status, _) = world
+        .send(
+            "PUT",
+            "/api/v1/me/available",
+            &luigi,
+            json!({"available": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    world.plays_version(&luigi, None).await;
+    world.plays_version(&mario, Some(VERSION)).await;
+    let (status, body) = world
+        .game(
+            "POST",
+            "/api/v1/search",
+            &mario,
+            json!({"rule_set": 1, "game": "R4QE"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let now = world.current(&mario).await;
+    assert_eq!(
+        (&now["search"]["asked"], &now["match"]),
+        (&json!(0), &Value::Null)
+    );
+    // Luigi updates: asked at once.
+    world.plays_version(&luigi, Some(VERSION)).await;
+    let now = world.current(&mario).await;
+    assert_eq!(
+        (&now["search"]["asked"], &now["match"]["opponent"]["name"]),
+        (&json!(1), &json!("Luigi"))
+    );
 }

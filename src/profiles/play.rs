@@ -29,6 +29,7 @@ use super::{
     ranked_queue::{self, Answered},
     rules::{self, RuleSet, Rules},
     rushes, search,
+    versions::Apart,
 };
 use crate::{
     pairing::{Pairing, Seat},
@@ -248,6 +249,7 @@ pub(super) async fn search_start(
         &request.game,
         &state.busy_profiles(),
         &state.parties.shapes(),
+        &state.versions,
     )
     .await
     {
@@ -722,6 +724,9 @@ pub(super) async fn challenge(
             Err(error) => return database_error(error),
         }
     }
+    if let Err(refusal) = state.can_meet(player.id, [player.id, opponent]).await {
+        return refusal;
+    }
     match matches::challenge_sides(
         &state.pool,
         player.id,
@@ -797,6 +802,9 @@ async fn coop(state: &ProfilesState, player: &Player, request: Challenge) -> Res
         Ok(rule_set) => rule_set,
         Err(response) => return response,
     };
+    if let Err(refusal) = state.can_meet(player.id, [player.id, partner]).await {
+        return refusal;
+    }
     match matches::coop(
         &state.pool,
         player.id,
@@ -1521,8 +1529,13 @@ async fn answer(
     if let Err(response) = state.sweep().await {
         return response;
     }
-    if accept && let Err(response) = state.may_take(id, &player, pick.uneven).await {
-        return response;
+    if accept {
+        if let Err(response) = state.may_take(id, &player, pick.uneven).await {
+            return response;
+        }
+        if let Err(refusal) = state.set_can_meet(id, player.id, Some("challenged")).await {
+            return refusal;
+        }
     }
     match matches::answer(
         &state.pool,
@@ -1606,6 +1619,9 @@ pub(super) async fn ready_check(
                 if let Err(refusal) = state.ready_check_fits(&found, request.uneven).await {
                     return refusal;
                 }
+                if let Err(refusal) = state.can_meet(player.id, [found.home, found.away]).await {
+                    return refusal;
+                }
             }
             Ok(_) => {}
             Err(error) => return database_error(error),
@@ -1655,6 +1671,11 @@ pub(super) async fn ready_to_play(
     };
     if let Err(response) = state.sweep().await {
         return response;
+    }
+    if request.ready
+        && let Err(refusal) = state.set_can_meet(id, player.id, Some("accepted")).await
+    {
+        return refusal;
     }
     match matches::ready_to_play(&state.pool, id, player.id, request.ready).await {
         Ok(Ok(found)) => {
@@ -1714,6 +1735,9 @@ pub(super) async fn rematch(
     }
     if !coop && let Err(response) = state.may_take(id, &player, pick.uneven).await {
         return response;
+    }
+    if let Err(refusal) = state.set_can_meet(id, player.id, None).await {
+        return refusal;
     }
     match matches::rematch(
         &state.pool,
@@ -1912,9 +1936,14 @@ impl ProfilesState {
         self.sweep_parties().await?;
         self.sweep_ready_checks().await?;
         // Searches ask their next player.
-        search::advance(&self.pool, &self.busy_profiles(), &self.parties.shapes())
-            .await
-            .map_err(database_error)?;
+        search::advance(
+            &self.pool,
+            &self.busy_profiles(),
+            &self.parties.shapes(),
+            &self.versions,
+        )
+        .await
+        .map_err(database_error)?;
         self.advance_ranked_queue(false).await
     }
 
@@ -2075,6 +2104,68 @@ impl ProfilesState {
                 .refuses_sides(player.id, found.opponent(player.id), uneven)
                 .map_or(Ok(()), Err),
             Ok(None) => Ok(()),
+            Err(error) => Err(database_error(error)),
+        }
+    }
+
+    /// Refuses `player_id` a set of the two `leaders` (a co-op set's leader
+    /// and partner) in which two games can't meet, as those of different
+    /// online versions (docs/profiles.md, "Versions"): they would search for
+    /// each other forever.
+    async fn can_meet(&self, player_id: i64, leaders: [i64; 2]) -> Result<(), Response> {
+        // Whoever plays for the two sides now, the player who asks first.
+        let mut players = vec![player_id];
+        for leader in leaders {
+            for member in [Some(leader), self.parties.partner(leader)] {
+                players.extend(member.filter(|member| !players.contains(member)));
+            }
+        }
+        let Some(Apart { older, newer }) = self.versions.apart(&players) else {
+            return Ok(());
+        };
+        info!(target: "profiles", player_id, older, newer, "refused: different online versions");
+        let name = async |id| match players::player(&self.pool, id).await {
+            Ok(found) => {
+                Ok(found.map_or_else(|| "the other player".to_owned(), |found| found.name))
+            }
+            Err(error) => Err(database_error(error)),
+        };
+        let (older_name, newer_name) = (name(older).await?, name(newer).await?);
+        let (code, who) = if older == player_id {
+            ("version_older", format!("{newer_name} has a newer one"))
+        } else if newer == player_id {
+            ("version_newer", format!("{older_name} has an older one"))
+        } else {
+            (
+                "version_other",
+                format!("{older_name} has an older one than {newer_name}"),
+            )
+        };
+        // Short: the game shows it for a moment, after "Your challenge to
+        // Luigi didn't go out: ".
+        let body = json!({
+            "error": format!("You need the same version of Recharged: {who}."),
+            "code": code,
+            "older": older_name,
+            "newer": newer_name,
+        });
+        Err((StatusCode::CONFLICT, Json(body)).into_response())
+    }
+
+    /// [`Self::can_meet`] for set `id` of `player_id`'s, only while it is
+    /// `state` if one is given. Whether it is theirs, and open, the answer
+    /// says.
+    async fn set_can_meet(
+        &self,
+        id: i64,
+        player_id: i64,
+        state: Option<&str>,
+    ) -> Result<(), Response> {
+        match matches::get(&self.pool, id, player_id).await {
+            Ok(Some(found)) if state.is_none_or(|state| found.state == state) => {
+                self.can_meet(player_id, [found.home, found.away]).await
+            }
+            Ok(_) => Ok(()),
             Err(error) => Err(database_error(error)),
         }
     }
