@@ -138,6 +138,20 @@ pub fn wins(games: &[Compared]) -> Teams<i32> {
     wins
 }
 
+/// The goals of the games together, with those of the game being played
+/// (`live`), when a side's game told some; none when a game is disputed or
+/// nothing tells any.
+pub fn goals(games: &[Compared], live: Option<Teams<i32>>) -> Option<Teams<i32>> {
+    let mut all = live;
+    for game in games {
+        let score = game.counted()?.score;
+        let sum = all.get_or_insert_default();
+        sum.home += score.home;
+        sum.away += score.away;
+    }
+    all
+}
+
 /// A side of a match as its game reported it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reporter {
@@ -395,6 +409,28 @@ mod tests {
             (counted.stadium.as_str(), counted.captains.away.as_str()),
             ("lava_pit", "bowser")
         );
+    }
+
+    #[test]
+    fn a_match_s_goals_are_its_games_together() {
+        let games = |home: &[(i32, View)], away: &[(i32, View)]| {
+            compare(
+                &home.iter().cloned().collect(),
+                &away.iter().cloned().collect(),
+            )
+        };
+        let score = |home, away| Some(Teams { home, away });
+        // Both saw game 1, one alone the second.
+        let two = games(&[(1, view(3, 1)), (2, view(0, 2))], &[(1, view(3, 1))]);
+        assert_eq!(goals(&two, None), score(3, 3));
+        // A game its side had not reported yet counts as told last.
+        assert_eq!(goals(&two, score(1, 0)), score(4, 3));
+        assert_eq!(goals(&[], score(1, 0)), score(1, 0));
+        // Nothing known, or a game seen differently: no goals.
+        assert_eq!(goals(&[], None), None);
+        let disputed = games(&[(1, view(3, 1))], &[(1, view(1, 3))]);
+        assert_eq!(goals(&disputed, None), None);
+        assert_eq!(goals(&disputed, score(1, 0)), None);
     }
 
     #[test]

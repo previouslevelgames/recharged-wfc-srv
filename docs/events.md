@@ -12,11 +12,13 @@ the search finds: nobody joins a Rush, and every RANKED result that counts
 counts for it. Whoever leads the table when it ends wins it; players level
 at the top play a [tiebreaker](#tiebreakers).
 
-A result counts when mariostrikers.gg would rate it (the database's view
-`ranked_results`, see [reports.md](reports.md#mariostrikersgg)): a
-RANKED match finished with a winner who won more games, between two Discord
-players whose games said the same rules, not a game of a set or of a co-op
-set. Whether reports go to the site doesn't matter: they go as always. A
+The results that count are those mariostrikers.gg rates
+([reports.md](reports.md#mariostrikersgg)) whose winner won more games (the
+database's view `ranked_results`): a RANKED match finished with a winner,
+between two Discord players whose games said the same rules, not a game of a
+set or of a co-op set. So a forfeit by a player who was level or ahead, which
+the site rates as their loss, counts for nobody here. Whether reports go to
+the site doesn't matter: they go as always. A
 match counts for the Rush its start (`started_at`, its first kickoff) falls
 in: from `starts_at`, before `ends_at`. A match that began before the end
 counts however late it ends; one that began after it doesn't.

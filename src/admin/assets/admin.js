@@ -5705,7 +5705,7 @@ function rushFields(ruleSets, current) {
   const note = h(
     'p',
     { class: 'editor-note' },
-    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
+    'The RANKED results mariostrikers.gg rates count, by the start of their match, but not a forfeit by a player who was level or ahead. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
   return {
     nodes: [
@@ -6088,7 +6088,7 @@ function mariostrikersReportsCard(reports) {
     h(
       'div',
       { class: 'operation' },
-      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
+      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. A forfeit goes as a loss, whatever the score was. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
       warningNote('Every report the site keeps is real and counts in its ratings: switch it on on the public server only, never on a test server.'),
       h('p', null, `${count(reports.waiting)} waiting · ${count(reports.sent)} sent · ${count(reports.refused)} refused · ${count(reports.failed)} failed`),
       reports.latest.length ? h('div', { class: 'table-wrap' }, table(columns, reports.latest, '')) : null,

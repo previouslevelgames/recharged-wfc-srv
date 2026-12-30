@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO mariostrikers_reports (online_match_id, report_id, body)\n             VALUES ($1, 'wfc-2026-11-27-000123', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7f77fc6de6a1223a7bd857b65f9c472a6f044e40f2a0cb9301656d8c6c1a8263"
+}

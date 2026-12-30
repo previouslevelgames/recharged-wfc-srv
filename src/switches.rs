@@ -12,6 +12,10 @@ pub const TEST_SIGN_IN: &str = "test_sign_in";
 /// "mariostrikers.gg"): off until an owner switches it on, and only for
 /// matches that ended since.
 pub const MARIOSTRIKERS_REPORTS: &str = "mariostrikers_reports";
+/// The RANKED forfeits sent to mariostrikers.gg whose winner had not won more
+/// games (docs/reports.md, "mariostrikers.gg"): on since the update that
+/// brought them, so that none from before it goes. No page switches it.
+pub const MARIOSTRIKERS_FORFEITS: &str = "mariostrikers_forfeits";
 /// RANKED by skill (docs/profiles.md, "RANKED by skill"): off until an owner
 /// switches it on.
 pub const RANKED_BY_SKILL: &str = "ranked_by_skill";
