@@ -19,7 +19,8 @@
 //!
 //! The season's whole ladder comes from the site's public leaderboard
 //! ([`ladder`]). RANKED results go to the site while an owner has them
-//! switched on (`reports`).
+//! switched on (`reports`), which gives the players XP for them ([`xp`]):
+//! each player's own alone, so never part of a [`Standing`].
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +30,7 @@ use std::{
 
 use reqwest::{StatusCode, Url, header::RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgPool;
 use tracing::{info, warn};
 
@@ -38,9 +40,11 @@ pub mod ladder;
 mod nations;
 mod reports;
 mod titles;
+mod xp;
 
 pub use ladder::ladder;
 pub use titles::{PickError, pick_title, titles};
+pub use xp::{Unavailable, xp, xp_of_match};
 
 /// The site, unless `MARIOSTRIKERS_URL` names another (a test server's).
 pub const DEFAULT_URL: &str = "https://mariostrikers.gg";
@@ -60,7 +64,7 @@ const RATED_AFTER: [Duration; 3] = [
     Duration::from_secs(45),
 ];
 /// Players asked at most a minute, one of the site's asks each (it takes 600
-/// a minute for the key).
+/// a minute for the key): for their standing, and as many for their XP.
 const BUDGET: u32 = 100;
 /// Players kept at most; beyond, those not asked for lately go.
 const MAX_KEPT: usize = 20_000;
@@ -260,26 +264,19 @@ pub enum RankedProfile {
     Unknown,
 }
 
+/// What one kind of ask may take of the site: [`BUDGET`] a minute.
 #[derive(Default)]
-struct Cache {
-    players: HashMap<String, Kept>,
-    /// The rank ladder, and when it is asked again.
-    ranks: Option<(Vec<LadderRank>, Instant)>,
+struct Budget {
     /// The minute's asks so far, and when the minute began.
     asked: u32,
     minute: Option<Instant>,
     /// The site said to wait (429) until then.
     paused_until: Option<Instant>,
-    /// The Discord accounts [`link`] gave their profile there in this run.
-    linked: HashSet<String>,
-    /// The ladder as last read, and when; whether a read is on its way.
-    ladder: Option<(std::sync::Arc<ladder::Ladder>, Instant)>,
-    ladder_asking: bool,
 }
 
-impl Cache {
+impl Budget {
     /// Whether one more player may be asked now (and counts it).
-    fn take_budget(&mut self, now: Instant) -> bool {
+    fn take(&mut self, now: Instant) -> bool {
         if self.paused_until.is_some_and(|until| now < until) {
             return false;
         }
@@ -296,7 +293,22 @@ impl Cache {
         self.asked += 1;
         true
     }
+}
 
+#[derive(Default)]
+struct Cache {
+    players: HashMap<String, Kept>,
+    /// The rank ladder, and when it is asked again.
+    ranks: Option<(Vec<LadderRank>, Instant)>,
+    asks: Budget,
+    /// The Discord accounts [`link`] gave their profile there in this run.
+    linked: HashSet<String>,
+    /// The ladder as last read, and when; whether a read is on its way.
+    ladder: Option<(std::sync::Arc<ladder::Ladder>, Instant)>,
+    ladder_asking: bool,
+}
+
+impl Cache {
     /// Room for one more player: those whose time has long passed go first.
     fn make_room(&mut self, now: Instant) {
         if self.players.len() < MAX_KEPT {
@@ -314,6 +326,8 @@ pub struct MarioStrikers {
     settings: Settings,
     http: reqwest::Client,
     cache: Mutex<Cache>,
+    /// The players' XP, which only its player is given ([`xp`]).
+    xp: Mutex<xp::Cache>,
     ladder: tokio::sync::Mutex<ladder::Kept>,
 }
 
@@ -430,15 +444,16 @@ impl Look {
 
 /// [`Look`] of the Discord account `discord_id`.
 pub fn look(discord_id: &str) -> Look {
-    let nothing = Look::nothing();
-    // A Discord account id is digits, which go into the site's paths.
-    if discord_id.is_empty() || !discord_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return nothing;
-    }
     match SITE.get() {
-        Some(site) => site.look(discord_id),
-        None => nothing,
+        Some(site) if is_discord_id(discord_id) => site.look(discord_id),
+        _ => Look::nothing(),
     }
+}
+
+/// Whether `id` can be a Discord account's: digits, which go into the site's
+/// paths.
+fn is_discord_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether the Discord account `discord_id` may play RANKED as far as the
@@ -515,6 +530,7 @@ impl MarioStrikers {
             settings,
             http,
             cache: Mutex::default(),
+            xp: Mutex::default(),
             ladder: tokio::sync::Mutex::default(),
         }
     }
@@ -549,7 +565,7 @@ impl MarioStrikers {
                 self.ladder().await;
             });
         }
-        if ask && cache.take_budget(now) {
+        if ask && cache.asks.take(now) {
             cache.make_room(now);
             let entry = cache
                 .players
@@ -594,7 +610,7 @@ impl MarioStrikers {
                             .players
                             .get(discord_id)
                             .is_some_and(|kept| kept.asking)
-                            || !cache.take_budget(now)
+                            || !cache.asks.take(now)
                         {
                             continue;
                         }
@@ -633,7 +649,7 @@ impl MarioStrikers {
             }
             Ok(Answer::NoProfile) => (None, None, false, Some(now), now + MISSING_FRESH),
             Err(Failure::Wait(wait)) => {
-                cache.paused_until = Some(now + wait);
+                cache.asks.paused_until = Some(now + wait);
                 (
                     kept.standing,
                     kept.elo,
@@ -710,11 +726,17 @@ impl MarioStrikers {
     }
 
     async fn log_in(&self, discord_id: String, token: AccessToken) {
+        let began = Instant::now();
         let result = self.post_player(&token).await;
+        if let Ok((_, answer)) = &result
+            && let Some(xp) = xp::of_player(answer)
+        {
+            self.keep_xp(&discord_id, xp, began);
+        }
         let now = Instant::now();
         let mut cache = self.cache.lock().unwrap();
         match result {
-            Ok(created) => {
+            Ok((created, _)) => {
                 info!(created, "mariostrikers.gg: a Discord player logged in");
                 cache.make_room(now);
                 let kept = cache
@@ -738,8 +760,8 @@ impl MarioStrikers {
     }
 
     /// The site's `POST /players` with `token`: whether it made the profile
-    /// now (`201`) or had it (`200`).
-    async fn post_player(&self, token: &AccessToken) -> Result<bool, String> {
+    /// now (`201`) or had it (`200`), and its answer.
+    async fn post_player(&self, token: &AccessToken) -> Result<(bool, Value), String> {
         #[derive(Serialize)]
         struct Login<'a> {
             discord_access_token: &'a str,
@@ -760,8 +782,11 @@ impl MarioStrikers {
             .await
             .map_err(|error| error.without_url().to_string())?;
         match response.status() {
-            StatusCode::CREATED => Ok(true),
-            StatusCode::OK => Ok(false),
+            // The login counts whatever the answer's body has.
+            status @ (StatusCode::CREATED | StatusCode::OK) => Ok((
+                status == StatusCode::CREATED,
+                response.json().await.unwrap_or_default(),
+            )),
             // Until the site registers our Discord application, the route
             // is unknown.
             StatusCode::NOT_FOUND => Err("our Discord application is not registered there".into()),
@@ -929,22 +954,22 @@ mod tests {
 
     #[test]
     fn the_budget_is_a_minute_s() {
-        let mut cache = Cache::default();
+        let mut asks = Budget::default();
         let now = Instant::now();
         for _ in 0..BUDGET {
-            assert!(cache.take_budget(now));
+            assert!(asks.take(now));
         }
-        assert!(!cache.take_budget(now + Duration::from_secs(59)));
-        assert!(cache.take_budget(now + Duration::from_secs(60)));
+        assert!(!asks.take(now + Duration::from_secs(59)));
+        assert!(asks.take(now + Duration::from_secs(60)));
     }
 
     #[test]
     fn a_pause_holds_every_ask() {
-        let mut cache = Cache::default();
+        let mut asks = Budget::default();
         let now = Instant::now();
-        cache.paused_until = Some(now + Duration::from_secs(30));
-        assert!(!cache.take_budget(now));
-        assert!(cache.take_budget(now + Duration::from_secs(30)));
+        asks.paused_until = Some(now + Duration::from_secs(30));
+        assert!(!asks.take(now));
+        assert!(asks.take(now + Duration::from_secs(30)));
     }
 
     /// Against the site itself, with `MARIOSTRIKERS_API_KEY` (and

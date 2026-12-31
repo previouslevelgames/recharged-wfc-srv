@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE mariostrikers_reports\n             SET home_xp = coalesce(home_xp, $2), away_xp = coalesce(away_xp, $3), xp_tries = $4,\n                 xp_next_at = now() + make_interval(secs => $5::float8)\n             WHERE online_match_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5533ea920852fde88c43da481f68984ac3792ee3303f91e93af18fb0c3923a35"
+}

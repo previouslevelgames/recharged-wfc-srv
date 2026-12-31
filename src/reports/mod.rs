@@ -45,6 +45,8 @@ use crate::{
     streams::{self, Holder, NoSeat, Refused, Seat, Sender, Streams, Watched},
 };
 use report::{Event, Report};
+#[cfg(test)]
+pub(crate) use store::record as record_report;
 pub(crate) use store::{back, join_split, keep_settled, left, settle_idle, sides};
 
 /// A report is a few hundred bytes.

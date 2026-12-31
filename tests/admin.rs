@@ -245,6 +245,7 @@ async fn only_an_owner_wipes_the_leaderboards_and_only_when_asked_twice(pool: Pg
     assert_eq!(status, 200);
     let data: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(data["content"]["launcher_message"].is_null(), "{body}");
+    assert!(data["content"]["texture_pack"].is_null(), "{body}");
     let message = serde_json::json!({ "markdown": "Hi", "tone": "info" });
     let (status, _) = owner
         .post_json("/admin/api/settings/launcher-message", Some(message))
@@ -761,6 +762,82 @@ async fn only_an_owner_runs_the_maintenance_now_and_the_maintenance_page_shows_i
     let tasks = run["tasks"].as_array().unwrap();
     assert!(tasks.iter().all(|task| task["error"].is_null()), "{run}");
     assert_eq!(tasks.last().unwrap()["task"], "vacuum", "{run}");
+}
+
+#[sqlx::test]
+async fn only_an_owner_sets_the_texture_pack_launchers_offer(pool: PgPool) {
+    const PACK: &str = "/admin/api/settings/texture-pack";
+    let (config, google) = fake_google().await;
+    let profiles = recharged_wfc_srv::profiles::Config::new(PUBLIC_URL, None, false).unwrap();
+    let app = recharged_wfc_srv::App::new(pool).router(Some(config), Some(profiles));
+    let mut launcher = Browser::new(app.clone());
+    let mut offered = async || {
+        let (status, headers, body) = launcher.get("/api/v1/texture-pack").await;
+        assert_eq!(status, 200);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["pack"].clone()
+    };
+    assert!(offered().await.is_null());
+    let pack = serde_json::json!({
+        "name": "HD textures",
+        "author": "Someone",
+        "link": "https://drive.google.com/file/d/1AbC_dEf-GhIjKl/view?usp=drive_link",
+        "file_name": "R4Q.zip",
+        "bytes": 576_091_163,
+        "sha256": "ab".repeat(32),
+    });
+
+    // An admin, not an owner, can't.
+    let mut admin = Browser::new(app.clone());
+    sign_in(&mut admin, &google, "second@example.com").await;
+    assert_eq!(admin.post_json(PACK, Some(pack.clone())).await.0, 403);
+    assert_eq!(admin.send_json(Request::delete(PACK), None).await.0, 403);
+
+    let mut owner = Browser::new(app);
+    sign_in(&mut owner, &google, "owner@example.com").await;
+    let (_, _, body) = owner.get("/admin/api/settings").await;
+    let data: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(data["content"]["texture_pack"].is_object(), "{body}");
+    assert!(
+        data["content"]["texture_pack"]["current"].is_null(),
+        "{body}"
+    );
+    assert_eq!(
+        owner.send_json(Request::delete(PACK), None).await.0,
+        404,
+        "none to remove"
+    );
+
+    let (status, state) = owner.post_json(PACK, Some(pack.clone())).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["current"]["posted_by"], "owner@example.com");
+    let first = offered().await;
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "id": state["current"]["id"],
+            "name": "HD textures",
+            "author": "Someone",
+            "file_name": "R4Q.zip",
+            "url": "https://drive.usercontent.google.com/download?id=1AbC_dEf-GhIjKl&export=download&confirm=t",
+            "page": "https://drive.google.com/file/d/1AbC_dEf-GhIjKl/view",
+            "bytes": 576_091_163,
+            "sha256": "ab".repeat(32),
+        }),
+        "and no owner's address"
+    );
+
+    // Refused, and the pack stays.
+    let mut unsafe_name = pack;
+    unsafe_name["file_name"] = "../R4Q.zip".into();
+    let (status, answer) = owner.post_json(PACK, Some(unsafe_name)).await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(offered().await, first);
+
+    let (status, state) = owner.send_json(Request::delete(PACK), None).await;
+    assert_eq!(status, 200, "{state}");
+    assert!(state["current"].is_null(), "{state}");
+    assert!(offered().await.is_null());
 }
 
 #[sqlx::test]
@@ -1353,6 +1430,8 @@ async fn a_diagnostics_token_reads_the_pages_but_changes_nothing(pool: PgPool) {
         ("PUT", "/admin/api/settings/mariostrikers-reports"),
         ("POST", "/admin/api/settings/launcher-message"),
         ("DELETE", "/admin/api/settings/launcher-message"),
+        ("POST", "/admin/api/settings/texture-pack"),
+        ("DELETE", "/admin/api/settings/texture-pack"),
         ("PUT", "/admin/api/streams/stop"),
         ("PUT", "/admin/api/streams/limits"),
         ("POST", "/admin/api/keys"),

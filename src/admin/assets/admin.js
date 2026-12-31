@@ -554,7 +554,7 @@ const SECTIONS = [
     group: 'Owners',
     name: 'Settings',
     icon: 'settings',
-    intro: "What the server tells and allows, at once and as easily turned back: the launcher's message, test sign-in and the reports to mariostrikers.gg.",
+    intro: "What the server tells and allows, at once and as easily turned back: the launcher's message and texture pack, test sign-in and the reports to mariostrikers.gg.",
     api: 'settings',
     render: renderSettings,
     owner: true,
@@ -5705,7 +5705,7 @@ function rushFields(ruleSets, current) {
   const note = h(
     'p',
     { class: 'editor-note' },
-    'The RANKED results mariostrikers.gg rates count, by the start of their match. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
+    'The RANKED results mariostrikers.gg rates count, by the start of their match; a forfeit is a loss, whatever the score was. The table goes by wins, then fewer losses; players level on both share their place until you mark who won their tiebreaker. Two Rushes never overlap. With a rule set of its own, RANKED plays by it while the Rush runs (the games switch within a minute), and only the matches played by it count; once the Rush began, its rule set keeps its rules until the Rush is final.',
   );
   return {
     nodes: [
@@ -5936,13 +5936,14 @@ function renderSettings(data) {
   if (!data.content) return [unreachable(data.error)];
   const settings = data.content;
   launcherMessage.load(settings.launcher_message);
+  texturePack.load(settings.texture_pack);
   const body = [
     testSignInCard(settings.test_sign_in),
     rankedBySkillCard(settings.ranked_by_skill),
     mariostrikersReportsCard(settings.mariostrikers_reports),
   ];
   if (Object.values(settings).every((setting) => setting == null)) {
-    body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles: it has no launcher message or switches.' }));
+    body.push(banner({ level: 'pending', title: 'Nothing to set', detail: 'This server runs without profiles: it has no launcher message, texture pack or switches.' }));
   }
   return body;
 }
@@ -6088,7 +6089,7 @@ function mariostrikersReportsCard(reports) {
     h(
       'div',
       { class: 'operation' },
-      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them: only matches that end while it is on. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
+      h('p', null, 'Sends the results of RANKED matches between two Discord players to mariostrikers.gg, which rates them and gives the players XP: only matches that end while it is on. A forfeit goes as a loss, whatever the score was. Sets (tournaments too), friend battles, disputed and abandoned matches and draws never go.'),
       warningNote('Every report the site keeps is real and counts in its ratings: switch it on on the public server only, never on a test server.'),
       h('p', null, `${count(reports.waiting)} waiting · ${count(reports.sent)} sent · ${count(reports.refused)} refused · ${count(reports.failed)} failed`),
       reports.latest.length ? h('div', { class: 'table-wrap' }, table(columns, reports.latest, '')) : null,
@@ -6270,6 +6271,123 @@ const launcherMessage = {
     }
     this.busy = false;
     this.show();
+  },
+};
+
+/** The HD texture pack the launcher's Extras page offers (docs/profiles.md,
+ * "Texture pack"). Like the launcher's message, its card stays out of the
+ * polled page. None on a server without profiles. */
+const texturePack = {
+  node: null,
+  current: null, // The pack launchers offer now, or null.
+  busy: false,
+
+  load(state) {
+    if (!state) {
+      if (this.node) this.node.remove();
+      this.node = null;
+      return;
+    }
+    if (!this.node) this.build();
+    this.current = state.current;
+    this.show();
+  },
+
+  build() {
+    const text = (attributes) => h('input', { type: 'text', required: true, autocomplete: 'off', spellcheck: 'false', ...attributes });
+    this.fields = {
+      name: text({ maxlength: '80', placeholder: 'HD texture pack' }),
+      author: text({ maxlength: '80' }),
+      link: text({ type: 'url', maxlength: '1000', placeholder: 'https://drive.google.com/file/d/…/view' }),
+      file_name: text({ maxlength: '80', value: 'R4Q.zip' }),
+      bytes: text({ type: 'number', min: '1', step: '1' }),
+      sha256: text({ minlength: '64', maxlength: '64', pattern: '[0-9A-Fa-f]{64}' }),
+    };
+    this.setButton = h('button', { class: 'button primary', type: 'submit' }, 'Offer it');
+    this.removeButton = h('button', { class: 'button danger', type: 'button', onclick: () => this.remove() }, 'Remove');
+    this.status = h('span', { class: 'editor-status', role: 'status' });
+    this.badge = h('span');
+    this.shown = h('div', { class: 'operation' });
+    const field = (label, control) => h('label', { class: 'editor-field' }, h('span', null, label), control);
+    const row = (...fields) => h('div', { class: 'editor-row' }, ...fields);
+    this.node = h(
+      'section',
+      { class: 'card' },
+      h('header', { class: 'card-head' }, h('h2', null, 'Texture pack'), this.badge),
+      this.shown,
+      h(
+        'form',
+        { class: 'editor message-editor', onsubmit: (event) => { event.preventDefault(); this.set(); } },
+        row(field('Name', this.fields.name), field('Made by', this.fields.author)),
+        field('Link (Google Drive sharing link, or the file\'s https address)', this.fields.link),
+        row(field('File name', this.fields.file_name), field('Size in bytes', this.fields.bytes)),
+        field('SHA-256 (sha256sum R4Q.zip)', this.fields.sha256),
+        h('div', { class: 'editor-actions' }, this.setButton, this.removeButton, this.status),
+      ),
+    );
+    document.getElementById('body').before(this.node);
+  },
+
+  /** The pack offered now, and the buttons that depend on it. */
+  show() {
+    const pack = this.current;
+    this.badge.replaceChildren(pack ? badge('accent', 'Offered') : badge(null, 'None'));
+    const about = h(
+      'p',
+      null,
+      "Recharged 1.2.12's launcher offers this pack on its Extras page and downloads it from its author's own link. This server keeps no copy. A file with another size or SHA-256 is refused, so enter the new ones when the author changes the file.",
+    );
+    if (pack) {
+      this.shown.replaceChildren(
+        about,
+        h('p', null, h('strong', null, pack.name), ` by ${pack.author} · ${pack.file_name} · ${bytes(pack.bytes)} · `, h('a', { href: pack.page, target: '_blank', rel: 'noreferrer' }, 'Open its page')),
+        h('pre', { class: 'message-text' }, pack.sha256),
+        h('p', { class: 'message-meta' }, `Set by ${pack.posted_by}, ${dateTime.format(new Date(pack.posted_at))}`),
+        h('div', { class: 'editor-actions' }, h('button', { class: 'button', type: 'button', onclick: () => this.edit() }, 'Copy to the form')),
+      );
+    } else {
+      this.shown.replaceChildren(about, h('p', { class: 'message-meta' }, 'No pack: launchers offer none.'));
+    }
+    this.setButton.disabled = this.busy;
+    this.removeButton.disabled = this.busy || !pack;
+  },
+
+  say(text, tone) {
+    this.status.textContent = text;
+    this.status.dataset.tone = tone || '';
+  },
+
+  /** The pack offered now into the form, to set a changed one. */
+  edit() {
+    if (!this.current) return;
+    for (const [name, input] of Object.entries(this.fields)) input.value = this.current[name];
+    this.fields.name.focus();
+  },
+
+  async change(method, form, done) {
+    this.busy = true;
+    this.say('');
+    this.show();
+    try {
+      const state = await send(method, '/admin/api/settings/texture-pack', form);
+      this.current = state.current;
+      this.say(done, 'good');
+    } catch (error) {
+      this.say(error.message, 'critical');
+    }
+    this.busy = false;
+    this.show();
+  },
+
+  set() {
+    const form = Object.fromEntries(Object.entries(this.fields).map(([name, input]) => [name, input.value]));
+    form.bytes = Number(form.bytes);
+    return this.change('POST', form, 'Set: launchers offer it from their next check.');
+  },
+
+  remove() {
+    if (!window.confirm('Remove the texture pack? Launchers then offer none.')) return undefined;
+    return this.change('DELETE', undefined, 'Removed.');
   },
 };
 

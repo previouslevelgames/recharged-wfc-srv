@@ -1,6 +1,6 @@
 //! Ranked Rushes in the database (docs/events.md, "Ranked Rush"): made,
 //! changed and called off by admins, their standings read from the RANKED
-//! results that count (the view `ranked_results`) of the matches that began
+//! results that count (the view `ranked_decided`) of the matches that began
 //! while they ran, made final once those matches are all over, and public
 //! once an admin publishes them. Players level on wins and losses share
 //! their place, until an admin says who won their tiebreaker.
@@ -9,7 +9,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 
-use crate::profiles::rules::Rules;
+use crate::{profiles::rules::Rules, switches};
 
 /// A Rush may be given a start this far in the past: the form's minute.
 const START_SLACK: Duration = Duration::minutes(1);
@@ -586,7 +586,9 @@ pub async fn standings(pool: &PgPool, rush: &Rush) -> Result<Vec<Place>, sqlx::E
 
 /// The standings of the RANKED results that count of the matches that
 /// began from `starts_at`, before `ends_at`; with `rules_key`, only those
-/// played by those rules.
+/// played by those rules. A Rush that began before every forfeit counted
+/// ([`switches::MARIOSTRIKERS_FORFEITS`]) keeps to its rule: a forfeit by a
+/// player who was level or ahead counts for nobody.
 async fn live(
     executor: impl sqlx::PgExecutor<'_>,
     starts_at: OffsetDateTime,
@@ -595,9 +597,12 @@ async fn live(
 ) -> Result<Vec<Place>, sqlx::Error> {
     let rows = sqlx::query!(
         r#"WITH results AS (
-               SELECT * FROM ranked_results r
+               SELECT * FROM ranked_decided r
                WHERE r.started_at >= $1 AND r.started_at < $2
                  AND ($3::bigint IS NULL OR r.rules = $3)
+                 AND (r.by_games
+                      OR $1 >= (SELECT since.changed_at FROM switches since
+                                WHERE since.name = $4 AND since.enabled))
            ), games AS (
                SELECT home_player AS player, winner = 'home' AS won, away_elo AS opponent_elo,
                       ended_at
@@ -616,6 +621,7 @@ async fn live(
         starts_at,
         ends_at,
         rules_key,
+        switches::MARIOSTRIKERS_FORFEITS,
     )
     .fetch_all(executor)
     .await?;
@@ -802,6 +808,21 @@ mod tests {
         }
     }
 
+    /// The last match [`won`], given up by its loser at these games won.
+    async fn given_up(pool: &PgPool, (home, away): (i32, i32)) {
+        sqlx::query!(
+            "UPDATE online_matches m SET home_wins = $1, away_wins = $2, forfeited_by = s.profile_id
+             FROM online_match_sides s
+             WHERE m.match_id = (SELECT max(match_id) FROM online_matches)
+               AND s.match_id = m.match_id AND s.side = 'away'",
+            home,
+            away,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     fn changes(name: &str, starts_in: i64, ends_in: i64) -> Changes {
         let now = OffsetDateTime::now_utc();
         Changes {
@@ -902,6 +923,43 @@ mod tests {
             table(&places),
             [(1, "P1", 1, 0, Some(1000.0)), (2, "P2", 0, 1, Some(1000.0))]
         );
+    }
+
+    #[sqlx::test]
+    async fn a_forfeit_is_a_loss_whatever_the_score_in_a_rush_begun_since_it_is(pool: PgPool) {
+        let p = players(&pool, 2).await;
+        let rush = rush(&pool, 60.0, 60.0).await;
+        // P2 gave up behind, level and ahead.
+        for (games, minutes) in [((1, 0), 50.0), ((1, 1), 40.0), ((0, 1), 30.0)] {
+            won(&pool, (p[0], p[1]), 1000, minutes).await;
+            given_up(&pool, games).await;
+        }
+        // Level by a game a desync broke off, and nobody gave up: no result.
+        won(&pool, (p[0], p[1]), 1000, 20.0).await;
+        given_up(&pool, (1, 1)).await;
+        sqlx::query!(
+            "UPDATE online_matches SET forfeited_by = NULL
+             WHERE match_id = (SELECT max(match_id) FROM online_matches)"
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // It ran as the update came: only the one behind counts to its end.
+        let elo = Some(1000.0);
+        let places = standings(&pool, &rush).await.unwrap();
+        assert_eq!(table(&places), [(1, "P1", 1, 0, elo), (2, "P2", 0, 1, elo)]);
+        // One begun since counts all three.
+        sqlx::query!(
+            "UPDATE switches SET changed_at = $1 WHERE name = $2",
+            rush.starts_at,
+            switches::MARIOSTRIKERS_FORFEITS,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let places = standings(&pool, &rush).await.unwrap();
+        assert_eq!(table(&places), [(1, "P1", 3, 0, elo), (2, "P2", 0, 3, elo)]);
     }
 
     #[sqlx::test]

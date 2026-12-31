@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE texture_packs SET removed_at = now(), removed_by = $1\n         WHERE id = (SELECT max(id) FROM texture_packs) AND removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3fb0ac036d198467352ff8e05b759ce119ea99b5badcca0520c8b414da6e93da"
+}

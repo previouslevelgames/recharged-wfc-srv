@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, body, home_xp, away_xp, xp_next_at FROM mariostrikers_reports\n         WHERE online_match_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "body",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "home_xp",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "home_xp"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "away_xp",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "away_xp"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "xp_next_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "mariostrikers_reports",
+            "name": "xp_next_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "448f911946126232f5e0f9af3b2290d84434255b103f8cc36a2b4367f60d1a2d"
+}

@@ -288,6 +288,9 @@ the rules of the European version (revision 2). Only Recharged 1.2 and later
 use sets and searches; Recharged 1.1, which has no such fallback, keeps its own
 version in the game's online matchmaking and never meets another version.
 
+Launchers and games from Recharged 1.2.12 on say their online version in a
+`Recharged-Online-Version` header, in every request (see "Versions").
+
 Errors are JSON, `{"error": "<what went wrong>"}`. Every response is
 `no-store`; the pages allow no scripts and no framing.
 
@@ -307,6 +310,21 @@ it; an older one never comes back. Every post has a new `id`, an edited
 message too, so a launcher that remembers the message a player closed shows
 an edited one again. `launcher_messages` keeps every post, with who posted
 and removed it; the launcher never gets those addresses.
+
+## Texture pack
+
+`GET /api/v1/texture-pack` (from 1.3.50) gives the launcher, without a
+session, the HD texture pack its Extras page offers to download: `{"pack":
+null}` when there is none, else `{"pack": {"id": 3, "name": "HD textures",
+"author": "...", "file_name": "R4Q.zip", "url": "https://...", "page":
+"https://...", "bytes": 576091163, "sha256": "..."}}`. Owners set it on the
+admin dashboard's **Settings** page ([install.md](install.md#admin-dashboard))
+with a Google Drive sharing link or a file's own https address. `url` is the
+file itself, `page` what a browser opens when the launcher can't get it. The
+launcher downloads the pack from there, never from this server, and keeps it
+only with this size and SHA-256: when the author changes the file, set the new
+ones. Only the newest pack is offered, until an owner removes it.
+`texture_packs` keeps every one, with who set and removed it.
 
 ## Players
 
@@ -410,7 +428,8 @@ they don't search) and asks again every 2 seconds while they search.
 
 A search asks only players of its player's shape (see "Parties"): nobody in
 a party of two, and a player with a local player 2 only another one, as one
-without only one without. Nobody in a party of two searches.
+without only one without. Nobody in a party of two searches. Nor does it ask
+players whose games can't meet the searcher's (see "Versions").
 
 ## Mii profiles
 
@@ -563,6 +582,38 @@ searching took anybody's challenge, and the others only their own friends'.
 When one of the two blocked the other, no challenge or rematch between them
 goes, and a search doesn't pair them; a tournament's sets are played all the
 same (see "Blocked players").
+
+### Versions
+
+Every release of Recharged has an online version, the word by which the
+game's online search tells apart games that can't play each other (`AP`: `RC`
+and a number, 0x52430002 in 1.2.7 to 1.2.11, 0x52430003 from 1.2.12 on). It
+changes when an update changes how a match plays. Two games of different words
+never find each other: both would search until somebody gives up.
+
+From 1.3.50, players whose Recharged have different words start no set
+together. A challenge, an accept, READY in a ready check, Ready to play!, a
+rematch and a co-op set are refused (409) when any two computers of the set
+differ: `{"error": "<a sentence for the player>", "code": "<code>", "older":
+"<name>", "newer": "<name>"}`, with the names of two players whose versions
+differ.
+
+| `code` | |
+|---|---|
+| `version_older` | The player who asks has an older version than another one of the set |
+| `version_newer` | The player who asks has a newer version than another one of the set |
+| `version_other` | Two others of the set have different versions |
+
+Declining, calling off and taking Ready to play! back always work. A search
+for a random opponent asks nobody of another version.
+
+Recharged says its word with every request: `Recharged-Online-Version: <AP>`
+from 1.2.12 on (its first test builds only in `Recharged-Ranked-Search`, see
+"RANKED queue"). The releases before say nothing: a launcher or game that
+hasn't for 15 seconds counts as 1.2.11 or older, which is another version than
+any newer word, and nobody can tell two such releases apart. Without anything
+known (a player whose Recharged just opened, or right after the server
+restarted) nothing is refused. The server keeps the words in memory only.
 
 ## Parties
 
@@ -929,7 +980,7 @@ again once it is a minute old. The standings live in memory: a restart asks
 again.
 `MARIOSTRIKERS_URL` points at another address of the site (a test server's).
 RANKED results go to the site too, once an owner switches them on
-([reports.md](reports.md#mariostrikersgg)).
+([reports.md](reports.md#mariostrikersgg)), and give the players [XP](#xp).
 
 ### Titles
 
@@ -981,6 +1032,60 @@ the site would not rate their RANKED results, so their game doesn't search
 (see "RANKED needs Discord"). `"country"` is that player's flag (see
 "Countries"), `null` without one, from 1.3.24: the game shows it beside the
 name on those rows.
+
+### XP
+
+RANKED matches give their players XP on mariostrikers.gg: the site works it
+out from the server's reports ([reports.md](reports.md#mariostrikersgg)) and
+keeps it, and the server passes on what it answers. **A player's XP is
+theirs alone.** No standing, player list, lobby or RANKED row has any; the
+one answer with it is `GET /api/v1/me/mariostrikers/xp` (with a session), from
+1.3.50, which gives the signed-in player their own:
+
+```json
+{"xp": {"level": 14, "max_level": 999, "xp_in_level": 150, "xp_for_level": 350,
+        "total_xp": 4700, "daily_bonus_available": false, "boosted_matches_left": 2,
+        "xp_day_ends_at": "2026-12-10T00:00:00Z"},
+ "match": null}
+```
+
+`xp` is the site's own XP object: `xp_in_level` of the `xp_for_level` the
+level takes (`null` at `max_level`), whether the next RANKED match gives the
+day's bonus and how many more give double, both until `xp_day_ends_at`. It
+is `null`, and then nothing about XP is shown, while the site has XP switched
+off for the player, without Discord or a profile there, and without
+`MARIOSTRIKERS_API_KEY`.
+
+After a RANKED match, `?match_id=` with the match's number, which the server's
+answer to its game's reports has ([reports.md](reports.md#the-report)), asks
+what it gave the player, as `match`:
+
+```json
+{"status": "awarded", "gained": 460,
+ "parts": {"match": 30, "goals": 100, "win": 50, "boost": 180, "reduction": 0, "daily_bonus": 100},
+ "reduced_by": [], "reason": null, "level_before": 49, "level_after": 50,
+ "title": {"code": "xp-level-50", "title": "WARMED UP", "title_style": "plain"},
+ "level": 50, "...": "the rest of xp, as it was after the match"}
+```
+
+`{"status": "pending"}` means that it is still to come, so ask again in a few
+seconds: the match is not over for both games yet, or the site has not
+answered. `awarded` gave `gained`, made up of `parts` (`reduced_by` names the
+rules that halved it), and `none` gave nothing, for the `reason` `forfeit`,
+`too_short` or `not_counted`. The player reached a new level when
+`level_after` is above `level_before`; `title` is there when the match
+unlocked one, which is then among their [titles](#titles). `match` is `null`
+without a `match_id`, and when nothing is to come: a match that was not
+RANKED or not theirs, one that does not go to the site or that it refused,
+and while XP is off for the player.
+
+The site is asked for a player's XP when their launcher or game asks and what
+the server keeps is older than 5 minutes or of an XP day that is over, at
+most 100 times a minute; one without XP is asked for again after an hour. A
+Discord sign-in's answer and each match's bring it too. While the site can't
+answer, the last XP stays until its day ends; without any, the answer is 503
+with the `code` `unavailable`. What a match gave is kept with its report;
+the rest lives in memory only.
 
 ## Friend codes
 

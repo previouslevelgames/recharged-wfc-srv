@@ -6,7 +6,8 @@
 //! without an answer, and it asks another player, until the search stops or
 //! a challenge is accepted. It pairs only players of one shape
 //! (docs/profiles.md, "Parties"): nobody in a party of two, and a player
-//! with a local player 2 only with another one.
+//! with a local player 2 only with another one. Nor does it pair players
+//! whose games can't meet (docs/profiles.md, "Versions").
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -14,6 +15,7 @@ use sqlx::PgPool;
 use super::{
     matches::{self, HEARTBEAT_TIMEOUT_SECS},
     rules::{RuleSet, Rules},
+    versions::Versions,
 };
 
 /// Who plays in a party (docs/profiles.md, "Parties"), as the parties have it
@@ -43,7 +45,7 @@ pub struct Search {
 /// already. The search asks its first player at once when it can.
 /// `busy`: the WFC profiles in the game's own online matchmaking or match
 /// now (GPCM's DWC status), whose players are not asked; `shapes`: who plays
-/// in a party.
+/// in a party; `versions`: whose games can meet.
 pub async fn start(
     pool: &PgPool,
     player_id: i64,
@@ -51,6 +53,7 @@ pub async fn start(
     game: &str,
     busy: &[i32],
     shapes: &Shapes,
+    versions: &Versions,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "INSERT INTO searches (player_id, rule_set, rules, rules_hash, game)
@@ -66,7 +69,7 @@ pub async fn start(
     )
     .execute(pool)
     .await?;
-    advance(pool, busy, shapes).await?;
+    advance(pool, busy, shapes, versions).await?;
     Ok(())
 }
 
@@ -122,11 +125,13 @@ pub async fn get(pool: &PgPool, player_id: i64) -> Result<Option<Search>, sqlx::
 /// Nobody busy is asked: in a match or a set, or with a WFC profile in
 /// `busy` (the game's own online matchmaking or match). Of `shapes`, nobody
 /// in a party of two searches or is asked, and a player with a local player
-/// 2 asks only another one, as one without asks only one without.
+/// 2 asks only another one, as one without asks only one without. By
+/// `versions`, nobody is asked whose game the searcher's can't meet.
 pub async fn advance(
     pool: &PgPool,
     busy: &[i32],
     shapes: &Shapes,
+    versions: &Versions,
 ) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query!(
         "DELETE FROM searches USING matches
@@ -163,6 +168,8 @@ pub async fn advance(
             continue;
         };
         let guest = shapes.guests.contains(&search.player_id);
+        let mut others = versions.apart_from(search.player_id);
+        others.extend_from_slice(&search.asked);
         // Someone free, open to challenges or searching, of any version of
         // the game: Recharged plays a match between two by the European one's
         // rules.
@@ -189,7 +196,7 @@ pub async fn advance(
                AND (players.player_id = ANY($6)) = $7
              ORDER BY random() LIMIT 1",
             search.player_id,
-            &search.asked,
+            &others,
             f64::from(HEARTBEAT_TIMEOUT_SECS),
             busy,
             &shapes.paired,

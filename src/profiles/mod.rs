@@ -11,7 +11,8 @@
 //! the launcher sends its session as a bearer token. It also sends the Miis
 //! of the player's WFC profiles, which show the player ([`mii_data`]), and
 //! reads the player's record in the online series ([`stats`]). Its Play page
-//! shows the message owners post ([`crate::launcher_message`]).
+//! shows the message owners post ([`crate::launcher_message`]) and offers the
+//! texture pack they set ([`crate::texture_pack`]).
 //!
 //! Signed in, a player challenges another to a test match ([`matches`]) by
 //! a rule set the server's admins keep ([`rules`]). The port proves which
@@ -50,6 +51,7 @@ mod social;
 mod stadiums;
 mod stats;
 pub(crate) mod tournaments;
+mod versions;
 
 use std::{
     sync::Arc,
@@ -134,6 +136,8 @@ struct ProfilesState {
     ranked_tickets: ranked_ticket::TicketKey,
     /// The parties of two and local players 2, in memory.
     parties: Arc<parties::Parties>,
+    /// The online version each player's Recharged plays, in memory.
+    versions: Arc<versions::Versions>,
     /// The Discord channel that hears when someone waits in the RANKED queue.
     queue_posts: queue_posts::QueuePosts,
     /// Until then no set ends because a player was not heard from: nobody was
@@ -169,11 +173,12 @@ pub(crate) fn router(
         countries,
         config,
         Arc::default(),
+        Arc::default(),
         unheard_until,
     )
 }
 
-/// [`router`] with `parties`, which the tests keep a hand on.
+/// [`router`] with `parties` and `versions`, which the tests keep a hand on.
 #[allow(clippy::too_many_arguments)]
 fn router_with(
     pool: PgPool,
@@ -183,6 +188,7 @@ fn router_with(
     countries: Arc<countries::Countries>,
     config: Config,
     parties: Arc<parties::Parties>,
+    versions: Arc<versions::Versions>,
     unheard_until: Option<Instant>,
 ) -> Router {
     let http = reqwest::Client::builder()
@@ -216,12 +222,14 @@ fn router_with(
         page,
         ranked_tickets,
         parties,
+        versions,
         queue_posts,
         unheard_until,
     });
     let mut router = Router::new()
         .route("/api/v1/server", get(server))
         .route("/api/v1/message", get(launcher_message))
+        .route("/api/v1/texture-pack", get(texture_pack))
         .route("/api/v1/sign-in", post(start_sign_in))
         .route("/api/v1/sign-in/test", post(api_test_sign_in))
         .route("/api/v1/sign-in/mii", post(mii_sign_in::sign_in_mii))
@@ -246,6 +254,7 @@ fn router_with(
             "/api/v1/me/mariostrikers/title",
             put(pick_mariostrikers_title),
         )
+        .route("/api/v1/me/mariostrikers/xp", get(mariostrikers_xp))
         .route("/api/v1/me/name", put(names::rename))
         .route("/api/v1/me/discord", delete(unlink_discord))
         .route("/api/v1/names", get(names::free))
@@ -430,6 +439,7 @@ impl ProfilesState {
         )
         .await
         .map_err(database_error)?;
+        self.versions.heard(player_id, headers);
         players::player(&self.pool, player_id)
             .await
             .map_err(database_error)?
@@ -732,6 +742,15 @@ async fn launcher_message(State(state): State<Arc<ProfilesState>>) -> Response {
     }
 }
 
+/// The HD texture pack for the launcher's Extras page, without a session:
+/// `{"pack": null}` when none is offered.
+async fn texture_pack(State(state): State<Arc<ProfilesState>>) -> Response {
+    match crate::texture_pack::current(&state.pool).await {
+        Ok(posted) => Json(json!({ "pack": posted.map(|posted| posted.pack) })).into_response(),
+        Err(error) => database_error(error),
+    }
+}
+
 /// A new sign-in: the page for the browser and the code it shows. With a
 /// Mii player's session it links Discord to that player.
 async fn start_sign_in(State(state): State<Arc<ProfilesState>>, headers: HeaderMap) -> Response {
@@ -993,6 +1012,50 @@ async fn mariostrikers_titles(
     match mariostrikers::titles(&discord_id).await {
         Ok(titles) => Json(titles).into_response(),
         Err(error) => title_refusal(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct XpAsked {
+    /// A RANKED match's number, from the answer to its game's report.
+    match_id: Option<i64>,
+}
+
+/// The signed-in player's XP on mariostrikers.gg, and what a match of theirs
+/// gave them (docs/profiles.md, "XP"). A player's XP is private: it is in no
+/// answer but this one, which only that player gets.
+async fn mariostrikers_xp(
+    State(state): State<Arc<ProfilesState>>,
+    headers: HeaderMap,
+    Query(asked): Query<XpAsked>,
+) -> Response {
+    let player = match state.signed_in(&headers).await {
+        Ok(player) => player,
+        Err(response) => return response,
+    };
+    let discord_id = match players::discord_id(&state.pool, player.id).await {
+        Ok(Some(discord_id)) => discord_id,
+        // Only Discord players earn XP.
+        Ok(None) => return Json(json!({ "xp": null, "match": null })).into_response(),
+        Err(error) => return database_error(error),
+    };
+    let of_match = match asked.match_id {
+        Some(match_id) => {
+            mariostrikers::xp_of_match(&state.pool, player.id, &discord_id, match_id).await
+        }
+        None => Ok(None),
+    };
+    let of_match = match of_match {
+        Ok(of_match) => of_match,
+        Err(error) => return database_error(error),
+    };
+    match mariostrikers::xp(&discord_id).await {
+        Ok(xp) => Json(json!({ "xp": xp, "match": of_match })).into_response(),
+        Err(mariostrikers::Unavailable) => coded_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "mariostrikers.gg can't answer now",
+        ),
     }
 }
 

@@ -879,36 +879,49 @@ is worked out again.
 
 With `MARIOSTRIKERS_API_KEY` ([profiles.md](profiles.md#mariostrikersgg)),
 the server sends RANKED results to mariostrikers.gg, which rates MSC 1v1 there
-(its Recharged API, `POST /matches`). Every report the site keeps is real, so
+and gives the players [XP](profiles.md#xp) for them (its Recharged API,
+`POST /matches`). Every report the site keeps is real, so
 nothing goes until an owner switches the reports on, on `/admin`'s
 Settings page, and then only matches that ended since; switched off and on
 again, the matches between are never sent.
 
 A match goes when it is a RANKED match (`mode` `ranked`), `finished` with a
-winner who won more games than the other side, both its sides reported by
-games whose WFC profiles play for two different Discord players, both said
-the same `rules` (Recharged 1.2: its RANKED plays by the server's official
-rules, or says the game's own), and no set of those two was playing then (a
-set's games, a tournament's too, meet in RANKED as well: see
-[profiles.md](profiles.md#sets)). Disputed and abandoned matches, draws,
-friend battles, matches against a game without Discord (or a retail one),
-RANKED matches of older Recharged (no `rules`) and a forfeit whose winner won
-no more games do not go; the database's view `ranked_results` has the
-matches that do. It goes as soon as both games sent their end, else
-2 minutes after its end, as a late report may still change it, and within 29
-days:
+winner, both its sides reported by games whose WFC profiles play for two
+different Discord players, both said the same `rules` (Recharged 1.2: its
+RANKED plays by the server's official rules, or says the game's own), and no
+set of those two was playing then (a set's games, a tournament's too, meet in
+RANKED as well: see [profiles.md](profiles.md#sets)). Disputed and abandoned
+matches, draws, friend battles, matches against a game without Discord (or a
+retail one) and RANKED matches of older Recharged (no `rules`) do not go; the
+database's view `ranked_decided` has the matches that do. A
+[forfeit](#forfeit) goes as a loss, whatever the score was: from 1.3.50 also
+when its player was level or ahead, of the matches that ended since the
+server's update to it (the switch `mariostrikers_forfeits`, which the update
+sets). A match goes as soon as both games sent their end, else 2 minutes after
+its end, as a late report may still change it, and within 29 days:
 
 ```json
 {"match_id": "wfc-2026-11-27-000123", "played_at": "2026-11-27T18:04:11Z",
- "player1": {"discord_id": "195905866527014912", "score": 2},
- "player2": {"discord_id": "329703291980087296", "score": 1}}
+ "player1": {"discord_id": "195905866527014912", "score": 1, "goals": 10},
+ "player2": {"discord_id": "329703291980087296", "score": 0, "goals": 7},
+ "duration_seconds": 312, "ruleset": "ranked-0"}
 ```
 
-`match_id` is `wfc-`, the day the match started (UTC) and its number here;
-`played_at` its end; `player1` the home side's player, `player2` the away
-side's, each with the games they won. When a report finishes a RANKED match,
+| Field | |
+|---|---|
+| `match_id` | `wfc-`, the day the match started (UTC) and its number here |
+| `played_at` | its end |
+| `player1`, `player2` | the home side's player and the away side's |
+| `score` | the games they won. After a forfeit the winner has those that win the series and the other the ones they won before: 1 and 0 of a single game |
+| `goals` | theirs in all the games, from 1.3.50. After a forfeit those at that moment, so the winner may have fewer; when the game it broke off was in neither game's report, as told last ([Live score](#live-score)). Neither player has them when the games saw one differently, or none was told |
+| `forfeit` | `player1` or `player2`, whose forfeit decided it; left out for a match played to its end. From 1.3.50 |
+| `duration_seconds` | from the first game's start report, which is its kick-off, to its end, 7200 at most; left out when no start came. From 1.3.50. Not by the games' own `seconds`: RANKED has no clock, and they are 0 |
+| `ruleset` | `ranked-` and the `rules` both games said: 0 is the game's own, and other official rules have another number. From 1.3.50 |
+
+When a report finishes a RANKED match,
 and once a minute, the server makes a row of `mariostrikers_reports` for each
-match due, and sends the rows waiting (50 a minute at most). The site answers a report it has with the one it keeps, so sending
+match due, and sends the rows waiting (50 a minute at most). The site answers
+a report it has with the one it keeps, so sending
 one again changes nothing. A row is `sent` once the site keeps it, with its
 status there (`pending` until it is rated); `refused` when the site said no
 (`error` has its code and message, e.g. `409 MATCH_ID_CONFLICT`); after a
@@ -919,6 +932,13 @@ to wait (`429`) holds them for as long as it says. Once the site keeps a
 report, the two players' standings are asked again 5, 15 and 45 seconds
 later, within the 100 a minute (see profiles.md, "mariostrikers.gg"), so
 their new ELO shows without waiting for the 5 minutes.
+
+The site's answer also has what the match gave each player in
+[XP](profiles.md#xp). The row keeps each side's (`home_xp`, `away_xp`) for
+that side's player, who alone gets it. When the site does not know it yet,
+the server asks for the match again (`GET /matches/{match_id}`) after 1, 2,
+4, 8, 16 and 32 minutes (`xp_next_at`, `xp_tries`), then no more; also while
+the reports are switched off.
 
 ### ELO at the start
 
@@ -946,7 +966,7 @@ opponents its players met by it ([events.md](events.md#ranked-rush)).
 | `replays` | the games whose replay the server asked for: the sides' places, and the copy kept, its file, size, SHA-256 and steps |
 | `stream_seats` | the streams' limits an owner set last ([Streams](#streams)) |
 | `stream_samples` | what the streams sent, a row a minute and server, 30 days ([Streams](#streams)) |
-| `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there and the tries ([mariostrikers.gg](#mariostrikersgg)) |
+| `mariostrikers_reports` | the RANKED matches sent to mariostrikers.gg: the report, its state there, the tries and the XP the match gave each side ([mariostrikers.gg](#mariostrikersgg)) |
 
 These matches are not the profiles' test matches ([profiles.md](profiles.md#matches)),
 which two players who signed in from the launcher arrange and report
