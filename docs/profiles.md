@@ -316,8 +316,10 @@ and removed it; the launcher never gets those addresses.
 `GET /api/v1/texture-pack` (from 1.3.50) gives the launcher, without a
 session, the HD texture pack its Extras page offers to download: `{"pack":
 null}` when there is none, else `{"pack": {"id": 3, "name": "HD textures",
-"author": "...", "file_name": "R4Q.zip", "url": "https://...", "page":
-"https://...", "bytes": 576091163, "sha256": "..."}}`. Owners set it on the
+"author": "...", "author_page": "https://...", "file_name": "R4Q.zip", "url":
+"https://...", "page": "https://...", "bytes": 576091163, "sha256": "..."}}`.
+`author_page` (from 1.3.51), the author's channel or website, is null when none
+is set; the launcher opens it from the author's name. Owners set it on the
 admin dashboard's **Settings** page ([install.md](install.md#admin-dashboard))
 with a Google Drive sharing link or a file's own https address. `url` is the
 file itself, `page` what a browser opens when the launcher can't get it. The
@@ -1299,7 +1301,7 @@ session, lists the rule sets: `{"rule_sets": [{"id", "name", "rules", "hash",
 | `time` | A game's length in seconds, 60 to 900 in steps of 30 |
 | `goals` | The goals that end a game, 1 to 10 |
 | `games` | Games in the series: 1, 3, 5 or 7 |
-| `stadium` | `random` (the host picks, as in the game) or one stadium: `battle_dome`, `bowser_stadium`, `crater_field`, `crystal_canyon`, `the_dump`, `galactic_stadium`, `konga_coliseum`, `lava_pit`, `pipeline_central`, `storm_ship`, `the_palace`, `thunder_island`, `the_underground`, `the_vice`, `the_wastelands`, `sand_tomb` |
+| `stadium` | `random` (the host picks, as in the game) or one stadium: `battle_dome`, `bowser_stadium`, `crater_field`, `crystal_canyon`, `the_dump`, `galactic_stadium`, `konga_coliseum`, `lava_pit`, `pipeline_central`, `storm_ship`, `the_palace`, `thunder_island`, `the_underground`, `the_vice`, `the_wastelands`, `sand_tomb`, `the_classroom` (from 1.3.51) |
 | `stadium_cheat` | The game's stadium cheat: `none`, `secure_stadiums`, `power_shortage`, `high_voltage`, `field_tilt`, `always_white_ball`; `none` when left out |
 | `player_cheat` | `none`, `devastating_hits`, `safe_megastrike`, `always_sidekick_skillshot`, `classic_mode`; `none` when left out |
 | `powerup_cheat` | `none`, `explosives`, `freezing`, `shells`, `giant`, `accelerator`, `peelin_out`, `seek_and_destroy`, `bombs_away`, `super_captains`, `infinite`, `no_power_ups`; `none` when left out |

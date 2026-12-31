@@ -781,6 +781,7 @@ async fn only_an_owner_sets_the_texture_pack_launchers_offer(pool: PgPool) {
     let pack = serde_json::json!({
         "name": "HD textures",
         "author": "Someone",
+        "author_page": "https://www.youtube.com/@someone",
         "link": "https://drive.google.com/file/d/1AbC_dEf-GhIjKl/view?usp=drive_link",
         "file_name": "R4Q.zip",
         "bytes": 576_091_163,
@@ -818,6 +819,7 @@ async fn only_an_owner_sets_the_texture_pack_launchers_offer(pool: PgPool) {
             "id": state["current"]["id"],
             "name": "HD textures",
             "author": "Someone",
+            "author_page": "https://www.youtube.com/@someone",
             "file_name": "R4Q.zip",
             "url": "https://drive.usercontent.google.com/download?id=1AbC_dEf-GhIjKl&export=download&confirm=t",
             "page": "https://drive.google.com/file/d/1AbC_dEf-GhIjKl/view",
@@ -828,6 +830,11 @@ async fn only_an_owner_sets_the_texture_pack_launchers_offer(pool: PgPool) {
     );
 
     // Refused, and the pack stays.
+    let mut unsafe_page = pack.clone();
+    unsafe_page["author_page"] = "javascript:alert(1)".into();
+    let (status, answer) = owner.post_json(PACK, Some(unsafe_page)).await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(offered().await, first);
     let mut unsafe_name = pack;
     unsafe_name["file_name"] = "../R4Q.zip".into();
     let (status, answer) = owner.post_json(PACK, Some(unsafe_name)).await;

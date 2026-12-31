@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, author, link, file_name, bytes, sha256, posted_by, posted_at\n         FROM texture_packs\n         WHERE id = (SELECT max(id) FROM texture_packs) AND removed_at IS NULL",
+  "query": "SELECT id, name, author, author_page, link, file_name, bytes, sha256, posted_by, posted_at\n         FROM texture_packs\n         WHERE id = (SELECT max(id) FROM texture_packs) AND removed_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "author_page",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "texture_packs",
+            "name": "author_page"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "link",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "file_name",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "bytes",
         "type_info": "Int8",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "sha256",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "posted_by",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "posted_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -110,6 +121,7 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -118,5 +130,5 @@
       false
     ]
   },
-  "hash": "f3bd2b33a2cbb499c57ef800313594e60d122636df19d0ee54baa7e1bb4dbee2"
+  "hash": "72793cbc41fb0e3586d09b051722b40149e66bad3568678271973dee221b47ec"
 }

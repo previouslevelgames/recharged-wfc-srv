@@ -514,11 +514,10 @@ fn name(names: &[&'static str], id: i32) -> &'static str {
         .unwrap_or("unknown")
 }
 
-/// The stadium by `eStadiumID`: the server's stadiums, then the two the
+/// The stadium by `eStadiumID`: the server's stadiums, then the one the
 /// rules do not offer.
 fn stadium(id: i32) -> &'static str {
     match id {
-        16 => "tutorial_field",
         17 => "low_poly_stadium",
         id => name(&STADIUMS, id),
     }
@@ -1307,7 +1306,7 @@ pub(crate) mod tests {
         assert_eq!(name(&SIDEKICKS, -1), "unknown");
         assert_eq!(stadium(10), "the_palace");
         assert_eq!(stadium(15), "sand_tomb");
-        assert_eq!(stadium(16), "tutorial_field");
+        assert_eq!(stadium(16), "the_classroom");
         assert_eq!(stadium(18), "unknown");
     }
 }
