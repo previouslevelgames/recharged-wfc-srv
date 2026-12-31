@@ -25,10 +25,10 @@ pub const TWEAKS: [&str; 5] = [
 ];
 /// The game's skill levels (`GameplaySettings::eSkillLevel`).
 pub const SKILLS: [&str; 5] = ["training", "rookie", "professional", "superstar", "legend"];
-/// The stadiums a match can be played in (`eStadiumID` without the tutorial
-/// field and the low-poly one), or `random`: the host picks one, as in the
-/// game.
-pub const STADIUMS: [&str; 16] = [
+/// The stadiums a match can be played in (`eStadiumID` without the low-poly
+/// one; the Classroom is the game's tutorial field), or `random`: the host
+/// picks one, as in the game.
+pub const STADIUMS: [&str; 17] = [
     "battle_dome",
     "bowser_stadium",
     "crater_field",
@@ -45,6 +45,7 @@ pub const STADIUMS: [&str; 16] = [
     "the_vice",
     "the_wastelands",
     "sand_tomb",
+    "the_classroom",
 ];
 /// Games in a series.
 pub const SERIES: [u8; 4] = [1, 3, 5, 7];
@@ -441,7 +442,7 @@ mod tests {
             ("time", |rules| rules.time = 185),
             ("goals", |rules| rules.goals = 0),
             ("games", |rules| rules.games = 2),
-            ("stadium", |rules| rules.stadium = "tutorial_field".into()),
+            ("stadium", |rules| rules.stadium = "low_poly_stadium".into()),
             ("stadium_cheat", |rules| rules.stadium_cheat = "tilt".into()),
             ("player_cheat", |rules| {
                 rules.player_cheat = "glass_jaw".into()

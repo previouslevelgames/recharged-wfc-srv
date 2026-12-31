@@ -226,6 +226,7 @@ const STADIUM_NAMES = {
   the_vice: 'The Vice',
   the_wastelands: 'The Wastelands',
   sand_tomb: 'Sand Tomb',
+  the_classroom: 'The Classroom',
   unknown: 'Unknown',
 };
 // The captains and sidekicks a match report names (src/reports/report.rs).

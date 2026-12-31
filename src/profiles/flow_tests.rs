@@ -2238,7 +2238,7 @@ async fn both_players_stadium_preferences_draw_a_ranked_stadium(pool: PgPool) {
     for bad in [
         json!({"liked": ["the_vice", "lava_pit", "the_dump", "the_palace"], "disliked": []}),
         json!({"liked": ["the_vice"], "disliked": ["the_vice"]}),
-        json!({"liked": [], "disliked": ["the_classroom"]}),
+        json!({"liked": [], "disliked": ["low_poly_stadium"]}),
     ] {
         let (status, body) = world.send("PUT", path, &mario, bad).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

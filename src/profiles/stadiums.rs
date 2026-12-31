@@ -72,7 +72,7 @@ fn drawn(one: &Preferences, other: &Preferences, mut at: u32) -> &'static str {
 }
 
 /// A stadium for a match between two players. (Three dislikes each leave at
-/// least ten stadiums.)
+/// least eleven stadiums.)
 fn draw(one: &Preferences, other: &Preferences) -> &'static str {
     let all = STADIUMS
         .iter()
@@ -233,6 +233,7 @@ mod tests {
         let three = ["the_vice", "the_dump", "lava_pit"];
         let others = ["storm_ship", "sand_tomb", "crater_field"];
         assert!(chosen(&three, &others).check().is_ok());
+        assert!(chosen(&["the_classroom"], &[]).check().is_ok());
         let four = ["the_vice", "the_dump", "lava_pit", "the_palace"];
         for bad in [
             chosen(&four, &[]),
@@ -240,7 +241,7 @@ mod tests {
             chosen(&["the_vice", "the_vice"], &[]),
             chosen(&["the_vice"], &["the_vice"]),
             // Not in RANKED.
-            chosen(&["the_classroom"], &[]),
+            chosen(&["low_poly_stadium"], &[]),
             chosen(&["random"], &[]),
         ] {
             assert!(bad.check().is_err(), "{bad:?}");
