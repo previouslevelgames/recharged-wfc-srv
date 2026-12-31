@@ -22,6 +22,9 @@ pub const MAX_BYTES: i64 = 4 << 30;
 pub struct Form {
     pub name: String,
     pub author: String,
+    /// The author's own page; empty for none.
+    #[serde(default)]
+    pub author_page: String,
     pub link: String,
     pub file_name: String,
     pub bytes: i64,
@@ -34,6 +37,8 @@ pub struct Pack {
     pub id: i64,
     pub name: String,
     pub author: String,
+    /// Where the author's name leads: their channel or website.
+    pub author_page: Option<String>,
     pub file_name: String,
     /// The file itself.
     pub url: String,
@@ -61,6 +66,7 @@ pub struct Posted {
 pub enum Refusal {
     /// This field is empty or longer than [`MAX_TEXT`].
     Text(&'static str),
+    AuthorPage,
     Link,
     FileName,
     Size,
@@ -71,6 +77,7 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Self::Text(field) => format!("the {field} has 1 to {MAX_TEXT} characters"),
+            Self::AuthorPage => "the author's page must be an https address, or empty".to_owned(),
             Self::Link => {
                 "the link must be a Google Drive file's sharing link or a file's https address"
                     .to_owned()
@@ -91,18 +98,22 @@ struct Addresses {
     page: String,
 }
 
-/// Google Drive's sharing link shows a page; its file is at another address,
-/// which `confirm` lets a large one ("can't scan for viruses") through. Any
-/// other https link is the file's own.
-fn addresses(link: &str) -> Option<Addresses> {
+/// An https address without a user name or password in it.
+fn https(link: &str) -> Option<Url> {
     if link.chars().count() > MAX_LINK {
         return None;
     }
     let url = Url::parse(link).ok()?;
+    let plain = url.scheme() == "https" && url.username().is_empty() && url.password().is_none();
+    (plain && url.host_str().is_some()).then_some(url)
+}
+
+/// Google Drive's sharing link shows a page; its file is at another address,
+/// which `confirm` lets a large one ("can't scan for viruses") through. Any
+/// other https link is the file's own.
+fn addresses(link: &str) -> Option<Addresses> {
+    let url = https(link)?;
     let host = url.host_str()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return None;
-    }
     if !matches!(
         host,
         "drive.google.com" | "docs.google.com" | "drive.usercontent.google.com"
@@ -170,6 +181,10 @@ fn check(form: &Form) -> Result<Form, Refusal> {
     let checked = Form {
         name: text(&form.name, "name")?,
         author: text(&form.author, "author")?,
+        author_page: match form.author_page.trim() {
+            "" => String::new(),
+            page => https(page).ok_or(Refusal::AuthorPage)?.to_string(),
+        },
         link: form.link.trim().to_owned(),
         file_name: form.file_name.trim().to_owned(),
         bytes: form.bytes,
@@ -194,6 +209,7 @@ struct Row {
     id: i64,
     name: String,
     author: String,
+    author_page: Option<String>,
     link: String,
     file_name: String,
     bytes: i64,
@@ -211,6 +227,7 @@ impl Row {
                 id: self.id,
                 name: self.name,
                 author: self.author,
+                author_page: self.author_page,
                 file_name: self.file_name,
                 url,
                 page,
@@ -228,7 +245,7 @@ impl Row {
 pub async fn current(pool: &PgPool) -> Result<Option<Posted>, sqlx::Error> {
     let row = sqlx::query_as!(
         Row,
-        "SELECT id, name, author, link, file_name, bytes, sha256, posted_by, posted_at
+        "SELECT id, name, author, author_page, link, file_name, bytes, sha256, posted_by, posted_at
          FROM texture_packs
          WHERE id = (SELECT max(id) FROM texture_packs) AND removed_at IS NULL"
     )
@@ -248,10 +265,11 @@ pub async fn post(
         Err(refusal) => return Ok(Err(refusal)),
     };
     sqlx::query!(
-        "INSERT INTO texture_packs (name, author, link, file_name, bytes, sha256, posted_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO texture_packs (name, author, author_page, link, file_name, bytes, sha256, posted_by)
+         VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8)",
         form.name,
         form.author,
+        form.author_page,
         form.link,
         form.file_name,
         form.bytes,
@@ -287,6 +305,7 @@ mod tests {
         Form {
             name: " HD textures ".into(),
             author: "Someone".into(),
+            author_page: " https://www.youtube.com/@someone ".into(),
             link: DRIVE.into(),
             file_name: "R4Q.zip".into(),
             bytes: 576_091_163,
@@ -372,13 +391,22 @@ mod tests {
         assert_eq!(first.pack.name, "HD textures", "trimmed");
         assert_eq!(first.pack.sha256, "ab".repeat(32), "in small letters");
         assert_eq!(first.link, DRIVE);
+        assert_eq!(
+            first.pack.author_page.as_deref(),
+            Some("https://www.youtube.com/@someone")
+        );
         assert_eq!(first.posted_by, OWNER);
 
-        let newer = Form { bytes: 7, ..form() };
+        let newer = Form {
+            bytes: 7,
+            author_page: " ".into(),
+            ..form()
+        };
         post(&pool, &newer, OWNER).await.unwrap().unwrap();
         let second = current(&pool).await.unwrap().unwrap();
         assert!(second.pack.id > first.pack.id);
         assert_eq!(second.pack.bytes, 7);
+        assert_eq!(second.pack.author_page, None, "none given");
 
         // Removed: the older one doesn't come back.
         assert!(remove(&pool, OWNER).await.unwrap());
@@ -396,6 +424,18 @@ mod tests {
             ..form()
         };
         assert_eq!(refused(blank).await, Some(Refusal::Text("author")));
+        for page in [
+            "youtube.com/@someone",
+            "http://example.org",
+            "javascript:alert(1)",
+            "https://user:secret@example.org",
+        ] {
+            let form = Form {
+                author_page: page.into(),
+                ..form()
+            };
+            assert_eq!(refused(form).await, Some(Refusal::AuthorPage), "{page}");
+        }
         let link = Form {
             link: "http://example.org/R4Q.zip".into(),
             ..form()

@@ -316,8 +316,10 @@ and removed it; the launcher never gets those addresses.
 `GET /api/v1/texture-pack` (from 1.3.50) gives the launcher, without a
 session, the HD texture pack its Extras page offers to download: `{"pack":
 null}` when there is none, else `{"pack": {"id": 3, "name": "HD textures",
-"author": "...", "file_name": "R4Q.zip", "url": "https://...", "page":
-"https://...", "bytes": 576091163, "sha256": "..."}}`. Owners set it on the
+"author": "...", "author_page": "https://...", "file_name": "R4Q.zip", "url":
+"https://...", "page": "https://...", "bytes": 576091163, "sha256": "..."}}`.
+`author_page` (from 1.3.51), the author's channel or website, is null when none
+is set; the launcher opens it from the author's name. Owners set it on the
 admin dashboard's **Settings** page ([install.md](install.md#admin-dashboard))
 with a Google Drive sharing link or a file's own https address. `url` is the
 file itself, `page` what a browser opens when the launcher can't get it. The

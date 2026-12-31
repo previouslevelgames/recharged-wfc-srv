@@ -6299,6 +6299,7 @@ const texturePack = {
     this.fields = {
       name: text({ maxlength: '80', placeholder: 'HD texture pack' }),
       author: text({ maxlength: '80' }),
+      author_page: text({ type: 'url', maxlength: '1000', required: false, placeholder: 'https://www.youtube.com/@…' }),
       link: text({ type: 'url', maxlength: '1000', placeholder: 'https://drive.google.com/file/d/…/view' }),
       file_name: text({ maxlength: '80', value: 'R4Q.zip' }),
       bytes: text({ type: 'number', min: '1', step: '1' }),
@@ -6319,7 +6320,8 @@ const texturePack = {
       h(
         'form',
         { class: 'editor message-editor', onsubmit: (event) => { event.preventDefault(); this.set(); } },
-        row(field('Name', this.fields.name), field('Made by', this.fields.author)),
+        row(field('Name', this.fields.name), field('Originally made by', this.fields.author)),
+        field('The author\'s page (optional: a channel or website the launcher links to)', this.fields.author_page),
         field('Link (Google Drive sharing link, or the file\'s https address)', this.fields.link),
         row(field('File name', this.fields.file_name), field('Size in bytes', this.fields.bytes)),
         field('SHA-256 (sha256sum R4Q.zip)', this.fields.sha256),
@@ -6341,7 +6343,7 @@ const texturePack = {
     if (pack) {
       this.shown.replaceChildren(
         about,
-        h('p', null, h('strong', null, pack.name), ` by ${pack.author} · ${pack.file_name} · ${bytes(pack.bytes)} · `, h('a', { href: pack.page, target: '_blank', rel: 'noreferrer' }, 'Open its page')),
+        h('p', null, h('strong', null, pack.name), ' by ', pack.author_page ? h('a', { href: pack.author_page, target: '_blank', rel: 'noreferrer' }, pack.author) : pack.author, ` · ${pack.file_name} · ${bytes(pack.bytes)} · `, h('a', { href: pack.page, target: '_blank', rel: 'noreferrer' }, 'Open its page')),
         h('pre', { class: 'message-text' }, pack.sha256),
         h('p', { class: 'message-meta' }, `Set by ${pack.posted_by}, ${dateTime.format(new Date(pack.posted_at))}`),
         h('div', { class: 'editor-actions' }, h('button', { class: 'button', type: 'button', onclick: () => this.edit() }, 'Copy to the form')),
@@ -6361,7 +6363,7 @@ const texturePack = {
   /** The pack offered now into the form, to set a changed one. */
   edit() {
     if (!this.current) return;
-    for (const [name, input] of Object.entries(this.fields)) input.value = this.current[name];
+    for (const [name, input] of Object.entries(this.fields)) input.value = this.current[name] ?? '';
     this.fields.name.focus();
   },
 

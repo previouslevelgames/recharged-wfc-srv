@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO texture_packs (name, author, author_page, link, file_name, bytes, sha256, posted_by)\n         VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "08312cdca5a75b672eba0337ba47ddbce28c41b8453bdee732b4890cbd3c7c9c"
+}
