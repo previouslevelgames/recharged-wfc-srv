@@ -11,7 +11,8 @@
 //! the launcher sends its session as a bearer token. It also sends the Miis
 //! of the player's WFC profiles, which show the player ([`mii_data`]), and
 //! reads the player's record in the online series ([`stats`]). Its Play page
-//! shows the message owners post ([`crate::launcher_message`]).
+//! shows the message owners post ([`crate::launcher_message`]) and offers the
+//! texture pack they set ([`crate::texture_pack`]).
 //!
 //! Signed in, a player challenges another to a test match ([`matches`]) by
 //! a rule set the server's admins keep ([`rules`]). The port proves which
@@ -228,6 +229,7 @@ fn router_with(
     let mut router = Router::new()
         .route("/api/v1/server", get(server))
         .route("/api/v1/message", get(launcher_message))
+        .route("/api/v1/texture-pack", get(texture_pack))
         .route("/api/v1/sign-in", post(start_sign_in))
         .route("/api/v1/sign-in/test", post(api_test_sign_in))
         .route("/api/v1/sign-in/mii", post(mii_sign_in::sign_in_mii))
@@ -736,6 +738,15 @@ async fn launcher_message(State(state): State<Arc<ProfilesState>>) -> Response {
         Ok(posted) => {
             Json(json!({ "message": posted.map(|posted| posted.message) })).into_response()
         }
+        Err(error) => database_error(error),
+    }
+}
+
+/// The HD texture pack for the launcher's Extras page, without a session:
+/// `{"pack": null}` when none is offered.
+async fn texture_pack(State(state): State<Arc<ProfilesState>>) -> Response {
+    match crate::texture_pack::current(&state.pool).await {
+        Ok(posted) => Json(json!({ "pack": posted.map(|posted| posted.pack) })).into_response(),
         Err(error) => database_error(error),
     }
 }

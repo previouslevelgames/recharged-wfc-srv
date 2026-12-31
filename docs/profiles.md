@@ -311,6 +311,21 @@ message too, so a launcher that remembers the message a player closed shows
 an edited one again. `launcher_messages` keeps every post, with who posted
 and removed it; the launcher never gets those addresses.
 
+## Texture pack
+
+`GET /api/v1/texture-pack` (from 1.3.50) gives the launcher, without a
+session, the HD texture pack its Extras page offers to download: `{"pack":
+null}` when there is none, else `{"pack": {"id": 3, "name": "HD textures",
+"author": "...", "file_name": "R4Q.zip", "url": "https://...", "page":
+"https://...", "bytes": 576091163, "sha256": "..."}}`. Owners set it on the
+admin dashboard's **Settings** page ([install.md](install.md#admin-dashboard))
+with a Google Drive sharing link or a file's own https address. `url` is the
+file itself, `page` what a browser opens when the launcher can't get it. The
+launcher downloads the pack from there, never from this server, and keeps it
+only with this size and SHA-256: when the author changes the file, set the new
+ones. Only the newest pack is offered, until an owner removes it.
+`texture_packs` keeps every one, with who set and removed it.
+
 ## Players
 
 `players` has one row per player, with the name to show: the Discord display

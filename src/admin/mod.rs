@@ -84,6 +84,7 @@ use crate::{
     },
     replays::Replays,
     streams::Streams,
+    texture_pack,
 };
 pub use config::{Config, GoogleEndpoints, VARIABLES};
 use google::{Account, Login, SignInError};
@@ -325,6 +326,10 @@ pub(crate) fn router(
         .route(
             "/admin/api/settings/launcher-message",
             post(post_launcher_message).delete(remove_launcher_message),
+        )
+        .route(
+            "/admin/api/settings/texture-pack",
+            post(post_texture_pack).delete(remove_texture_pack),
         )
         .route("/admin/api/maintenance", get(api_maintenance))
         .route("/admin/api/maintenance/run", post(run_maintenance))
@@ -2117,6 +2122,70 @@ async fn remove_launcher_message(
 async fn launcher_message_now(pool: &PgPool) -> Response {
     match settings::launcher_message(pool).await {
         Ok(message) => Json(message).into_response(),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")
+        }
+    }
+}
+
+/// Sets the HD texture pack: launchers offer it from their next ask, in place
+/// of the one before.
+async fn post_texture_pack(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(form): Json<texture_pack::Form>,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if state.test_sign_in.is_none() {
+        return error(StatusCode::NOT_FOUND, "this server has no profiles");
+    }
+    match texture_pack::post(&state.pool, &form, &owner.email).await {
+        Ok(Ok(())) => {
+            info!(target: "admin", email = %owner.email, name = %form.name, link = %form.link,
+                  bytes = form.bytes, "texture pack set");
+        }
+        Ok(Err(refusal)) => return error(StatusCode::BAD_REQUEST, &refusal.message()),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+        }
+    }
+    texture_pack_now(&state.pool).await
+}
+
+/// Removes the HD texture pack: launchers offer none from their next ask.
+async fn remove_texture_pack(
+    State(state): State<Arc<AdminState>>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match state.owner(&jar, &headers) {
+        Ok(owner) => owner,
+        Err(status) => return status.into_response(),
+    };
+    if state.test_sign_in.is_none() {
+        return error(StatusCode::NOT_FOUND, "this server has no profiles");
+    }
+    match texture_pack::remove(&state.pool, &owner.email).await {
+        Ok(true) => info!(target: "admin", email = %owner.email, "texture pack removed"),
+        Ok(false) => return error(StatusCode::NOT_FOUND, "no texture pack is offered now"),
+        Err(failure) => {
+            warn!(target: "admin", error = %failure, "database error");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed");
+        }
+    }
+    texture_pack_now(&state.pool).await
+}
+
+/// The Settings page's texture pack after a change.
+async fn texture_pack_now(pool: &PgPool) -> Response {
+    match settings::texture_pack(pool).await {
+        Ok(pack) => Json(pack).into_response(),
         Err(failure) => {
             warn!(target: "admin", error = %failure, "database error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "the database failed")

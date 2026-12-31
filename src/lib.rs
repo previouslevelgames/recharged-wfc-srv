@@ -31,6 +31,7 @@ mod runs;
 mod serverbrowser;
 mod streams;
 mod switches;
+mod texture_pack;
 
 pub const REVISION: &str = env!("BUILD_REVISION");
 /// The release, from `Cargo.toml`.
