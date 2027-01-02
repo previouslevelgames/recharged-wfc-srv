@@ -515,7 +515,7 @@ async fn seed_api_keys(pool: &PgPool) {
         "WITH made AS (
              INSERT INTO api_keys (name, note, prefix, sha256, actions, created_by, created_at,
                                    expires_at, revoked_by, revoked_at)
-             VALUES ('Kestrel training', 'Ranked replays for the bot', 'rwfc_Kx7Qa2B',
+             VALUES ('Match archive', 'Keeps a copy of the replays', 'rwfc_Kx7Qa2B',
                      sha256('preview-1'), '{replays}', 'owner@example.com',
                      now() - interval '3 days', now() + interval '90 days', NULL, NULL),
                     ('Old test key', '', 'rwfc_T3stK3y', sha256('preview-2'), '{replays}',
@@ -526,9 +526,9 @@ async fn seed_api_keys(pool: &PgPool) {
                                         requests, downloads)
          SELECT api_key_id, address, country, now() - first, now() - last, requests, downloads
          FROM made
-         JOIN (VALUES ('Kestrel training', '203.0.113.7', 'CH', interval '3 days',
+         JOIN (VALUES ('Match archive', '203.0.113.7', 'CH', interval '3 days',
                        interval '4 minutes', 412, 380),
-                      ('Kestrel training', '2001:db8::17', 'DE', interval '1 day',
+                      ('Match archive', '2001:db8::17', 'DE', interval '1 day',
                        interval '2 hours', 35, 31),
                       ('Old test key', '198.51.100.20', NULL, interval '20 days',
                        interval '12 days', 3, 0))

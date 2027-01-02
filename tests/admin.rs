@@ -306,8 +306,8 @@ async fn only_an_owner_makes_and_revokes_api_keys_and_sees_where_they_came_from(
             std::net::SocketAddr::from(([127, 0, 0, 1], 5000)),
         ));
     let new_key = serde_json::json!({
-        "name": "Kestrel training",
-        "note": "Ranked replays for the bot",
+        "name": "Match archive",
+        "note": "Keeps a copy of the replays",
         "actions": ["replays"],
     });
 
@@ -338,8 +338,8 @@ async fn only_an_owner_makes_and_revokes_api_keys_and_sees_where_they_came_from(
     // A key needs a name, an action and an expiry still to come.
     for wrong in [
         serde_json::json!({ "name": "", "actions": ["replays"] }),
-        serde_json::json!({ "name": "Bot", "actions": [] }),
-        serde_json::json!({ "name": "Bot", "actions": ["replays"],
+        serde_json::json!({ "name": "Archive", "actions": [] }),
+        serde_json::json!({ "name": "Archive", "actions": ["replays"],
                             "expires_at": "2020-01-01T00:00:00Z" }),
     ] {
         let (status, answer) = owner.post_json(KEYS, Some(wrong.clone())).await;
@@ -366,7 +366,7 @@ async fn only_an_owner_makes_and_revokes_api_keys_and_sees_where_they_came_from(
     assert!(!body.contains(&key), "a key shows once only");
     let listed = read(body)["content"]["keys"][0].clone();
     assert_eq!(listed["id"], id, "{listed}");
-    assert_eq!(listed["name"], "Kestrel training", "{listed}");
+    assert_eq!(listed["name"], "Match archive", "{listed}");
     assert_eq!(listed["prefix"], key[..12], "{listed}");
     assert_eq!(
         listed["actions"],
