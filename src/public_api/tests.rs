@@ -266,7 +266,7 @@ impl Api {
 
     async fn key(&self, actions: Vec<Action>) -> (String, i64) {
         let settings = NewKey {
-            name: "Bot trainer".into(),
+            name: "Match archive".into(),
             note: String::new(),
             actions,
             expires_at: None,
